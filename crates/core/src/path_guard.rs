@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::detector::sanitize_filename;
 use crate::models::{DownloadMediaType, InputKind};
 use crate::paths::{protube_cache_dir, protube_config_dir, protube_data_dir};
 
@@ -10,6 +11,69 @@ use crate::paths::{protube_cache_dir, protube_config_dir, protube_data_dir};
 pub enum RequestOrigin {
     Local,
     Remote,
+}
+
+/// Detect POSIX symlinks and Windows junctions / reparse points via file metadata.
+pub fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT (0x0400) covers junctions and directory symlinks
+        if (meta.file_attributes() & 0x0400) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Open a directory handle without following leaf symlinks (`O_NOFOLLOW` on Unix) and verify
+/// device/inode identity matches `symlink_metadata` to narrow directory-swap TOCTOU windows.
+pub fn open_verified_dir(dir: &Path) -> Result<std::fs::File> {
+    let lmeta =
+        std::fs::symlink_metadata(dir).with_context(|| format!("inspect directory {:?}", dir))?;
+    if is_symlink_or_reparse(&lmeta) {
+        bail!("Refusing symlink or reparse-point directory {:?}", dir);
+    }
+    if !lmeta.is_dir() {
+        bail!("Path {:?} is not a directory", dir);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_RDONLY)
+            .open(dir)
+            .with_context(|| format!("open verified directory handle {:?}", dir))?;
+        let fmeta = file.metadata()?;
+        if !fmeta.is_dir() || fmeta.dev() != lmeta.dev() || fmeta.ino() != lmeta.ino() {
+            bail!(
+                "Directory replacement detected while opening handle for {:?}",
+                dir
+            );
+        }
+        Ok(file)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS (0x02000000) | FILE_FLAG_OPEN_REPARSE_POINT (0x00200000)
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(dir)
+            .with_context(|| format!("open verified Windows directory handle {:?}", dir))?;
+        let fmeta = file.metadata()?;
+        if is_symlink_or_reparse(&fmeta) || !fmeta.is_dir() {
+            bail!("Refusing reparse-point or non-directory handle {:?}", dir);
+        }
+        Ok(file)
+    }
 }
 
 fn protected_app_roots() -> Vec<PathBuf> {
@@ -61,15 +125,41 @@ fn check_no_escape_symlinks(root_canon: &Path, target: &Path) -> Result<()> {
     for comp in target.components() {
         cur.push(comp.as_os_str());
         if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 let resolved = std::fs::canonicalize(&cur)?;
                 if !resolved.starts_with(root_canon) {
                     bail!(
-                        "Symlink {:?} points outside approved directory {:?}",
+                        "Symlink/reparse point {:?} points outside approved directory {:?}",
                         cur,
                         root_canon
                     );
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject ANY symlink or reparse point at or beneath `approved_root` along `target`.
+fn check_strict_contained_ancestors(root_canon: &Path, target: &Path) -> Result<()> {
+    check_no_escape_symlinks(root_canon, target)?;
+    let Ok(rel) = target.strip_prefix(root_canon) else {
+        bail!(
+            "Target {:?} does not share canonical root {:?}",
+            target,
+            root_canon
+        );
+    };
+    let mut cur = root_canon.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp.as_os_str());
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if is_symlink_or_reparse(&meta) {
+                bail!(
+                    "Symlink or junction {:?} is forbidden inside contained download root {:?}",
+                    cur,
+                    root_canon
+                );
             }
         }
     }
@@ -150,15 +240,58 @@ pub fn resolve_output_dir(
 }
 
 /// Ensure directory exists (recreating it if deleted by the user) and verify
-/// it is an actual directory rather than a regular file or escaping symlink.
+/// it is an actual directory rather than a regular file or symlink/reparse point.
 pub fn ensure_directory_ready(dir: &Path) -> Result<()> {
     if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if is_symlink_or_reparse(&meta) {
+            bail!("Refusing symlink/reparse directory {:?}", dir);
+        }
         if meta.file_type().is_file() {
             bail!("Download path {:?} exists as a file, not a directory.", dir);
         }
     }
     std::fs::create_dir_all(dir).with_context(|| format!("create download directory {:?}", dir))?;
+    let _ = open_verified_dir(dir)?;
     Ok(())
+}
+
+/// Safely derive and verify a single nested folder inside `approved_parent` (for playlists/collections).
+/// Rejects traversal, separators, symlinks, Windows junctions/reparse points, and directory-swap races.
+pub fn resolve_contained_subdir(
+    approved_parent: &Path,
+    untrusted_folder_name: &str,
+) -> Result<PathBuf> {
+    if untrusted_folder_name.contains('\0') {
+        bail!("Invalid folder name containing null byte");
+    }
+    ensure_directory_ready(approved_parent)?;
+    let parent_canon = canonicalize_with_ancestors(approved_parent)?;
+    for protected in protected_app_roots() {
+        if parent_canon.starts_with(&protected) {
+            bail!("Download directory cannot reside inside ProTube internal directories");
+        }
+    }
+
+    let safe_name = sanitize_filename(untrusted_folder_name);
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        bail!("Invalid derived subfolder name");
+    }
+    let mut comps = Path::new(&safe_name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => bail!("Subfolder name must be a single normal directory component"),
+    }
+
+    let candidate = parent_canon.join(&safe_name);
+    check_strict_contained_ancestors(&parent_canon, &candidate)?;
+    ensure_directory_ready(&candidate)?;
+
+    let candidate_canon = std::fs::canonicalize(&candidate)?;
+    if !candidate_canon.starts_with(&parent_canon) || candidate_canon == parent_canon {
+        bail!("Derived playlist directory escaped approved download root");
+    }
+    let _ = open_verified_dir(&candidate_canon)?;
+    Ok(candidate_canon)
 }
 
 pub fn platform_subfolder_name(source: InputKind) -> &'static str {
@@ -192,12 +325,13 @@ pub fn resolve_platform_download_dir(
 
     let sub = platform_subfolder_name(source);
     let target = base_canon.join(sub);
-    check_no_escape_symlinks(&base_canon, &target)?;
+    check_strict_contained_ancestors(&base_canon, &target)?;
     ensure_directory_ready(&target)?;
-    let target_canon = canonicalize_with_ancestors(&target)?;
+    let target_canon = std::fs::canonicalize(&target)?;
     if !target_canon.starts_with(&base_canon) {
         bail!("Platform directory escaped approved output root");
     }
+    let _ = open_verified_dir(&target_canon)?;
     Ok(target_canon)
 }
 
@@ -356,6 +490,36 @@ mod tests {
             true
         )
         .is_err());
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_playlist_contained_subdir_blocks_symlinks_and_escapes() {
+        let tmp = std::env::temp_dir().join(format!("protube_pldir_{}", uuid::Uuid::new_v4()));
+        let approved = tmp.join("YouTube");
+        let outside = tmp.join("OutsideSecret");
+        std::fs::create_dir_all(&approved).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Legitimate playlist folder succeeds and stays inside approved root
+        let ok_dir = resolve_contained_subdir(&approved, "My ../ Cool: Playlist").unwrap();
+        assert!(ok_dir.starts_with(std::fs::canonicalize(&approved).unwrap()));
+        assert!(ok_dir.is_dir());
+
+        // Pre-planted symlink pointing outside must be rejected
+        let safe_name = sanitize_filename("Evil Playlist");
+        let link_path = approved.join(&safe_name);
+        std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+        assert!(resolve_contained_subdir(&approved, "Evil Playlist").is_err());
+
+        // Even an intra-root symlink pointing to another dir inside approved is rejected strictly
+        let sibling = approved.join("LegitTarget");
+        std::fs::create_dir_all(&sibling).unwrap();
+        let sym_in = approved.join("SymLinkInside");
+        std::os::unix::fs::symlink(&sibling, &sym_in).unwrap();
+        assert!(resolve_contained_subdir(&approved, "SymLinkInside").is_err());
 
         std::fs::remove_dir_all(&tmp).ok();
     }

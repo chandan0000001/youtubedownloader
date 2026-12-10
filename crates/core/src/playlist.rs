@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use tokio::sync::{watch, Mutex, Semaphore};
 
-use crate::detector::{format_duration, sanitize_filename, validate_and_classify_input};
+use crate::detector::{format_duration, validate_and_classify_input};
 use crate::models::{
     AppSettings, BatchDownloadOutcome, DownloadMediaType, InspectResult, PlaylistItem,
 };
 use crate::net_guard::resolve_and_validate_url;
-use crate::path_guard::ensure_directory_ready;
+use crate::path_guard::resolve_contained_subdir;
 use crate::youtube::{default_audio_options, download_youtube_media};
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_json};
 
@@ -151,9 +151,7 @@ where
         bail!("No playlist items selected");
     }
 
-    let folder_name = sanitize_filename(playlist_title);
-    let playlist_dir = base_dest_dir.join(folder_name);
-    ensure_directory_ready(&playlist_dir)?;
+    let playlist_dir = resolve_contained_subdir(base_dest_dir, playlist_title)?;
 
     let concurrency = settings.max_concurrent_jobs.clamp(1, 4);
     let total = items.len();
@@ -588,6 +586,38 @@ mod tests {
             .to_string()
             .to_lowercase()
             .contains("cancelled"));
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_download_playlist_items_rejects_symlink_playlist_dir() {
+        let tmp = std::env::temp_dir().join(format!("protube_pl_sym_{}", uuid::Uuid::new_v4()));
+        let base = tmp.join("Downloads");
+        let outside = tmp.join("Outside");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let pl_name = crate::detector::sanitize_filename("Attack Playlist");
+        std::os::unix::fs::symlink(&outside, base.join(&pl_name)).unwrap();
+
+        let (_c_tx, c_rx) = watch::channel(false);
+        let (_s_tx, s_rx) = watch::channel(false);
+        let settings = AppSettings::default();
+        let res = download_playlist_items(
+            "Attack Playlist",
+            vec![dummy_item(1)],
+            DownloadMediaType::Video,
+            "720p",
+            None,
+            &base,
+            &settings,
+            c_rx,
+            s_rx,
+            |_| {},
+        )
+        .await;
+        assert!(res.is_err());
         std::fs::remove_dir_all(&tmp).ok();
     }
 }

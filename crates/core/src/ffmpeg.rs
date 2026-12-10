@@ -216,3 +216,32 @@ pub async fn remux_to_mp4(
     }
     Ok(())
 }
+
+/// Inspect the actual `(width, height)` of the primary video stream using `ffprobe`.
+pub async fn probe_video_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0:s=x",
+    ])
+    .arg(path);
+
+    let (stdout, _stderr) = run_bounded_output(cmd, Duration::from_secs(15), None, None)
+        .await
+        .ok()?;
+    let line = stdout.lines().next()?.trim();
+    let (w_str, h_str) = line.split_once('x')?;
+    let w: u32 = w_str.trim().parse().ok()?;
+    let h: u32 = h_str.trim().parse().ok()?;
+    if w > 0 && h > 0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}

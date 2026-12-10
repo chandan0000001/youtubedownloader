@@ -94,6 +94,7 @@ where
         "Downloading".to_string()
     };
     let mut seen_first_dest = false;
+    let mut rejected_live_or_upcoming = false;
 
     let res = run_streaming_lines(
         cmd,
@@ -101,6 +102,9 @@ where
         cancel_rx,
         shutdown_rx,
         |text| {
+            if text.contains("does not pass filter") || text.contains("Rejected") {
+                rejected_live_or_upcoming = true;
+            }
             if text.contains("[download] Destination:") {
                 let lower = text.to_lowercase();
                 if is_audio_extract
@@ -156,6 +160,11 @@ where
 
     if let Err(err) = res {
         cleanup_partial_artifacts(work_dir);
+        if rejected_live_or_upcoming {
+            bail!(
+                "Blocked: active livestreams and upcoming premieres cannot be downloaded until they finish"
+            );
+        }
         bail!("yt-dlp download failed: {err}");
     }
 

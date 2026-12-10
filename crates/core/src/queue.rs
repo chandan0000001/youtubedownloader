@@ -609,7 +609,19 @@ impl JobQueue {
                 self.update_job(&job_id, |j| {
                     j.status = JobStatus::Completed;
                     j.progress_percent = 100.0;
+                    j.downloaded_bytes = (total_bytes > 0).then_some(total_bytes);
+                    j.total_bytes = (total_bytes > 0).then_some(total_bytes);
                     j.remaining_bytes = Some(0);
+                    j.stream_phase = if outcome.total_items > 1 {
+                        Some(format!(
+                            "Playlist {}/{}",
+                            job_files.len(),
+                            outcome.total_items
+                        ))
+                    } else {
+                        None
+                    };
+                    j.item_current = (outcome.total_items > 1).then_some(job_files.len());
                     j.speed = None;
                     j.eta = None;
                     j.files = job_files;
@@ -725,12 +737,7 @@ impl JobQueue {
                                 j.item_total = Some(p.total);
                                 j.speed = p.speed;
                                 j.eta = p.eta;
-                                j.message = Some(format!(
-                                    "Playlist {}/{}: {}",
-                                    p.completed.min(p.total),
-                                    p.total,
-                                    p.current_title
-                                ));
+                                j.message = Some(p.current_title);
                             })
                             .await;
                         });

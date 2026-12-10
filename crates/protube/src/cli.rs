@@ -51,6 +51,21 @@ pub async fn run_interactive(
         run_settings_menu(&engine, &theme).await?;
         settings = engine.get_settings()?;
         print_protube_banner(&settings);
+    } else if initial_input.is_none() && std::env::var_os("PROTUBE_NO_UPDATE_CHECK").is_none() {
+        if let Ok(Ok(info)) = tokio::time::timeout(
+            Duration::from_millis(1200),
+            crate::updater::check_for_update_with_timeout(2),
+        )
+        .await
+        {
+            if info.update_available {
+                println!(
+                    "  {} New update on GitHub ({}) — type `u` or run `protube update`\n",
+                    style("★").color256(216),
+                    info.remote_sha.as_deref().unwrap_or("latest")
+                );
+            }
+        }
     }
 
     let mut pending_input = initial_input;
@@ -58,7 +73,7 @@ pub async fn run_interactive(
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Media URL  [s / h / q]")
+                .with_prompt("Media URL  [u / s / h / q]")
                 .interact_text()?,
         };
 
@@ -71,6 +86,12 @@ pub async fn run_interactive(
             "q" | "quit" | "exit" => {
                 println!("Bye!");
                 break;
+            }
+            "u" | "update" => {
+                if let Err(err) = crate::updater::run_update_cli(false, false, false).await {
+                    eprintln!("\x1b[31mUpdate error:\x1b[0m {err}\n");
+                }
+                continue;
             }
             "s" | "settings" => {
                 run_settings_menu(&engine, &theme).await?;

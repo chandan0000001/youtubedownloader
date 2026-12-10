@@ -3,6 +3,7 @@ pub mod auth;
 pub mod cli;
 pub mod range;
 pub mod tls;
+pub mod updater;
 pub mod web;
 
 use std::path::PathBuf;
@@ -61,10 +62,36 @@ struct CliArgs {
     /// Open interactive terminal settings menu directly
     #[arg(long, default_value_t = false)]
     settings: bool,
+
+    /// Check GitHub and install the latest ProTube update (or pass `protube update`)
+    #[arg(long, default_value_t = false)]
+    update: bool,
+
+    /// Only check whether an update is available without installing
+    #[arg(long, default_value_t = false)]
+    check_update: bool,
+
+    /// Pull git source and rebuild instead of downloading a prebuilt GitHub Release binary
+    #[arg(long, default_value_t = false)]
+    from_source: bool,
+
+    /// Initialize a git repo checkout from GitHub (`git init` + `fetch main`) during `protube update`
+    #[arg(long, default_value_t = false)]
+    init_git: bool,
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
     let args = CliArgs::parse();
+
+    if args.update
+        || args.check_update
+        || args
+            .input
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("update"))
+    {
+        return updater::run_update_cli(args.from_source, args.init_git, args.check_update).await;
+    }
 
     // Only write tracing logs to the console in web-server mode or when RUST_LOG is explicitly set,
     // so terminal progress bars (indicatif on stderr) are never corrupted by interleaved log lines.

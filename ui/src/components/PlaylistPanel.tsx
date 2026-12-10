@@ -129,7 +129,7 @@ export function PlaylistPanel({
           {channel && <p className="text-sm text-slate-400">{channel}</p>}
           <p className="text-xs text-slate-400">
             {delivery === "save_to_pc"
-              ? "Saves numbered files into Downloads/<Playlist Name>/"
+              ? "Saves numbered files into ProDownloader/YouTube/<Playlist Name>/"
               : "Packages selected items into a single ZIP for this device"}
           </p>
         </div>
@@ -205,7 +205,7 @@ export function PlaylistPanel({
             >
               {defaultVideoQualities.map((q) => (
                 <option key={q} value={q}>
-                  {q} MP4
+                  Max {q} MP4
                 </option>
               ))}
             </select>

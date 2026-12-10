@@ -8,6 +8,7 @@ use tokio::sync::watch;
 use crate::detector::{
     extract_youtube_video_id, format_duration, sanitize_filename, validate_and_classify_input,
 };
+use crate::ffmpeg::probe_video_dimensions;
 use crate::models::{
     AppSettings, AudioFormatOption, DownloadMediaType, InputKind, InspectResult, VideoFormatOption,
 };
@@ -87,6 +88,7 @@ pub async fn inspect_youtube_video(
     args.push(canonical.clone());
 
     let info = run_ytdlp_json(&args).await?;
+    check_live_or_premiere_allowed(&info)?;
     let id = info["id"].as_str().unwrap_or("video").to_string();
     let title = info["title"]
         .as_str()
@@ -245,7 +247,7 @@ where
         })
         .unwrap_or_default();
 
-    let (target_ext, suffix_tag) = match media_type {
+    let (target_ext, requested_tag) = match media_type {
         DownloadMediaType::Audio => {
             let audio_fmt = match format.to_lowercase().as_str() {
                 "m4a" => "m4a",
@@ -260,26 +262,16 @@ where
         }
     };
 
-    // Reserve a non-clobbering path atomically when title is known so existing files are never overwritten
     let base_stem = sanitize_filename(title_hint.unwrap_or("video"));
-    let full_stem = if safe_prefix.is_empty() {
-        format!("{base_stem}{suffix_tag}")
-    } else {
-        format!("{safe_prefix}{base_stem}{suffix_tag}")
-    };
-
-    let reserved_path = reserve_unique_file_path(dest_dir, &full_stem, target_ext)?;
-    let reserved_stem = reserved_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| full_stem.clone());
-
     let job_stage_dir = dest_dir.join(format!(".protube_stage_{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&job_stage_dir)?;
-    let stage_template = job_stage_dir.join(format!("{reserved_stem}.%(ext)s"));
+    let stage_template = job_stage_dir.join("stage_item.%(ext)s");
 
     let mut args = vec![
         "--no-playlist".into(),
+        "--break-on-reject".into(),
+        "--match-filter".into(),
+        "!is_live & live_status!=is_upcoming".into(),
         "--concurrent-fragments".into(),
         "8".into(),
         "--http-chunk-size".into(),
@@ -336,7 +328,6 @@ where
 
     if let Err(e) = dl_res {
         std::fs::remove_dir_all(&job_stage_dir).ok();
-        std::fs::remove_file(&reserved_path).ok();
         return Err(e);
     }
 
@@ -344,17 +335,37 @@ where
         .context("download finished but output file was not found")?;
     if !produced.exists() {
         std::fs::remove_dir_all(&job_stage_dir).ok();
-        std::fs::remove_file(&reserved_path).ok();
         bail!("expected output file missing after yt-dlp finished");
     }
 
-    // Recreate dest_dir if user deleted it while download was in flight, then re-reserve cleanly if needed
-    ensure_directory_ready(dest_dir)?;
-    let final_path = if reserved_path.exists() {
-        reserved_path
+    // For video downloads, tag the filename with the actual downloaded resolution (e.g. [1080p]
+    // or [360p] when a playlist caps at max 2160p and a video tops out lower).
+    let actual_tag = if matches!(
+        media_type,
+        DownloadMediaType::Video | DownloadMediaType::Original
+    ) {
+        if let Some((w, h)) = probe_video_dimensions(&produced).await {
+            if let Some(label) = map_dimensions_to_tier_label(w, h) {
+                format!(" [{label}]")
+            } else {
+                requested_tag
+            }
+        } else {
+            requested_tag
+        }
     } else {
-        reserve_unique_file_path(dest_dir, &reserved_stem, target_ext)?
+        requested_tag
     };
+
+    let full_stem = if safe_prefix.is_empty() {
+        format!("{base_stem}{actual_tag}")
+    } else {
+        format!("{safe_prefix}{base_stem}{actual_tag}")
+    };
+
+    // Recreate dest_dir if user deleted it while download was in flight, then reserve atomically
+    ensure_directory_ready(dest_dir)?;
+    let final_path = reserve_unique_file_path(dest_dir, &full_stem, target_ext)?;
 
     // Move finalized file onto the reserved non-clobbering path inside dest_dir
     if let Err(e) = std::fs::rename(&produced, &final_path) {
@@ -368,6 +379,43 @@ where
     std::fs::remove_dir_all(&job_stage_dir).ok();
 
     Ok(final_path)
+}
+
+/// Reject active livestreams and upcoming premieres before downloading, while allowing
+/// completed streams (`was_live`) and normal / ended premieres (`not_live`).
+pub fn check_live_or_premiere_allowed(info: &Value) -> Result<()> {
+    let live_status = info["live_status"].as_str().unwrap_or("");
+    let is_live = info["is_live"].as_bool() == Some(true) || live_status == "is_live";
+    if is_live {
+        bail!(
+            "This video is currently streaming live. ProTube blocks active livestreams — please try again after the stream has ended."
+        );
+    }
+    if live_status == "is_upcoming" {
+        bail!(
+            "This video is an upcoming premiere/livestream that has not finished airing yet. Please try again after it ends."
+        );
+    }
+    Ok(())
+}
+
+/// Map probed video stream `(width, height)` to the closest standard tier label (`144p`..`2160p`),
+/// handling landscape, ultrawide (e.g. `1920x800`), and portrait Shorts (`1080x1920`).
+pub fn map_dimensions_to_tier_label(width: u32, height: u32) -> Option<&'static str> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let effective = if width > height {
+        height.max((width * 9) / 16)
+    } else {
+        width
+    };
+    STANDARD_TIERS
+        .iter()
+        .rev()
+        .find(|&&(th, _)| effective >= th.saturating_sub(30))
+        .map(|&(_, label)| label)
+        .or(Some("144p"))
 }
 
 /// Prefer chunked segmented adaptive streams (`m3u8_native` Video + Audio, merged via FFmpeg)
@@ -404,6 +452,7 @@ fn find_newest_created_file(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn test_youtube_selector_prefers_chunked_separate_video_audio_and_exact_res() {
@@ -415,5 +464,27 @@ mod tests {
         let (sel_2160, sort_2160) = youtube_video_selector(2160);
         assert!(sel_2160.contains("bestvideo[height<=2160][protocol^=m3u8]+bestaudio"));
         assert_eq!(sort_2160, "res:2160,ext:mp4:m4a");
+    }
+
+    #[test]
+    fn test_map_dimensions_to_tier_label_handles_landscape_ultrawide_and_shorts() {
+        assert_eq!(map_dimensions_to_tier_label(3840, 2160), Some("2160p"));
+        assert_eq!(map_dimensions_to_tier_label(1920, 1080), Some("1080p"));
+        assert_eq!(map_dimensions_to_tier_label(640, 360), Some("360p"));
+        assert_eq!(map_dimensions_to_tier_label(1920, 800), Some("1080p"));
+        assert_eq!(map_dimensions_to_tier_label(1080, 1920), Some("1080p"));
+        assert_eq!(map_dimensions_to_tier_label(360, 640), Some("360p"));
+    }
+
+    #[test]
+    fn test_check_live_or_premiere_allowed_denies_active_allows_ended() {
+        assert!(check_live_or_premiere_allowed(&json!({ "is_live": true })).is_err());
+        assert!(check_live_or_premiere_allowed(&json!({ "live_status": "is_live" })).is_err());
+        assert!(check_live_or_premiere_allowed(&json!({ "live_status": "is_upcoming" })).is_err());
+        assert!(check_live_or_premiere_allowed(
+            &json!({ "is_live": false, "live_status": "was_live" })
+        )
+        .is_ok());
+        assert!(check_live_or_premiere_allowed(&json!({ "live_status": "not_live" })).is_ok());
     }
 }

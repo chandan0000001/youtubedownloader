@@ -23,6 +23,7 @@ protube-core = { path = "../core" }
 qr2term = "0.3"
 rand = "0.10"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rust-embed = "8.5"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }

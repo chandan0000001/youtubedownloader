@@ -111,8 +111,14 @@ export function QueuePanel({ jobs, onCancel }: Props) {
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
                 <span className="truncate">
-                  {job.stream_phase ? `${job.stream_phase} · ` : ""}
-                  {job.message || ""}
+                  {(() => {
+                    const phase = job.stream_phase?.trim() || "";
+                    const msg = job.message?.trim() || "";
+                    if (phase && msg && !msg.startsWith(phase)) {
+                      return `${phase} · ${msg}`;
+                    }
+                    return msg || phase;
+                  })()}
                 </span>
                 <span className="font-mono shrink-0 text-zinc-300">
                   {job.progress_percent.toFixed(1)}%

@@ -101,14 +101,36 @@ See **[Installation & Configuration Guide](docs/INSTALLATION.md)** for manual st
 ```bash
 protube
 ```
-- Prompts for a supported YouTube, Playlist, YouTube Music, Instagram, or X URL — or type `s` for Settings, `h` for History, `q` to quit (or launch settings directly via `protube --settings`).
+- Prompts for a supported YouTube, Playlist, YouTube Music, Instagram, or X URL — or type `u` to update, `s` for Settings, `h` for History, `q` to quit (or launch settings directly via `protube --settings`).
 - Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (automatically recreating folders if deleted).
+- Automatically downloads each playlist video at the highest available resolution up to your chosen max tier (labeling actual `[2160p]` / `[1080p]` / `[360p]` in each file name) and blocks active livestreams or upcoming premieres until finished.
 - Shows a moving cassette during downloads with downloaded, remaining, and total bytes, speed, ETA, and elapsed time.
 - Direct invocation:
   ```bash
   protube "https://youtu.be/sRWcJrMTtMI"
   protube --playlist "https://www.youtube.com/playlist?list=..."
   ```
+
+### 4. Auto-Updating ProTube (`protube update`)
+
+Every push to `main` runs CI and publishes updated Linux (`protube-linux-x86_64`), Windows (`protube-windows-x86_64.exe`), and `SHA256SUMS.txt` assets to GitHub Releases.
+
+```bash
+# Check if a newer GitHub commit or release is available
+protube --check-update
+
+# Automatically download & SHA-256 verify the latest release binary (no Rust/C++ needed),
+# or fall back to pulling & rebuilding from git if run from a cloned repo
+protube update
+
+# Update by pulling git source and rebuilding locally
+protube update --from-source
+
+# Bootstrap/sync a fresh local git checkout via `git init` and build/update automatically
+protube update --init-git
+```
+
+In interactive terminal mode (`protube`), startup also checks GitHub (1.2s non-blocking timeout) and notifies you if an update is available — type `u` at the prompt to upgrade in place.
 
 ### 2. Local Browser Mode (`--port`)
 ```bash

@@ -98,6 +98,7 @@ pub fn build_app_router(state: WebState) -> Router {
 
     let api_router = Router::new()
         .route("/health", get(api_health))
+        .route("/update", get(api_check_update))
         .route("/auth/status", get(api_auth_status))
         .route("/auth/pair", post(api_auth_pair))
         .route("/auth/logout", post(api_auth_logout))
@@ -295,6 +296,13 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
         tls_enabled: state.auth.is_tls_enabled(),
         lan_mode: state.lan_mode,
     })
+}
+
+async fn api_check_update() -> Response {
+    match crate::updater::check_for_update_with_timeout(5).await {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, format!("Update check failed: {e}")),
+    }
 }
 
 async fn api_auth_status(

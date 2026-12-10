@@ -1522,6 +1522,7 @@ dependencies = [
  "qr2term",
  "rand",
  "rcgen",
+ "reqwest",
  "rust-embed",
  "rustls",
  "serde",

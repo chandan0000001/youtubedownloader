@@ -32,7 +32,8 @@
 | **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, concurrent batch queue into `~/Downloads/<Playlist Name>/` |
 | **YouTube Music & Search** | `music.youtube.com` links or plain-text song search (`ytsearch`), `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with embedded cover art |
 | **Instagram & X (Twitter)** | Reels, posts, photos, GIFs, and multi-item carousels with SSRF-protected HTTP extraction + `yt-dlp` fallback |
-| **Terminal Mode (`protube`)** | Interactive prompts, black `01` animated ASCII field, live `Downloaded / Remaining / Total`, `Stage`, `Speed`, `ETA`, `Elapsed` |
+| **Terminal Mode (`protube`)** | Interactive boxed CLI UI, `[s]` Settings & `[h]` History menus, black `01` ASCII animation, live `Downloaded / Remaining / Total`, `Stage`, `Speed`, `ETA`, `Elapsed` |
+| **Organized Storage (`ProDownloader`)** | Saves to `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders; toggleable in Settings) |
 | **Secure LAN & Mobile (`--lan`)** | Mandatory 8-char cryptographic pairing codes, `HttpOnly; SameSite=Strict` session cookies, CSRF tokens, brute-force lockout, and auto-generated **LAN HTTPS** TLS certificates |
 | **Resumable Delivery (RFC 9110)** | Full `Range`, `If-Range`, `HEAD`, suffix ranges, >4 GB streaming, and lifecycle-aware temp cleanup that protects active/resumed transfers |
 | **Windows & Linux Native** | Process-group isolation on Unix (`SIGTERM` -> `SIGKILL`), Job Objects / tree kill on Windows, reserved-name path guards, and PowerShell/Bash installers |
@@ -80,6 +81,10 @@ sequenceDiagram
 
 ## Installation (Clone & Auto-Download Dependencies)
 
+> **Standalone Binary vs. Building From Source:**
+> - **Running a compiled `protube` / `protube.exe` binary:** Self-contained (embedded UI + bundled SQLite + bundled TLS). Only `yt-dlp` and `ffmpeg` are needed at runtime — **no Rust, Node.js, or C++ compiler required**.
+> - **Building from source (`git clone`):** Requires Rust, Node.js, and a C/C++ linker (`gcc` + `cmake` on Linux; **Visual Studio C++ Build Tools + CMake** on Windows). Both `install.sh` and `install.ps1` check and install missing prerequisites automatically.
+
 ### Linux & macOS (One-Command Install)
 
 ```bash
@@ -97,9 +102,9 @@ cd youtubedownloader
 .\install.ps1
 ```
 
-`install.sh` / `install.ps1` automatically checks/installs missing prerequisites (`yt-dlp`, `ffmpeg`, `rust`, `nodejs`/`npm`), builds the embedded frontend (`ui/dist`), compiles the release binary `protube` (plus a deprecated `hermes` transition alias), and installs it to `~/.local/bin/` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\` (Windows).
+`install.sh` / `install.ps1` automatically checks/installs missing prerequisites (`yt-dlp`, `ffmpeg`, `rust`, `nodejs`/`npm`), builds the embedded frontend (`ui/dist`), compiles the release binary `protube`, and installs it to `~/.local/bin/` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\` (Windows).
 
-See **[Installation & Migration Guide](docs/INSTALLATION.md)** for manual steps and uninstall instructions (`./uninstall.sh` / `.\uninstall.ps1`).
+See **[Installation & Configuration Guide](docs/INSTALLATION.md)** for manual steps and uninstall instructions (`./uninstall.sh` / `.\uninstall.ps1`).
 
 ---
 
@@ -109,7 +114,8 @@ See **[Installation & Migration Guide](docs/INSTALLATION.md)** for manual steps 
 ```bash
 protube
 ```
-- Prompts for a YouTube, Playlist, YouTube Music, Instagram, X link, or song search query.
+- Prompts for a YouTube, Playlist, YouTube Music, Instagram, X link, or song search query — or type `s` for Settings, `h` for History, `q` to quit (or launch settings directly via `protube --settings`).
+- Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (automatically recreating folders if deleted).
 - Displays the animated black **`01`** ASCII glyph field + live **`Downloaded | Remaining | Total`** byte telemetry, speed, ETA, and elapsed time.
 - Direct invocation:
   ```bash
@@ -134,13 +140,7 @@ protube --port 5050 --lan
 
 ---
 
-## Legacy Hermes / ytDownloader Migration
-
-Existing installations under `~/.local/share/hermes/` or `~/.local/share/ytDownloader/` (and `%LOCALAPPDATA%\hermes` / `ytDownloader` on Windows) are **automatically and idempotently migrated** to `protube` on first launch—preserving saved settings and download history without ever overwriting an existing ProTube database.
-
----
-
 ## Documentation Hub
 
-- **[Installation, Dependencies & Migration Guide](docs/INSTALLATION.md)**
+- **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)**
 - **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**

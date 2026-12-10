@@ -7,6 +7,7 @@ use tokio::sync::{watch, Mutex, Semaphore};
 use crate::detector::{format_duration, sanitize_filename, validate_and_classify_input};
 use crate::models::{AppSettings, DownloadMediaType, InspectResult, PlaylistItem};
 use crate::net_guard::resolve_and_validate_url;
+use crate::path_guard::ensure_directory_ready;
 use crate::youtube::{default_audio_options, download_youtube_media};
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_json};
 
@@ -148,7 +149,7 @@ where
 
     let folder_name = sanitize_filename(playlist_title);
     let playlist_dir = base_dest_dir.join(folder_name);
-    std::fs::create_dir_all(&playlist_dir)?;
+    ensure_directory_ready(&playlist_dir)?;
 
     let total = items.len();
     let pad_width = total.to_string().len().max(2);

@@ -431,7 +431,11 @@ export default function App() {
                     <code className="text-zinc-300">
                       {delivery === "send_to_device"
                         ? "This Device (Browser)"
-                        : settings?.output_dir || "~/Downloads"}
+                        : settings
+                        ? settings.organize_by_platform
+                          ? `${settings.output_dir}/<Platform>`
+                          : settings.output_dir
+                        : "~/Downloads/ProDownloader/<Platform>"}
                     </code>
                   </span>
                 </div>

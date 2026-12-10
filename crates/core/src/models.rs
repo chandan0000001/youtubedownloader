@@ -195,9 +195,15 @@ pub struct JobEvent {
     pub job: JobRecord,
 }
 
+fn default_organize_by_platform() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub output_dir: String,
+    #[serde(default = "default_organize_by_platform")]
+    pub organize_by_platform: bool,
     pub cookie_source: String, // "none" | "file" | "chrome" | "brave" | "firefox" | "chromium"
     pub cookie_file_path: String,
     pub max_concurrent_jobs: usize,

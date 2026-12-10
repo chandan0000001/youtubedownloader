@@ -1,17 +1,66 @@
 use std::f32::consts::PI;
 
-pub fn print_protube_banner(output_dir: &str) {
-    let lines = [
-        "  ▄███▄   ▄█▄   ▄███▄    ProTube // Terminal · Browser · Mobile",
-        "   ▀█████▄███▄█████▀     YouTube · Playlists · YT Music · IG · X",
-        "     ▀███▀ █ ▀███▀       Run `protube --port 5050` for Web UI",
-        "       ▀  ▄█▄  ▀         Run `protube --port 5050 --lan` for Phone",
-    ];
+use protube_core::models::AppSettings;
+
+pub fn print_protube_banner(settings: &AppSettings) {
+    let org_label = if settings.organize_by_platform {
+        "ON (YouTube / Music / Instagram / X)"
+    } else {
+        "OFF (Flat Folder)"
+    };
+    let folder_short: String = settings.output_dir.chars().take(46).collect();
+    let w = 74usize;
+    let border_top = format!("╭{}╮", "─".repeat(w));
+    let border_mid = format!("├{}┤", "─".repeat(w));
+    let border_bot = format!("╰{}╯", "─".repeat(w));
+
     println!();
-    for line in lines {
-        println!("\x1b[40;97m  {:<70}\x1b[0m", line);
+    println!("\x1b[40;36m  {border_top}\x1b[0m");
+    println!(
+        "\x1b[40;97m  │  \x1b[36m▄███▄ \x1b[33m▄█▄ \x1b[35m▄███▄   \x1b[97mProTube\x1b[90m // Media & Playlist Studio{:>17}\x1b[36m│\x1b[0m",
+        ""
+    );
+    println!(
+        "\x1b[40;97m  │   \x1b[36m▀███\x1b[97m▄███▄\x1b[35m███▀    \x1b[37mYouTube · Playlists · YT Music · Instagram · X{:>6}\x1b[36m│\x1b[0m",
+        ""
+    );
+    println!("\x1b[40;36m  {border_mid}\x1b[0m");
+    println!(
+        "\x1b[40;37m  │  Save Root   : \x1b[97m{:<55}\x1b[36m │\x1b[0m",
+        folder_short
+    );
+    println!(
+        "\x1b[40;37m  │  Subfolders  : \x1b[36m{:<55}\x1b[36m │\x1b[0m",
+        org_label
+    );
+    println!(
+        "\x1b[40;37m  │  Defaults    : \x1b[97m{} MP4 · {} {}k · {} slots · Cookies: {:<11}\x1b[36m │\x1b[0m",
+        settings.default_video_quality,
+        settings.default_audio_format.to_uppercase(),
+        settings.default_audio_bitrate,
+        settings.max_concurrent_jobs,
+        settings.cookie_source
+    );
+    println!("\x1b[40;36m  {border_mid}\x1b[0m");
+    println!(
+        "\x1b[40;90m  │  \x1b[97m[s]\x1b[90m Settings   \x1b[97m[h]\x1b[90m History   \x1b[97m[q]\x1b[90m Quit   \x1b[36m`protube --port 5050`\x1b[90m Web/LAN \x1b[36m│\x1b[0m"
+    );
+    println!("\x1b[40;36m  {border_bot}\x1b[0m\n");
+}
+
+pub fn print_info_card(badge: &str, lines: &[(&str, String)]) {
+    let w = 74usize;
+    let top_label = format!("─ {badge} ");
+    let fill = w.saturating_sub(top_label.chars().count());
+    println!("\x1b[40;36m  ╭{}{}╮\x1b[0m", top_label, "─".repeat(fill));
+    for (k, v) in lines {
+        let val: String = v.chars().take(55).collect();
+        println!(
+            "\x1b[40;90m  │  {:<11}: \x1b[97m{:<57}\x1b[36m │\x1b[0m",
+            k, val
+        );
     }
-    println!("\x1b[40;90m  Default folder: {:<54}\x1b[0m\n", output_dir);
+    println!("\x1b[40;36m  ╰{}╯\x1b[0m", "─".repeat(w));
 }
 
 /// Render a 7-row pure-black (`\x1b[40m`) animated `01` binary glyph-field frame.

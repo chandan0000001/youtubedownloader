@@ -18,7 +18,7 @@ use crate::models::{
     DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult, JobEvent, JobFile,
     JobRecord, JobStatus, PlaylistItem,
 };
-use crate::path_guard::{resolve_output_dir, RequestOrigin};
+use crate::path_guard::{resolve_output_dir, resolve_platform_download_dir, RequestOrigin};
 use crate::playlist::{download_playlist_items, inspect_playlist};
 use crate::store::Store;
 use crate::twitter::download_twitter;
@@ -244,7 +244,13 @@ impl JobQueue {
 
         let dest_dir = match req.delivery {
             DeliveryMode::SaveToPc => {
-                resolve_output_dir(&approved_root, req.output_dir.as_deref(), origin)?
+                let base = resolve_output_dir(&approved_root, req.output_dir.as_deref(), origin)?;
+                resolve_platform_download_dir(
+                    &base,
+                    req.source,
+                    req.media_type,
+                    settings.organize_by_platform,
+                )?
             }
             DeliveryMode::SendToDevice => {
                 // Create temp dir only after checking queue capacity

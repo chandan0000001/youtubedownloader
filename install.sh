@@ -12,6 +12,10 @@ install_system_deps() {
   command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
   command -v cargo >/dev/null 2>&1 || missing+=(rust)
   command -v npm >/dev/null 2>&1 || missing+=(nodejs npm)
+  command -v cmake >/dev/null 2>&1 || missing+=(cmake)
+  if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
+    missing+=(gcc)
+  fi
 
   if [ ${#missing[@]} -gt 0 ]; then
     echo "Missing system packages: ${missing[*]}"
@@ -19,7 +23,7 @@ install_system_deps() {
       echo "Installing missing packages via pacman..."
       sudo pacman -S --needed --noconfirm "${missing[@]}"
     else
-      echo "Please install: ${missing[*]} using your OS package manager, then re-run ./install.sh."
+      echo "Please install: ${missing[*]} using your OS package manager (see docs/INSTALLATION.md), then re-run ./install.sh."
       exit 1
     fi
   fi
@@ -34,14 +38,10 @@ npm --prefix "$ROOT_DIR/ui" run build
 echo "[2/3] Fetching Rust crates & building release binary..."
 cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml"
 
-echo "[3/3] Installing ProTube binaries to ~/.local/bin/..."
+echo "[3/3] Installing ProTube binary to ~/.local/bin/..."
 mkdir -p "$HOME/.local/bin"
 cp "$ROOT_DIR/target/release/protube" "$HOME/.local/bin/protube"
 chmod +x "$HOME/.local/bin/protube"
-
-# Optional deprecated transition alias
-cp "$ROOT_DIR/target/release/hermes" "$HOME/.local/bin/hermes"
-chmod +x "$HOME/.local/bin/hermes"
 
 echo ""
 echo "Done! Installed: $HOME/.local/bin/protube"

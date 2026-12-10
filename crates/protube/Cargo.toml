@@ -7,10 +7,6 @@ edition.workspace = true
 name = "protube"
 path = "src/main.rs"
 
-[[bin]]
-name = "hermes"
-path = "src/bin/hermes.rs"
-
 [dependencies]
 anyhow = "1.0"
 axum = "0.8"

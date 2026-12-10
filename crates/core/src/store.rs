@@ -5,15 +5,17 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
 
-use crate::migration::{migrate_default_if_needed, protube_data_dir, protube_temp_dir};
 use crate::models::{AppSettings, HistoryEntry};
+use crate::paths::{protube_data_dir, protube_temp_dir};
 
 pub fn default_downloads_dir() -> PathBuf {
-    dirs::download_dir().unwrap_or_else(|| {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Downloads")
-    })
+    dirs::download_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Downloads")
+        })
+        .join("ProDownloader")
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -28,6 +30,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             output_dir: default_downloads_dir().to_string_lossy().to_string(),
+            organize_by_platform: true,
             cookie_source: "none".to_string(),
             cookie_file_path: String::new(),
             max_concurrent_jobs: 3,
@@ -46,7 +49,6 @@ pub struct Store {
 
 impl Store {
     pub fn open_default() -> Result<Self> {
-        migrate_default_if_needed();
         let data_dir = default_data_dir();
         std::fs::create_dir_all(&data_dir)?;
         Self::open(&data_dir.join("db.sqlite"))

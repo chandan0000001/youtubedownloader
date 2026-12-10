@@ -39,15 +39,28 @@ export function SettingsPanel({ settings, onSave }: Props) {
       <div className="space-y-4">
         <div>
           <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-            Default Save Folder (Laptop)
+            Default Save Root (Laptop)
           </label>
           <input
             type="text"
             value={form.output_dir}
             onChange={(e) => setForm({ ...form, output_dir: e.target.value })}
+            placeholder="~/Downloads/ProDownloader"
             className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-cyan-500"
           />
         </div>
+
+        <label className="inline-flex items-center gap-2 text-sm text-zinc-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.organize_by_platform}
+            onChange={(e) =>
+              setForm({ ...form, organize_by_platform: e.target.checked })
+            }
+            className="rounded border-white/20 bg-zinc-950 text-cyan-500"
+          />
+          Organize into platform folders (YouTube / Music / Instagram / X)
+        </label>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>

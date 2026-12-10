@@ -12,7 +12,7 @@ use crate::models::{
     AppSettings, AudioFormatOption, DownloadMediaType, InputKind, InspectResult, VideoFormatOption,
 };
 use crate::net_guard::resolve_and_validate_url;
-use crate::path_guard::reserve_unique_file_path;
+use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
 
 const STANDARD_TIERS: &[(u32, &str)] = &[
@@ -339,18 +339,26 @@ where
         bail!("expected output file missing after yt-dlp finished");
     }
 
+    // Recreate dest_dir if user deleted it while download was in flight, then re-reserve cleanly if needed
+    ensure_directory_ready(dest_dir)?;
+    let final_path = if reserved_path.exists() {
+        reserved_path
+    } else {
+        reserve_unique_file_path(dest_dir, &reserved_stem, target_ext)?
+    };
+
     // Move finalized file onto the reserved non-clobbering path inside dest_dir
-    if let Err(e) = std::fs::rename(&produced, &reserved_path) {
+    if let Err(e) = std::fs::rename(&produced, &final_path) {
         // Fallback across mount boundaries
-        if let Err(copy_err) = std::fs::copy(&produced, &reserved_path) {
+        if let Err(copy_err) = std::fs::copy(&produced, &final_path) {
             std::fs::remove_dir_all(&job_stage_dir).ok();
-            std::fs::remove_file(&reserved_path).ok();
+            std::fs::remove_file(&final_path).ok();
             bail!("failed moving output file ({e}; copy fallback: {copy_err})");
         }
     }
     std::fs::remove_dir_all(&job_stage_dir).ok();
 
-    Ok(reserved_path)
+    Ok(final_path)
 }
 
 fn find_newest_created_file(dir: &Path) -> Option<PathBuf> {

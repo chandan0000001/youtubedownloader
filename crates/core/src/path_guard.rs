@@ -3,7 +3,8 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use crate::migration::{protube_cache_dir, protube_config_dir, protube_data_dir};
+use crate::models::{DownloadMediaType, InputKind};
+use crate::paths::{protube_cache_dir, protube_config_dir, protube_data_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestOrigin {
@@ -148,10 +149,69 @@ pub fn resolve_output_dir(
     }
 }
 
+/// Ensure directory exists (recreating it if deleted by the user) and verify
+/// it is an actual directory rather than a regular file or escaping symlink.
+pub fn ensure_directory_ready(dir: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_file() {
+            bail!("Download path {:?} exists as a file, not a directory.", dir);
+        }
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("create download directory {:?}", dir))?;
+    Ok(())
+}
+
+pub fn platform_subfolder_name(source: InputKind, media_type: DownloadMediaType) -> &'static str {
+    match source {
+        InputKind::Instagram => "Instagram",
+        InputKind::Twitter => "X",
+        InputKind::YoutubeMusic => "Music",
+        InputKind::SearchQuery => {
+            if media_type == DownloadMediaType::Audio {
+                "Music"
+            } else {
+                "YouTube"
+            }
+        }
+        InputKind::YoutubeVideo | InputKind::YoutubePlaylist => "YouTube",
+    }
+}
+
+/// Resolve and create the destination folder inside `base_dir` (e.g. `Downloads/ProDownloader/YouTube`).
+/// Safely recreates deleted folders and guards against symlink escapes.
+pub fn resolve_platform_download_dir(
+    base_dir: &Path,
+    source: InputKind,
+    media_type: DownloadMediaType,
+    organize_by_platform: bool,
+) -> Result<PathBuf> {
+    ensure_directory_ready(base_dir)?;
+    let base_canon = canonicalize_with_ancestors(base_dir)?;
+    for protected in protected_app_roots() {
+        if base_canon.starts_with(&protected) {
+            bail!("Download directory cannot reside inside ProTube internal directories");
+        }
+    }
+
+    if !organize_by_platform {
+        return Ok(base_canon);
+    }
+
+    let sub = platform_subfolder_name(source, media_type);
+    let target = base_canon.join(sub);
+    check_no_escape_symlinks(&base_canon, &target)?;
+    ensure_directory_ready(&target)?;
+    let target_canon = canonicalize_with_ancestors(&target)?;
+    if !target_canon.starts_with(&base_canon) {
+        bail!("Platform directory escaped approved output root");
+    }
+    Ok(target_canon)
+}
+
 /// Atomically reserve a non-colliding file path in `dir` so repeated or concurrent downloads
 /// never silently overwrite an existing file.
 pub fn reserve_unique_file_path(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    ensure_directory_ready(dir)?;
     let clean_ext = ext.trim_start_matches('.');
     for idx in 0..10_000usize {
         let candidate = if idx == 0 {
@@ -227,5 +287,83 @@ mod tests {
         assert_ne!(p1, p2);
         assert!(p2.file_name().unwrap().to_string_lossy().contains("(1)"));
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn test_platform_folders_creation_deletion_recovery_and_file_conflict() {
+        let tmp = std::env::temp_dir().join(format!("protube_plat_{}", uuid::Uuid::new_v4()));
+        let root = tmp.join("ProDownloader");
+
+        let yt = resolve_platform_download_dir(
+            &root,
+            InputKind::YoutubeVideo,
+            DownloadMediaType::Video,
+            true,
+        )
+        .unwrap();
+        assert_eq!(yt.file_name().unwrap(), "YouTube");
+        assert!(yt.is_dir());
+
+        let ig = resolve_platform_download_dir(
+            &root,
+            InputKind::Instagram,
+            DownloadMediaType::Original,
+            true,
+        )
+        .unwrap();
+        assert_eq!(ig.file_name().unwrap(), "Instagram");
+
+        let tw = resolve_platform_download_dir(
+            &root,
+            InputKind::Twitter,
+            DownloadMediaType::Original,
+            true,
+        )
+        .unwrap();
+        assert_eq!(tw.file_name().unwrap(), "X");
+
+        let mu = resolve_platform_download_dir(
+            &root,
+            InputKind::YoutubeMusic,
+            DownloadMediaType::Audio,
+            true,
+        )
+        .unwrap();
+        assert_eq!(mu.file_name().unwrap(), "Music");
+
+        // Flat mode
+        let flat = resolve_platform_download_dir(
+            &root,
+            InputKind::YoutubeVideo,
+            DownloadMediaType::Video,
+            false,
+        )
+        .unwrap();
+        assert_eq!(flat, std::fs::canonicalize(&root).unwrap());
+
+        // User deletes entire ProDownloader tree -> next download recreates cleanly
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!root.exists());
+        let recreated = resolve_platform_download_dir(
+            &root,
+            InputKind::YoutubeVideo,
+            DownloadMediaType::Video,
+            true,
+        )
+        .unwrap();
+        assert!(recreated.is_dir());
+
+        // User accidentally creates a file where a subfolder should be -> clean error
+        std::fs::remove_dir_all(&recreated).unwrap();
+        std::fs::write(&recreated, b"not a dir").unwrap();
+        assert!(resolve_platform_download_dir(
+            &root,
+            InputKind::YoutubeVideo,
+            DownloadMediaType::Video,
+            true
+        )
+        .is_err());
+
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }

@@ -57,6 +57,10 @@ struct CliArgs {
     /// Treat a URL with ?list= as a full playlist in terminal mode
     #[arg(long, default_value_t = false)]
     playlist: bool,
+
+    /// Open interactive terminal settings menu directly
+    #[arg(long, default_value_t = false)]
+    settings: bool,
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
@@ -88,7 +92,7 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
         )
         .await?;
     } else {
-        cli::run_interactive(engine, args.input, args.playlist).await?;
+        cli::run_interactive(engine, args.input, args.playlist, args.settings).await?;
     }
 
     Ok(())

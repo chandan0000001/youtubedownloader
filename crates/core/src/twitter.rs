@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use crate::detector::{sanitize_filename, validate_and_classify_input};
 use crate::models::{AppSettings, InputKind, InspectResult, SocialMediaItem};
 use crate::net_guard::{fetch_validated_json, resolve_and_validate_url, stream_validated_to_file};
-use crate::path_guard::reserve_unique_file_path;
+use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
 
 static X_STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -267,6 +267,7 @@ where
         return Err(e);
     }
 
+    ensure_directory_ready(dest_dir)?;
     let mut moved = Vec::new();
     for entry in std::fs::read_dir(&stage_dir)?.flatten() {
         let p = entry.path();

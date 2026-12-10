@@ -14,7 +14,7 @@ youtubedownloader/
 │   │       ├── detector.rs     # Strict URL parsing, exact/bounded host matching, filename sanitization
 │   │       ├── net_guard.rs    # SSRF IP/hostname checks, DNS pinning, validated redirect hops
 │   │       ├── path_guard.rs   # Remote vs local output_dir isolation, symlink escape & reserved-name guards
-│   │       ├── migration.rs    # Safe idempotent legacy Hermes/ytDownloader -> ProTube DB migration
+│   │       ├── paths.rs        # ProTube data, config, and cache directory resolution
 │   │       ├── process.rs      # Process-group (Unix) & Job Object (Windows) lifecycle + bounded stdio
 │   │       ├── queue.rs        # Single authoritative dynamic scheduler + bounded pending queue
 │   │       ├── cleanup.rs      # TransferGuard refcounted lifecycle cleanup + storage cap eviction
@@ -26,7 +26,7 @@ youtubedownloader/
 │   │       ├── ytdlp.rs        # yt-dlp runner (--proto -all,http,https, --no-exec, DL_PROG telemetry)
 │   │       ├── ffmpeg.rs       # Bounded FFmpeg execution & cover-art tagging
 │   │       └── store.rs        # SQLite settings & persistent history
-│   └── protube/ (`protube` + deprecated `hermes` alias)
+│   └── protube/ (`protube`)
 │       └── src/
 │           ├── auth.rs         # Pairing codes, sessions, constant-time compare, brute-force & CSRF middleware
 │           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint

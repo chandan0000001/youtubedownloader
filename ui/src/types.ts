@@ -155,6 +155,7 @@ export interface JobRecord {
 
 export interface AppSettings {
   output_dir: string;
+  organize_by_platform: boolean;
   cookie_source: string;
   cookie_file_path: string;
   max_concurrent_jobs: number;

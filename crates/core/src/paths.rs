@@ -1,0 +1,50 @@
+use std::path::PathBuf;
+
+pub fn protube_data_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("PROTUBE_DATA_DIR") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v.trim());
+        }
+    }
+    dirs::data_local_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".local/share")
+        })
+        .join("protube")
+}
+
+pub fn protube_config_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("PROTUBE_CONFIG_DIR") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v.trim());
+        }
+    }
+    dirs::config_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".config")
+        })
+        .join("protube")
+}
+
+pub fn protube_cache_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("PROTUBE_CACHE_DIR") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v.trim());
+        }
+    }
+    dirs::cache_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".cache")
+        })
+        .join("protube")
+}
+
+pub fn protube_temp_dir() -> PathBuf {
+    protube_cache_dir().join("tmp")
+}

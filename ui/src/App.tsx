@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ClipboardPaste,
@@ -56,6 +56,7 @@ import type {
   UpdateCheckInfo,
 } from "./types";
 import { formatBytes, sourceLabel } from "./utils/format";
+import { InspectCoordinator, isAbortError } from "./utils/inspectController";
 
 type TabKey = "download" | "queue" | "history" | "settings";
 
@@ -75,7 +76,11 @@ export default function App() {
   const [inspecting, setInspecting] = useState(false);
   const [inspectError, setInspectError] = useState("");
   const [result, setResult] = useState<InspectResult | null>(null);
+  const [inspectedQuery, setInspectedQuery] = useState("");
   const [mediaTab, setMediaTab] = useState<"video" | "audio">("video");
+  const inspectCoordinatorRef = useRef(new InspectCoordinator());
+  const latestQueryRef = useRef(query);
+  const latestForcePlaylistRef = useRef(forcePlaylist);
 
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -205,27 +210,62 @@ export default function App() {
     setPairingLocked(true);
   };
 
-  const handleInspect = async (e?: React.FormEvent, overrideText?: string) => {
+  const handleInspect = async (
+    e?: React.FormEvent,
+    overrideText?: string,
+    overrideForcePlaylist?: boolean
+  ) => {
     e?.preventDefault();
     const text = (overrideText ?? query).trim();
-    if (!text || inspecting) return;
+    const usePlaylist = overrideForcePlaylist ?? forcePlaylist;
+    if (!text) return;
+
+    latestQueryRef.current = overrideText ?? query;
+    latestForcePlaylistRef.current = usePlaylist;
+    const handle = inspectCoordinatorRef.current.begin(text, usePlaylist);
+
     setResult(null);
+    setInspectedQuery("");
     setInspecting(true);
     setInspectError("");
     try {
-      const res = await inspectInput(text, forcePlaylist);
+      const res = await inspectInput(text, usePlaylist, handle.signal);
+      if (
+        !inspectCoordinatorRef.current.isCurrent(
+          handle,
+          latestQueryRef.current,
+          latestForcePlaylistRef.current
+        )
+      ) {
+        return;
+      }
       setResult(res);
+      setInspectedQuery(text);
       if (res.kind === "video") {
         setMediaTab(res.source === "youtube_music" ? "audio" : "video");
       }
     } catch (err) {
+      if (isAbortError(err)) {
+        return;
+      }
+      if (
+        !inspectCoordinatorRef.current.isCurrent(
+          handle,
+          latestQueryRef.current,
+          latestForcePlaylistRef.current
+        )
+      ) {
+        return;
+      }
       if (err instanceof UnauthorizedError) {
         setPairingLocked(true);
       } else {
         setInspectError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setInspecting(false);
+      if (inspectCoordinatorRef.current.currentSeq() === handle.seq) {
+        setInspecting(false);
+      }
     }
   };
 
@@ -233,15 +273,23 @@ export default function App() {
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
+        latestQueryRef.current = text;
         setQuery(text);
         handleInspect(undefined, text);
       }
     } catch {
-      setInspectError("Paste the URL directly into the media link field. The browser could not read your clipboard.");
+      setInspectError(
+        "Paste the URL directly into the media link field. The browser could not read your clipboard."
+      );
     }
   };
 
   const queueAndSwitch = async (req: Parameters<typeof enqueueJob>[0]) => {
+    if (!result || inspectedQuery !== query.trim()) {
+      setInspectError("The link changed after analysis. Click Analyze link to inspect the new URL.");
+      setResult(null);
+      return;
+    }
     try {
       const job = await enqueueJob(req);
       setJobs((prev) => [job, ...prev.filter((x) => x.id !== job.id)]);
@@ -540,15 +588,19 @@ export default function App() {
                     type="url"
                     value={query}
                     onChange={(e) => {
-                      setQuery(e.target.value);
+                      const nextVal = e.target.value;
+                      latestQueryRef.current = nextVal;
+                      inspectCoordinatorRef.current.invalidate();
+                      setQuery(nextVal);
                       setInspectError("");
+                      setInspecting(false);
                       setResult(null);
+                      setInspectedQuery("");
                     }}
                     placeholder="Paste a video, post, or playlist URL"
                   />
                   <button
                     type="button"
-                    disabled={inspecting}
                     onClick={handlePaste}
                     title="Paste from clipboard"
                     aria-label="Paste from clipboard"
@@ -559,7 +611,7 @@ export default function App() {
                 <button
                   className="analyze-button"
                   type="submit"
-                  disabled={inspecting || !query.trim()}
+                  disabled={!query.trim()}
                 >
                   {inspecting ? "Analyzing…" : "Analyze link"}
                   <ArrowUpRight size={18} />
@@ -570,7 +622,16 @@ export default function App() {
                   <input
                     type="checkbox"
                     checked={forcePlaylist}
-                    onChange={(e) => setForcePlaylist(e.target.checked)}
+                    onChange={(e) => {
+                      const nextPlaylist = e.target.checked;
+                      latestForcePlaylistRef.current = nextPlaylist;
+                      inspectCoordinatorRef.current.invalidate();
+                      setForcePlaylist(nextPlaylist);
+                      setInspectError("");
+                      setInspecting(false);
+                      setResult(null);
+                      setInspectedQuery("");
+                    }}
                   />{" "}
                   Inspect full playlist
                 </label>

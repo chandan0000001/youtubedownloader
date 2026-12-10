@@ -269,6 +269,41 @@ class RoutePipelineTests(unittest.TestCase):
         p_main, _ = rp.compute_routing("main", "", "abcd" * 10, False, False, None)
         self.assert_single_mode(p_main, "run_ci_and_release")
 
+    def test_14_trigger_parameter_parity_and_non_collision(self) -> None:
+        setup_txt = (REPO_ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
+        cont_txt = (REPO_ROOT / ".circleci" / "continue_config.yml").read_text(encoding="utf-8")
+
+        for param in ("validation_only", "validate_windows", "force_release"):
+            pattern = rf"(?ms)^\s*{param}:\s*\n\s*type:\s*boolean\s*\n\s*default:\s*false\b"
+            self.assertRegex(setup_txt, pattern, f"{param} missing/mismatched in config.yml")
+            self.assertRegex(cont_txt, pattern, f"{param} missing/mismatched in continue_config.yml")
+
+        for run_param in (
+            "run_docs_only",
+            "run_duplicate_skip",
+            "run_lightweight_ci",
+            "run_windows_compat",
+            "run_validate_only",
+            "run_ci_and_release",
+            "run_tag_promote",
+        ):
+            self.assertIn(f"  {run_param}:\n", cont_txt)
+
+        # Manual trigger parameters must route properly WITHOUT being re-emitted in continuation params
+        p_val, _ = rp.compute_routing("fix/security-reliability-hardening", "", "abcd" * 10, True, False, ["docs/README.md"])
+        self.assert_single_mode(p_val, "run_validate_only")
+        for orig in ("validation_only", "validate_windows", "force_release"):
+            self.assertNotIn(orig, p_val)
+
+        p_win, _ = rp.compute_routing("fix/security-reliability-hardening", "", "abcd" * 10, False, True, ["docs/README.md"])
+        self.assert_single_mode(p_win, "run_windows_compat")
+
+        # force_release=true forces release on main even for docs/infra, never on feature branches
+        p_force_main, _ = rp.compute_routing("main", "", "abcd" * 10, False, False, ["docs/ARCHITECTURE_AND_USAGE.md"], force_release=True)
+        self.assert_single_mode(p_force_main, "run_ci_and_release")
+        p_force_feat, _ = rp.compute_routing("fix/security-reliability-hardening", "", "abcd" * 10, False, False, ["crates/core/src/lib.rs"], force_release=True)
+        self.assert_single_mode(p_force_feat, "run_lightweight_ci")
+
 
 if __name__ == "__main__":
     unittest.main()

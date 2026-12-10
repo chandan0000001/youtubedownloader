@@ -7,10 +7,42 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::models::AppSettings;
+use crate::net_guard::SsrfConnectProxy;
 use crate::process::{
     cleanup_partial_artifacts, default_inactivity_timeout, default_metadata_timeout,
     run_bounded_output, run_streaming_lines,
 };
+
+async fn maybe_attach_ssrf_proxy(cmd: &mut Command, args: &[String]) -> Option<SsrfConnectProxy> {
+    if std::env::var("PROTUBE_DISABLE_YTDLP_PROXY").ok().as_deref() == Some("1") {
+        return None;
+    }
+    let has_user_proxy = args
+        .iter()
+        .any(|a| a == "--proxy" || a.starts_with("--proxy="));
+    if has_user_proxy {
+        return None;
+    }
+    match SsrfConnectProxy::start().await {
+        Ok(proxy) => {
+            let url = proxy.proxy_url();
+            cmd.arg("--proxy").arg(&url);
+            cmd.env("HTTP_PROXY", &url)
+                .env("HTTPS_PROXY", &url)
+                .env("ALL_PROXY", &url)
+                .env("http_proxy", &url)
+                .env("https_proxy", &url)
+                .env("all_proxy", &url)
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy");
+            Some(proxy)
+        }
+        Err(err) => {
+            tracing::warn!("Could not start SSRF guard proxy for yt-dlp: {err}");
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct YtDlpProgress {
@@ -56,8 +88,9 @@ pub async fn run_ytdlp_json(args: &[String]) -> Result<Value> {
     let mut cmd = Command::new("yt-dlp");
     cmd.arg("--ignore-config")
         .arg("--no-warnings")
-        .arg("--no-exec")
-        .args(args);
+        .arg("--no-exec");
+    let _proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args).await;
+    cmd.args(args);
 
     let (stdout, _stderr) = run_bounded_output(cmd, default_metadata_timeout(), None, None)
         .await
@@ -83,8 +116,9 @@ where
     cmd.arg("--ignore-config")
         .arg("--newline")
         .arg("--no-colors")
-        .arg("--no-exec")
-        .arg("--progress-template")
+        .arg("--no-exec");
+    let _proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args).await;
+    cmd.arg("--progress-template")
         .arg("download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s|%(progress.fragment_index)s|%(progress.fragment_count)s")
         .args(args);
 

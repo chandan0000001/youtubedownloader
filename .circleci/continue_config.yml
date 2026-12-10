@@ -1,6 +1,15 @@
 version: 2.1
 
 parameters:
+  validation_only:
+    type: boolean
+    default: false
+  validate_windows:
+    type: boolean
+    default: false
+  force_release:
+    type: boolean
+    default: false
   run_docs_only:
     type: boolean
     default: false

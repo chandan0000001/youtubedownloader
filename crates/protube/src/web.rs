@@ -637,16 +637,6 @@ async fn serve_job_file_inner(
         return err_resp(StatusCode::GONE, "Temporary file expired or removed");
     }
 
-    // Acquire lifecycle transfer guard BEFORE opening/serving so cleanup cannot reap during transfer
-    let transfer_guard = if job.delivery == protube_core::models::DeliveryMode::SendToDevice {
-        match state.engine.acquire_transfer(&id, &file_path) {
-            Ok(g) => Some(g),
-            Err(e) => return err_resp(StatusCode::GONE, e.to_string()),
-        }
-    } else {
-        None
-    };
-
     let Ok(mut file) = tokio::fs::File::open(&file_path).await else {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Failed to open file");
     };
@@ -677,6 +667,15 @@ async fn serve_job_file_inner(
     let decision =
         evaluate_range_headers(range_hdr, if_range_hdr, &etag, &last_modified, total_len);
 
+    // Helper only acquires TransferGuard for actual body-streaming responses (never HEAD or 416).
+    let acquire_stream_guard = || {
+        if job.delivery == protube_core::models::DeliveryMode::SendToDevice {
+            Some(state.engine.acquire_transfer(&id, &file_path))
+        } else {
+            None
+        }
+    };
+
     match decision {
         RangeDecision::Unsatisfiable => Response::builder()
             .status(StatusCode::RANGE_NOT_SATISFIABLE)
@@ -706,8 +705,15 @@ async fn serve_job_file_inner(
                     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
             }
 
-            let body = if let Some(guard) = transfer_guard {
-                let stream = GuardedFileStream::new(file, guard, state.engine.clone(), id);
+            let guard = match acquire_stream_guard() {
+                Some(Ok(g)) => Some(g),
+                Some(Err(e)) => return err_resp(StatusCode::GONE, e.to_string()),
+                None => None,
+            };
+
+            let body = if let Some(guard) = guard {
+                let stream =
+                    GuardedFileStream::new(file, guard, state.engine.clone(), id, total_len, true);
                 Body::from_stream(stream)
             } else {
                 let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
@@ -746,9 +752,23 @@ async fn serve_job_file_inner(
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
 
+            let guard = match acquire_stream_guard() {
+                Some(Ok(g)) => Some(g),
+                Some(Err(e)) => return err_resp(StatusCode::GONE, e.to_string()),
+                None => None,
+            };
+
+            let is_full_entity = start == 0 && end.saturating_add(1) == total_len;
             let limited = tokio::io::AsyncReadExt::take(file, content_len);
-            let body = if let Some(guard) = transfer_guard {
-                let stream = GuardedFileStream::new(limited, guard, state.engine.clone(), id);
+            let body = if let Some(guard) = guard {
+                let stream = GuardedFileStream::new(
+                    limited,
+                    guard,
+                    state.engine.clone(),
+                    id,
+                    content_len,
+                    is_full_entity,
+                );
                 Body::from_stream(stream)
             } else {
                 let stream = tokio_util::io::ReaderStream::with_capacity(limited, 64 * 1024);

@@ -17,8 +17,8 @@ use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 
 use crate::ascii_art::{
-    format_bytes_human, format_elapsed, print_info_card, print_protube_banner, BannerTheme,
-    TAPE_FRAMES,
+    format_bytes_human, format_elapsed, print_contact_developer, print_info_card,
+    print_protube_banner, BannerTheme, TAPE_FRAMES,
 };
 
 pub async fn run_interactive(
@@ -75,7 +75,7 @@ pub async fn run_interactive(
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Media URL  [u / s / h / q]")
+                .with_prompt("Media URL  [u / s / h / c / q]")
                 .interact_text()?,
         };
 
@@ -103,6 +103,10 @@ pub async fn run_interactive(
             }
             "h" | "history" => {
                 run_history_menu(&engine, &theme).await?;
+                continue;
+            }
+            "c" | "contact" => {
+                print_contact_developer();
                 continue;
             }
             _ => {}

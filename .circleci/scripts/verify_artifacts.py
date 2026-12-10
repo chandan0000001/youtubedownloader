@@ -21,12 +21,14 @@ def read_workspace_version() -> str:
 
 def extract_release_notes(tag: str) -> list[str]:
     notes = [
-        "RGB gradient terminal banner with Aurora, Classic Purple, and Monochrome themes",
-        "Release-aware update detection with skip memory, progress, and safe rollback",
-        "Browser UI update banner, manual source fallback, and recoverable release publishing",
+        "Hardened filesystem containment and handle/reparse-point checks for playlist output paths",
+        "Strict URL/source server-side derivation, bounded metadata reads, and redirect credential stripping",
+        "SSRF-validating loopback proxy for yt-dlp plus hardened chunk Content-Range and ETag verification",
+        "Transfer-aware temp storage reservations, free-disk reserve checks, and safe startup cleanup",
+        "Web UI stale inspect request cancellation (AbortController) and Telegram Contact (@coder_chandan)",
     ]
     if tag:
-        notes.append(f"Versioned release {tag}")
+        notes.append(f"Versioned security and reliability release {tag}")
     return notes
 
 

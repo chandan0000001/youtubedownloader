@@ -344,6 +344,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     req.extensions_mut().insert(local_peer);
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    drop(resp);
 
     let mut req = Request::builder()
         .uri("/api/jobs/rjob1/file")
@@ -355,6 +356,48 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     req.extensions_mut().insert(local_peer);
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    let _partial_body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+
+    // Verify HEAD, 416, and partial 206 requests did NOT prematurely mark rjob1 as delivered
+    assert_eq!(
+        engine.cleanup.job_state("rjob1"),
+        Some(protube_core::cleanup::TempJobState::Ready),
+        "HEAD, 416, and partial 206 slices must leave file Ready for resumption"
+    );
+
+    // 6. Dropped response body before EOF must NOT mark delivered either
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    drop(resp);
+    tokio::task::yield_now().await;
+    assert_eq!(
+        engine.cleanup.job_state("rjob1"),
+        Some(protube_core::cleanup::TempJobState::Ready),
+        "Aborted response stream dropped before EOF must keep file Ready"
+    );
+
+    // 7. Complete full-body GET reaching EOF transitions state -> SuccessfullyServed
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let full_body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert_eq!(&full_body[..], payload);
+    assert_eq!(
+        engine.cleanup.job_state("rjob1"),
+        Some(protube_core::cleanup::TempJobState::SuccessfullyServed),
+        "Complete full-entity stream to EOF must transition job to SuccessfullyServed"
+    );
 
     engine.trigger_shutdown();
     std::fs::remove_dir_all(&tmp).ok();

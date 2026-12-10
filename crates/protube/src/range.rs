@@ -114,16 +114,31 @@ pub mod futures_core_stream_helper {
         engine: ProTubeEngine,
         job_id: String,
         bytes_since_refresh: usize,
+        bytes_sent: u64,
+        expected_len: u64,
+        is_full_entity: bool,
+        had_error: bool,
     }
 
     impl<R: tokio::io::AsyncRead + Unpin> GuardedFileStream<R> {
-        pub fn new(reader: R, guard: TransferGuard, engine: ProTubeEngine, job_id: String) -> Self {
+        pub fn new(
+            reader: R,
+            guard: TransferGuard,
+            engine: ProTubeEngine,
+            job_id: String,
+            expected_len: u64,
+            is_full_entity: bool,
+        ) -> Self {
             Self {
                 inner: ReaderStream::with_capacity(reader, 64 * 1024),
                 _guard: guard,
                 engine,
                 job_id,
                 bytes_since_refresh: 0,
+                bytes_sent: 0,
+                expected_len,
+                is_full_entity,
+                had_error: false,
             }
         }
     }
@@ -133,12 +148,27 @@ pub mod futures_core_stream_helper {
 
         fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             let poll = Pin::new(&mut self.inner).poll_next(cx);
-            if let Poll::Ready(Some(Ok(ref chunk))) = poll {
-                self.bytes_since_refresh += chunk.len();
-                if self.bytes_since_refresh >= 512 * 1024 {
-                    self.bytes_since_refresh = 0;
-                    self.engine.refresh_transfer_activity(&self.job_id);
+            match &poll {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    self.bytes_sent = self.bytes_sent.saturating_add(chunk.len() as u64);
+                    self.bytes_since_refresh += chunk.len();
+                    if self.bytes_since_refresh >= 512 * 1024 {
+                        self.bytes_since_refresh = 0;
+                        self.engine.refresh_transfer_activity(&self.job_id);
+                    }
                 }
+                Poll::Ready(Some(Err(_))) => {
+                    self.had_error = true;
+                }
+                Poll::Ready(None) => {
+                    if self.is_full_entity
+                        && !self.had_error
+                        && self.bytes_sent == self.expected_len
+                    {
+                        self._guard.mark_fully_served();
+                    }
+                }
+                Poll::Pending => {}
             }
             poll
         }

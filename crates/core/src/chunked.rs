@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, LOCATION,
-    RANGE,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG,
+    LAST_MODIFIED, LOCATION, RANGE,
 };
 use reqwest::{redirect::Policy, Client, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::detector::sanitize_filename;
 use crate::models::{BatchDownloadOutcome, SocialMediaItem};
-use crate::net_guard::resolve_and_validate_url;
+use crate::net_guard::{resolve_and_validate_url, strip_sensitive_headers_for_redirect};
 use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
 use crate::ytdlp::YtDlpProgress;
 
@@ -45,13 +45,75 @@ pub struct StreamTrackSpec {
     pub dest_file: PathBuf,
 }
 
+#[derive(Debug)]
+struct RangeIgnoredError;
+
+impl std::fmt::Display for RangeIgnoredError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Upstream server ignored Range header and returned 200 OK")
+    }
+}
+
+impl std::error::Error for RangeIgnoredError {}
+
+#[derive(Debug, Clone, Default)]
+struct RepresentationValidator {
+    strong_etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl RepresentationValidator {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let strong_etag = headers
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("W/"))
+            .map(ToString::to_string);
+        let last_modified = headers
+            .get(LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        Self {
+            strong_etag,
+            last_modified,
+        }
+    }
+
+    fn verify_and_update(&mut self, headers: &HeaderMap) -> Result<()> {
+        let obs = Self::from_headers(headers);
+        if let (Some(expected), Some(actual)) = (&self.strong_etag, &obs.strong_etag) {
+            if expected != actual {
+                bail!("Remote representation changed mid-download (ETag {expected} != {actual})");
+            }
+        } else if self.strong_etag.is_none() && obs.strong_etag.is_some() {
+            self.strong_etag = obs.strong_etag;
+        }
+
+        if let (Some(expected), Some(actual)) = (&self.last_modified, &obs.last_modified) {
+            if expected != actual {
+                bail!(
+                    "Remote representation changed mid-download (Last-Modified {expected} != {actual})"
+                );
+            }
+        } else if self.last_modified.is_none() && obs.last_modified.is_some() {
+            self.last_modified = obs.last_modified;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ProbeInfo {
     final_url: Url,
     final_host: String,
     addrs: Vec<std::net::SocketAddr>,
+    final_headers: HeaderMap,
     total_bytes: Option<u64>,
     supports_ranges: bool,
+    validator: RepresentationValidator,
 }
 
 #[derive(Debug, Clone)]
@@ -218,15 +280,41 @@ pub(crate) fn compute_chunk_ranges_with_threshold(
     ranges
 }
 
-pub fn parse_content_range_total(header: &str) -> Option<u64> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedContentRange {
+    pub start: u64,
+    pub end: u64,
+    pub total: u64,
+}
+
+/// Strictly parse an RFC 9110 concrete `bytes start-end/total` Content-Range header.
+pub fn parse_content_range_strict(header: &str) -> Option<ParsedContentRange> {
     let trimmed = header.trim();
-    let rest = trimmed.strip_prefix("bytes ")?;
-    let (_, total_part) = rest.split_once('/')?;
+    let (unit, rest) = trimmed.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (range_part, total_part) = rest.split_once('/')?;
+    if range_part.contains(' ') || total_part.contains(' ') {
+        return None;
+    }
     let total_str = total_part.trim();
     if total_str == "*" {
         return None;
     }
-    total_str.parse::<u64>().ok().filter(|&v| v > 0)
+    let total = total_str.parse::<u64>().ok().filter(|&v| v > 0)?;
+    let (start_str, end_str) = range_part.split_once('-')?;
+    let start = start_str.parse::<u64>().ok()?;
+    let end = end_str.parse::<u64>().ok()?;
+    if start > end || end >= total {
+        return None;
+    }
+    Some(ParsedContentRange { start, end, total })
+}
+
+pub fn parse_content_range_total(header: &str) -> Option<u64> {
+    parse_content_range_strict(header).map(|r| r.total)
 }
 
 fn format_speed_human(bytes_per_sec: f64) -> String {
@@ -316,6 +404,7 @@ async fn probe_stream(
     allow_loopback_for_test: bool,
 ) -> Result<ProbeInfo> {
     let mut current = raw_url.to_string();
+    let mut active_headers = headers.clone();
 
     for _hop in 0..=MAX_REDIRECTS {
         check_cancelled(cancel_rx, shutdown_rx)?;
@@ -338,7 +427,7 @@ async fn probe_stream(
             PROBE_TIMEOUT,
             client
                 .get(parsed.as_str())
-                .headers(headers.clone())
+                .headers(active_headers.clone())
                 .header(RANGE, "bytes=0-0")
                 .send(),
         )
@@ -359,22 +448,28 @@ async fn probe_stream(
                 .get(LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .context("redirect missing Location")?;
-            current = parsed.join(loc)?.to_string();
+            let next_url = parsed.join(loc)?;
+            strip_sensitive_headers_for_redirect(&mut active_headers, &parsed, &next_url);
+            current = next_url.to_string();
             continue;
         }
 
         if status == StatusCode::PARTIAL_CONTENT {
-            let total_bytes = resp
+            let parsed_cr = resp
                 .headers()
                 .get(CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
-                .and_then(parse_content_range_total);
+                .and_then(parse_content_range_strict);
+            let valid_probe_cr = parsed_cr.filter(|cr| cr.start == 0 && cr.end == 0);
+            let validator = RepresentationValidator::from_headers(resp.headers());
             return Ok(ProbeInfo {
                 final_url: parsed,
                 final_host: host,
                 addrs,
-                total_bytes,
-                supports_ranges: total_bytes.is_some(),
+                final_headers: active_headers,
+                total_bytes: valid_probe_cr.map(|cr| cr.total),
+                supports_ranges: valid_probe_cr.is_some(),
+                validator,
             });
         }
 
@@ -390,17 +485,19 @@ async fn probe_stream(
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .filter(|&v| v > 0);
+            let validator = RepresentationValidator::from_headers(resp.headers());
             return Ok(ProbeInfo {
                 final_url: parsed,
                 final_host: host,
                 addrs,
+                final_headers: active_headers,
                 total_bytes,
                 supports_ranges,
+                validator,
             });
         }
 
         if status == StatusCode::RANGE_NOT_SATISFIABLE {
-            // Empty or non-rangeable response; retry plain GET probe via fallback
             bail!("HTTP 416 during range probe");
         }
 
@@ -448,19 +545,20 @@ async fn pipe_response_to_file(
             next = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, resp.chunk()) => {
                 match next {
                     Ok(Ok(Some(bytes))) => {
-                        let slice_len = match expected_max {
-                            Some(max_len) => {
-                                (bytes.len() as u64).min(max_len.saturating_sub(written)) as usize
+                        if let Some(max_len) = expected_max {
+                            if written.saturating_add(bytes.len() as u64) > max_len {
+                                tracker.sub_downloaded(written);
+                                bail!(
+                                    "Upstream chunk exceeded expected length ({} + {} > {max_len})",
+                                    written,
+                                    bytes.len()
+                                );
                             }
-                            None => bytes.len(),
-                        };
-                        if slice_len > 0 {
-                            writer.write_all(&bytes[..slice_len]).await?;
-                            written += slice_len as u64;
-                            tracker.add_downloaded(slice_len as u64);
                         }
-                        if expected_max.is_some_and(|max_len| written >= max_len) {
-                            break;
+                        if !bytes.is_empty() {
+                            writer.write_all(&bytes).await?;
+                            written += bytes.len() as u64;
+                            tracker.add_downloaded(bytes.len() as u64);
                         }
                     }
                     Ok(Ok(None)) => break,
@@ -485,6 +583,8 @@ async fn download_single_range_to_file(
     tx: &mut StreamTransfer<'_>,
     start: u64,
     end: u64,
+    expected_total: u64,
+    validator: &Mutex<RepresentationValidator>,
     chunk_path: &Path,
 ) -> Result<u64> {
     let expected_len = end.saturating_sub(start).saturating_add(1);
@@ -501,11 +601,49 @@ async fn download_single_range_to_file(
     .await
     .context("chunk request timed out")??;
 
+    if resp.status() == StatusCode::OK {
+        return Err(RangeIgnoredError.into());
+    }
     if resp.status() != StatusCode::PARTIAL_CONTENT {
         bail!(
             "expected 206 Partial Content for chunk, got {}",
             resp.status()
         );
+    }
+
+    let cr_header = resp
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .context("Missing Content-Range header on 206 Partial Content chunk")?;
+    let parsed_cr = parse_content_range_strict(cr_header)
+        .with_context(|| format!("Malformed Content-Range header '{cr_header}'"))?;
+    if parsed_cr.start != start || parsed_cr.end != end || parsed_cr.total != expected_total {
+        bail!(
+            "Content-Range mismatch: expected bytes {start}-{end}/{expected_total}, got {}-{}/{}",
+            parsed_cr.start,
+            parsed_cr.end,
+            parsed_cr.total
+        );
+    }
+
+    if let Some(cl_hdr) = resp
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+    {
+        let cl = cl_hdr
+            .trim()
+            .parse::<u64>()
+            .with_context(|| format!("Invalid Content-Length header '{cl_hdr}'"))?;
+        if cl != expected_len {
+            bail!("Chunk Content-Length mismatch: header {cl} != expected {expected_len}");
+        }
+    }
+
+    {
+        let mut val_guard = validator.lock().await;
+        val_guard.verify_and_update(resp.headers())?;
     }
 
     let written = pipe_response_to_file(
@@ -523,6 +661,24 @@ async fn download_single_range_to_file(
         bail!("short chunk read: wrote {written} bytes, expected {expected_len}");
     }
     Ok(written)
+}
+
+async fn publish_staged_file(staged: &Path, dest_file: &Path) -> Result<()> {
+    if let Err(rename_err) = tokio::fs::rename(staged, dest_file).await {
+        // Fallback only if staging directory is on another mount; copy into sibling hidden temp then atomic rename
+        let parent = dest_file.parent().unwrap_or_else(|| Path::new("."));
+        let sibling_tmp = parent.join(format!(".stage_{}.tmp", Uuid::new_v4().simple()));
+        if let Err(copy_err) = tokio::fs::copy(staged, &sibling_tmp).await {
+            let _ = tokio::fs::remove_file(&sibling_tmp).await;
+            bail!("Failed staging publish (rename={rename_err}, copy={copy_err})");
+        }
+        if let Err(err) = tokio::fs::rename(&sibling_tmp, dest_file).await {
+            let _ = tokio::fs::remove_file(&sibling_tmp).await;
+            return Err(err.into());
+        }
+        let _ = tokio::fs::remove_file(staged).await;
+    }
+    Ok(())
 }
 
 async fn download_unsplit_stream(
@@ -551,32 +707,74 @@ async fn download_unsplit_stream(
         .and_then(|s| s.parse::<u64>().ok())
         .or(expected_total);
 
-    let written = pipe_response_to_file(
+    let stage_parent = dest_file.parent().unwrap_or_else(|| Path::new("."));
+    let staged_file = stage_parent.join(format!(".part_{}.tmp", Uuid::new_v4().simple()));
+    let written_res = pipe_response_to_file(
         resp,
-        dest_file,
-        None,
+        &staged_file,
+        header_len,
         tx.tracker,
         tx.cancel_rx,
         tx.shutdown_rx,
     )
-    .await?;
+    .await;
+
+    let written = match written_res {
+        Ok(w) => w,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&staged_file).await;
+            return Err(err);
+        }
+    };
 
     if let Some(exp) = header_len {
         if exp > 0 && written != exp {
+            let _ = tokio::fs::remove_file(&staged_file).await;
             bail!("incomplete stream transfer: wrote {written} bytes, expected {exp}");
         }
     }
+
+    publish_staged_file(&staged_file, dest_file).await?;
     Ok(written)
 }
 
 async fn merge_chunk_files(
+    ranges: &[(u64, u64)],
     chunk_paths: &[PathBuf],
+    expected_total: u64,
     dest_file: &Path,
     chunk_dir: &Path,
     cancel_rx: &watch::Receiver<bool>,
     shutdown_rx: &watch::Receiver<bool>,
 ) -> Result<u64> {
-    let out = tokio::fs::File::create(dest_file).await?;
+    if ranges.len() != chunk_paths.len() || ranges.is_empty() {
+        bail!("Invalid chunk set during merge");
+    }
+    let mut cursor = 0u64;
+    for (&(start, end), path) in ranges.iter().zip(chunk_paths.iter()) {
+        if start != cursor || end < start {
+            bail!("Contiguity violation at range ({start}-{end}), expected start {cursor}");
+        }
+        let expected_len = end - start + 1;
+        let meta = tokio::fs::metadata(path)
+            .await
+            .with_context(|| format!("Missing verified chunk file {:?}", path))?;
+        if meta.len() != expected_len {
+            bail!(
+                "Chunk file size mismatch {:?}: disk={} != expected={}",
+                path,
+                meta.len(),
+                expected_len
+            );
+        }
+        cursor = end + 1;
+    }
+    if cursor != expected_total {
+        bail!("Merged byte coverage {cursor} != expected total {expected_total}");
+    }
+
+    let staged_out = chunk_dir.join("merged.stage.tmp");
+    let out = tokio::fs::File::create(&staged_out).await?;
     let mut writer = BufWriter::with_capacity(128 * 1024, out);
     let mut buf = vec![0u8; 128 * 1024];
     let mut total_written = 0u64;
@@ -597,6 +795,14 @@ async fn merge_chunk_files(
     }
 
     writer.flush().await?;
+    drop(writer);
+
+    if total_written != expected_total {
+        let _ = tokio::fs::remove_file(&staged_out).await;
+        bail!("chunk merge size mismatch: got {total_written} bytes, expected {expected_total}");
+    }
+
+    publish_staged_file(&staged_out, dest_file).await?;
     tokio::fs::remove_dir_all(chunk_dir).await.ok();
     Ok(total_written)
 }
@@ -636,7 +842,7 @@ pub async fn download_track_with_threshold(
         let mut tx = StreamTransfer {
             client: &client,
             url: &probe.final_url,
-            headers: &headers,
+            headers: &probe.final_headers,
             tracker: &tracker,
             cancel_rx: &mut c_rx,
             shutdown_rx: &mut s_rx,
@@ -663,18 +869,20 @@ pub async fn download_track_with_threshold(
         .collect();
 
     let next_idx = Arc::new(AtomicUsize::new(0));
-    let ranges_arc = Arc::new(ranges);
+    let ranges_arc = Arc::new(ranges.clone());
     let paths_arc = Arc::new(chunk_paths.clone());
+    let validator_arc = Arc::new(Mutex::new(probe.validator.clone()));
     let worker_count = CHUNK_WORKERS.min(chunk_count);
 
     let mut workers = JoinSet::new();
     for _ in 0..worker_count {
         let client_w = client.clone();
         let url_w = probe.final_url.clone();
-        let hdrs_w = headers.clone();
+        let hdrs_w = probe.final_headers.clone();
         let tracker_w = tracker.clone();
         let ranges_w = ranges_arc.clone();
         let paths_w = paths_arc.clone();
+        let validator_w = validator_arc.clone();
         let cursor = next_idx.clone();
         let mut c_rx = cancel_rx.clone();
         let mut s_rx = shutdown_rx.clone();
@@ -701,13 +909,25 @@ pub async fn download_track_with_threshold(
                         cancel_rx: &mut c_rx,
                         shutdown_rx: &mut s_rx,
                     };
-                    match download_single_range_to_file(&mut tx, start, end, chunk_path).await {
+                    match download_single_range_to_file(
+                        &mut tx,
+                        start,
+                        end,
+                        total_bytes,
+                        &validator_w,
+                        chunk_path,
+                    )
+                    .await
+                    {
                         Ok(_) => {
                             succeeded = true;
                             break;
                         }
                         Err(e) => {
-                            if *c_rx.borrow() || *s_rx.borrow() {
+                            if e.downcast_ref::<RangeIgnoredError>().is_some()
+                                || *c_rx.borrow()
+                                || *s_rx.borrow()
+                            {
                                 return Err(e);
                             }
                             last_err = Some(e);
@@ -728,9 +948,15 @@ pub async fn download_track_with_threshold(
         });
     }
 
+    let mut fallback_unsplit = false;
     while let Some(res) = workers.join_next().await {
         match res {
             Ok(Ok(())) => {}
+            Ok(Err(e)) if e.downcast_ref::<RangeIgnoredError>().is_some() => {
+                workers.abort_all();
+                fallback_unsplit = true;
+                break;
+            }
             Ok(Err(e)) => {
                 workers.abort_all();
                 tokio::fs::remove_dir_all(&chunk_dir).await.ok();
@@ -744,6 +970,26 @@ pub async fn download_track_with_threshold(
         }
     }
 
+    if fallback_unsplit {
+        tokio::fs::remove_dir_all(&chunk_dir).await.ok();
+        let mut c_rx = cancel_rx.clone();
+        let mut s_rx = shutdown_rx.clone();
+        let mut tx = StreamTransfer {
+            client: &client,
+            url: &probe.final_url,
+            headers: &probe.final_headers,
+            tracker: &tracker,
+            cancel_rx: &mut c_rx,
+            shutdown_rx: &mut s_rx,
+        };
+        let bytes_written = download_unsplit_stream(&mut tx, &spec.dest_file, total_opt).await?;
+        return Ok(TrackOutcome {
+            bytes_written,
+            used_chunked: false,
+            chunk_count: 1,
+        });
+    }
+
     tracker
         .set_stage_phase(
             "merging_chunks",
@@ -752,17 +998,15 @@ pub async fn download_track_with_threshold(
         .await;
 
     let merged_len = merge_chunk_files(
+        &ranges,
         &chunk_paths,
+        total_bytes,
         &spec.dest_file,
         &chunk_dir,
         &cancel_rx,
         &shutdown_rx,
     )
     .await?;
-
-    if merged_len != total_bytes {
-        bail!("chunk merge size mismatch: got {merged_len} bytes, expected {total_bytes} bytes");
-    }
 
     Ok(TrackOutcome {
         bytes_written: merged_len,
@@ -1033,14 +1277,15 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_content_range_total() {
-        assert_eq!(
-            parse_content_range_total("bytes 0-0/104857600"),
-            Some(104_857_600)
-        );
+    fn test_parse_content_range_strict_and_total() {
+        let cr = parse_content_range_strict("bytes 0-0/104857600").unwrap();
+        assert_eq!((cr.start, cr.end, cr.total), (0, 0, 104_857_600));
         assert_eq!(parse_content_range_total("bytes 100-199/500"), Some(500));
         assert_eq!(parse_content_range_total("bytes 0-0/*"), None);
-        assert_eq!(parse_content_range_total("invalid"), None);
+        assert!(parse_content_range_strict("bytes 200-100/500").is_none()); // inverted
+        assert!(parse_content_range_strict("bytes 0-500/500").is_none()); // end >= total
+        assert!(parse_content_range_strict("items 0-1/10").is_none()); // wrong unit
+        assert!(parse_content_range_strict("invalid").is_none());
     }
 
     async fn spawn_range_test_server(payload: StdArc<Vec<u8>>, honor_ranges: bool) -> String {
@@ -1338,6 +1583,220 @@ mod tests {
         assert_eq!(out.failed_items.len(), 1);
         assert!(out.failed_items[0].contains("Item #2 (slide_2.mp4)"));
 
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    async fn spawn_custom_chunk_server(mode: &'static str, payload: StdArc<Vec<u8>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_count = StdArc::new(AtomicUsize::new(0));
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = payload.clone();
+                let count = req_count.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let range_hdr = req.lines().find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("range:")
+                            .map(|_| l.split_once(':').unwrap().1.trim().to_string())
+                    });
+
+                    // Always reply validly to the 0-0 probe unless mode says otherwise
+                    if range_hdr.as_deref() == Some("bytes=0-0") {
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/{}\r\nETag: \"v1\"\r\nContent-Length: 1\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&data[..1]).await;
+                        return;
+                    }
+
+                    let Some(r) = range_hdr else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&data).await;
+                        return;
+                    };
+
+                    let (s_s, e_s) = r.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+                    let start: usize = s_s.parse().unwrap();
+                    let end: usize = e_s.parse().unwrap();
+                    let expected_slice = &data[start..=end];
+
+                    match mode {
+                        "wrong_offset" => {
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                start + 1, end + 1, data.len(), expected_slice.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(expected_slice).await;
+                        }
+                        "etag_changed" => {
+                            let tag = if count <= 1 {
+                                "\"v1\""
+                            } else {
+                                "\"v2-mutated\""
+                            };
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nETag: {tag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len(), expected_slice.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(expected_slice).await;
+                        }
+                        "malformed_cr" => {
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes bad-header\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                expected_slice.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(expected_slice).await;
+                        }
+                        "short_body" => {
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len(), expected_slice.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket
+                                .write_all(&expected_slice[..expected_slice.len() / 2])
+                                .await;
+                        }
+                        "oversized_body" => {
+                            // No Content-Length, sends extra trailing bytes beyond promised Content-Range!
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(expected_slice).await;
+                            let _ = socket.write_all(b"EXTRA_CORRUPTION_BYTES").await;
+                        }
+                        "range_ignored_200" => {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(&data).await;
+                        }
+                        _ => {}
+                    }
+                });
+            }
+        });
+
+        format!("http://127.0.0.1:{}/media.bin", addr.port())
+    }
+
+    #[tokio::test]
+    async fn test_chunked_rejects_corrupted_ranges_etags_and_lengths() {
+        let payload = StdArc::new(vec![0x5Au8; 600 * 1024]);
+        let threshold = 200 * 1024;
+
+        for mode in [
+            "wrong_offset",
+            "etag_changed",
+            "malformed_cr",
+            "short_body",
+            "oversized_body",
+        ] {
+            let url = spawn_custom_chunk_server(mode, payload.clone()).await;
+            let tmp = std::env::temp_dir().join(format!(
+                "protube_badchunk_{mode}_{}",
+                Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&tmp).unwrap();
+            let dest = tmp.join("out.bin");
+
+            let spec = StreamTrackSpec {
+                label: "Track".into(),
+                url,
+                headers: vec![],
+                known_size: Some(payload.len() as u64),
+                ext: "bin".into(),
+                video_codec: None,
+                audio_codec: None,
+                dest_file: dest.clone(),
+            };
+            let (_ctx, c_rx) = watch::channel(false);
+            let (_stx, s_rx) = watch::channel(false);
+
+            let res = download_tracks_with_threshold_and_progress(
+                vec![spec],
+                &tmp,
+                "Test".into(),
+                c_rx,
+                s_rx,
+                threshold,
+                true,
+                |_| {},
+            )
+            .await;
+
+            assert!(
+                res.is_err(),
+                "mode '{mode}' must reject corrupted chunk response"
+            );
+            assert!(
+                !dest.exists(),
+                "corrupted output must NEVER be published to final path for mode '{mode}'"
+            );
+            std::fs::remove_dir_all(&tmp).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_chunked_falls_back_cleanly_when_server_ignores_range_with_200() {
+        let payload: Vec<u8> = (0..600 * 1024).map(|i| (i % 199) as u8).collect();
+        let url =
+            spawn_custom_chunk_server("range_ignored_200", StdArc::new(payload.clone())).await;
+        let tmp =
+            std::env::temp_dir().join(format!("protube_200fallback_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dest = tmp.join("out.bin");
+
+        let spec = StreamTrackSpec {
+            label: "Track".into(),
+            url,
+            headers: vec![],
+            known_size: Some(payload.len() as u64),
+            ext: "bin".into(),
+            video_codec: None,
+            audio_codec: None,
+            dest_file: dest.clone(),
+        };
+        let (_ctx, c_rx) = watch::channel(false);
+        let (_stx, s_rx) = watch::channel(false);
+
+        let outcomes = download_tracks_with_threshold_and_progress(
+            vec![spec],
+            &tmp,
+            "Test".into(),
+            c_rx,
+            s_rx,
+            200 * 1024,
+            true,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcomes.len(), 1);
+        assert!(!outcomes[0].used_chunked);
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
         std::fs::remove_dir_all(&tmp).ok();
     }
 }

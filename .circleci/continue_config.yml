@@ -4,10 +4,22 @@ parameters:
   run_docs_only:
     type: boolean
     default: false
-  run_validate_only:
+  run_duplicate_skip:
+    type: boolean
+    default: false
+  run_lightweight_ci:
     type: boolean
     default: true
+  run_windows_compat:
+    type: boolean
+    default: false
+  run_validate_only:
+    type: boolean
+    default: false
   run_ci_and_release:
+    type: boolean
+    default: false
+  run_tag_promote:
     type: boolean
     default: false
 
@@ -49,6 +61,41 @@ commands:
             node --version
             npm --version
 
+  setup-windows-toolchain:
+    description: Install CMake, NASM, Node.js LTS, and MSVC Rust stable toolchain on Windows Server 2022
+    steps:
+      - run:
+          name: Install Windows build dependencies and Rust toolchain
+          command: |
+            $ErrorActionPreference = "Stop"
+            $ProgressPreference = "SilentlyContinue"
+            if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+              choco install -y cmake --no-progress
+            }
+            if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+              choco install -y nasm --no-progress
+            }
+            if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+              choco install -y nodejs-lts --no-progress
+            }
+            if (-not (Test-Path "C:\cargo\bin\rustup.exe")) {
+              New-Item -ItemType Directory -Force -Path "C:\rustup", "C:\cargo" | Out-Null
+              $rustupExe = "$env:TEMP\rustup-init.exe"
+              Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupExe
+              & $rustupExe -y --default-toolchain stable --default-host x86_64-pc-windows-msvc --profile minimal --no-modify-path
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
+            rustup default stable
+            rustc --version
+            cargo --version
+            node --version
+            npm --version
+            cmake --version
+            nasm -v
+
   build-ui-linux:
     description: Install npm dependencies and build embedded ProTube Web UI
     steps:
@@ -57,7 +104,7 @@ commands:
             - linux-ui-npm-v1-{{ checksum "ui/package-lock.json" }}
             - linux-ui-npm-v1-
       - run:
-          name: Build frontend UI
+          name: Build frontend UI (TypeScript check + Vite bundle)
           working_directory: ui
           command: |
             npm ci
@@ -67,6 +114,26 @@ commands:
           paths:
             - ui/node_modules
 
+  build-ui-windows:
+    description: Install npm dependencies and build Web UI on Windows
+    steps:
+      - run:
+          name: Build frontend UI
+          command: |
+            $ErrorActionPreference = "Stop"
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
+            Push-Location ui
+            try {
+              npm ci
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              npm run build
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+
 jobs:
   docs-only-skip:
     docker:
@@ -74,10 +141,21 @@ jobs:
     resource_class: small
     steps:
       - run:
-          name: Skip release builds for documentation-only change
+          name: Skip application tests and release builds for documentation-only change
           command: |
             echo "Documentation-only change detected for commit ${CIRCLE_SHA1}."
-            echo "Skipping test, Linux/Windows release builds, and GitHub Release publishing."
+            echo "Skipping test suite, Linux/Windows release builds, and GitHub Release publishing."
+
+  duplicate-commit-skip:
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - run:
+          name: Skip duplicate validation run for already-validated revision
+          command: |
+            echo "Commit ${CIRCLE_SHA1} on branch ${CIRCLE_BRANCH} was already validated in an earlier pipeline."
+            echo "Skipping redundant CI execution while keeping check status green."
 
   ci-tests:
     docker:
@@ -104,11 +182,51 @@ jobs:
       - run:
           name: Run workspace tests
           command: cargo test --workspace
+      - run:
+          name: Validate and test CircleCI helper Python scripts
+          command: |
+            python3 -m py_compile .circleci/scripts/route_pipeline.py .circleci/scripts/verify_linux_build.py .circleci/scripts/verify_artifacts.py .circleci/scripts/verify_reused_artifacts.py .circleci/scripts/publish_release.py
+            python3 -m unittest discover -s .circleci/scripts -p "test_*.py" -v
       - save_cache:
           key: linux-test-cargo-v1-{{ checksum "Cargo.lock" }}
           paths:
             - ~/.cargo/registry
             - ~/.cargo/git
+            - target
+
+  windows-compat:
+    machine:
+      image: 'windows-server-2022-gui:current'
+    resource_class: windows.medium
+    shell: powershell.exe -ExecutionPolicy Bypass
+    environment:
+      CARGO_HOME: C:\cargo
+      RUSTUP_HOME: C:\rustup
+      CARGO_TERM_COLOR: always
+    steps:
+      - checkout
+      - setup-windows-toolchain
+      - build-ui-windows
+      - restore_cache:
+          keys:
+            - windows-compat-cargo-v1-{{ checksum "Cargo.lock" }}
+            - windows-compat-cargo-v1-
+      - run:
+          name: Run Windows workspace check and tests (without release packaging)
+          command: |
+            $ErrorActionPreference = "Stop"
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
+            cargo check --workspace --all-targets
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --workspace
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - save_cache:
+          key: windows-compat-cargo-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - C:\cargo\registry
+            - C:\cargo\git
             - target
 
   build-linux:
@@ -167,53 +285,8 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - checkout
-      - run:
-          name: Install Windows build dependencies and Rust toolchain
-          command: |
-            $ErrorActionPreference = "Stop"
-            $ProgressPreference = "SilentlyContinue"
-            if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-              choco install -y cmake --no-progress
-            }
-            if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
-              choco install -y nasm --no-progress
-            }
-            if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-              choco install -y nodejs-lts --no-progress
-            }
-            if (-not (Test-Path "C:\cargo\bin\rustup.exe")) {
-              New-Item -ItemType Directory -Force -Path "C:\rustup", "C:\cargo" | Out-Null
-              $rustupExe = "$env:TEMP\rustup-init.exe"
-              Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupExe
-              & $rustupExe -y --default-toolchain stable --default-host x86_64-pc-windows-msvc --profile minimal --no-modify-path
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
-            rustup default stable
-            rustc --version
-            cargo --version
-            node --version
-            npm --version
-            cmake --version
-            nasm -v
-      - run:
-          name: Build frontend UI
-          command: |
-            $ErrorActionPreference = "Stop"
-            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
-            Push-Location ui
-            try {
-              npm ci
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              npm run build
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            } finally {
-              Pop-Location
-            }
+      - setup-windows-toolchain
+      - build-ui-windows
       - restore_cache:
           keys:
             - windows-release-cargo-v1-{{ checksum "Cargo.lock" }}
@@ -298,7 +371,7 @@ jobs:
       - attach_workspace:
           at: staged
       - run:
-          name: Verify binaries, embedded commit SHAs, and generate SHA256SUMS.txt
+          name: Verify binaries, embedded commit SHAs, and generate SHA256SUMS.txt & release-manifest.json
           command: |
             set -euo pipefail
             mkdir -p verified/release-assets verified/meta
@@ -336,6 +409,27 @@ jobs:
             - release-assets
             - meta
 
+  verify-reused-artifacts:
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - checkout
+      - run:
+          name: Download and cryptographically verify reused main release artifacts for version tag
+          command: python3 .circleci/scripts/verify_reused_artifacts.py
+      - store_artifacts:
+          path: verified/release-assets
+          destination: protube-release-assets
+      - store_artifacts:
+          path: verified/meta
+          destination: protube-build-metadata
+      - persist_to_workspace:
+          root: verified
+          paths:
+            - release-assets
+            - meta
+
   publish-release:
     docker:
       - image: cimg/base:current
@@ -345,7 +439,7 @@ jobs:
       - attach_workspace:
           at: bundle
       - run:
-          name: Publish serialized atomic GitHub Release (with stale-commit and immutability guards)
+          name: Publish serialized recoverable GitHub Release (with stale-commit and immutability guards)
           command: python3 .circleci/scripts/publish_release.py
 
 workflows:
@@ -353,6 +447,34 @@ workflows:
     when: << pipeline.parameters.run_docs_only >>
     jobs:
       - docs-only-skip:
+          filters:
+            tags:
+              only: /^v.*/
+
+  duplicate-skip:
+    when: << pipeline.parameters.run_duplicate_skip >>
+    jobs:
+      - duplicate-commit-skip:
+          filters:
+            tags:
+              only: /^v.*/
+
+  lightweight-ci:
+    when: << pipeline.parameters.run_lightweight_ci >>
+    jobs:
+      - ci-tests:
+          filters:
+            tags:
+              only: /^v.*/
+
+  windows-compat-ci:
+    when: << pipeline.parameters.run_windows_compat >>
+    jobs:
+      - ci-tests:
+          filters:
+            tags:
+              only: /^v.*/
+      - windows-compat:
           filters:
             tags:
               only: /^v.*/
@@ -416,5 +538,26 @@ workflows:
           filters:
             branches:
               only: main
+            tags:
+              only: /^v.*/
+
+  tag-promote-release:
+    when: << pipeline.parameters.run_tag_promote >>
+    jobs:
+      - verify-reused-artifacts:
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v.*/
+      - publish-release:
+          context:
+            - protube-release
+          serial-group: protube/github-release-publish
+          requires:
+            - verify-reused-artifacts
+          filters:
+            branches:
+              ignore: /.*/
             tags:
               only: /^v.*/

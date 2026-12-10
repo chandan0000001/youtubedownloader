@@ -5,6 +5,9 @@ parameters:
   validation_only:
     type: boolean
     default: false
+  validate_windows:
+    type: boolean
+    default: false
 
 jobs:
   setup-pipeline:
@@ -14,10 +17,11 @@ jobs:
     steps:
       - checkout
       - run:
-          name: Route pipeline based on branch, tag, and changed paths
+          name: Route pipeline based on branch, tag, changes, and validation parameters
           command: |
             python3 .circleci/scripts/route_pipeline.py \
               --validation-only "<< pipeline.parameters.validation_only >>" \
+              --validate-windows "<< pipeline.parameters.validate_windows >>" \
               --continue-config .circleci/continue_config.yml
 
 workflows:

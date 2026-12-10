@@ -1,0 +1,750 @@
+version: 2.1
+
+parameters:
+  run_docs_only:
+    type: boolean
+    default: false
+  run_validate_only:
+    type: boolean
+    default: true
+  run_ci_and_release:
+    type: boolean
+    default: false
+
+commands:
+  setup-linux-toolchain:
+    description: Install Linux build dependencies, Node check, and stable Rust toolchain
+    parameters:
+      with_ffmpeg:
+        type: boolean
+        default: false
+      with_lint_tools:
+        type: boolean
+        default: false
+    steps:
+      - run:
+          name: Install Linux build dependencies
+          command: |
+            sudo apt-get update
+            PACKAGES="build-essential cmake pkg-config libssl-dev"
+            if [ "<< parameters.with_ffmpeg >>" = "true" ]; then
+              PACKAGES="$PACKAGES ffmpeg"
+            fi
+            sudo apt-get install -y $PACKAGES
+      - run:
+          name: Install Rust stable toolchain
+          command: |
+            if ! command -v rustup >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+            fi
+            echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
+            source "$BASH_ENV"
+            rustup toolchain install stable --no-self-update
+            rustup default stable
+            if [ "<< parameters.with_lint_tools >>" = "true" ]; then
+              rustup component add rustfmt clippy
+            fi
+            rustc --version
+            cargo --version
+            node --version
+            npm --version
+
+  build-ui-linux:
+    description: Install npm dependencies and build embedded ProTube Web UI
+    steps:
+      - restore_cache:
+          keys:
+            - linux-ui-npm-v1-{{ checksum "ui/package-lock.json" }}
+            - linux-ui-npm-v1-
+      - run:
+          name: Build frontend UI
+          working_directory: ui
+          command: |
+            npm ci
+            npm run build
+      - save_cache:
+          key: linux-ui-npm-v1-{{ checksum "ui/package-lock.json" }}
+          paths:
+            - ui/node_modules
+
+jobs:
+  docs-only-skip:
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - run:
+          name: Skip release builds for documentation-only change
+          command: |
+            echo "Documentation-only change detected for commit ${CIRCLE_SHA1}."
+            echo "Skipping test, Linux/Windows release builds, and GitHub Release publishing."
+
+  ci-tests:
+    docker:
+      - image: cimg/node:lts
+    resource_class: medium
+    environment:
+      CARGO_TERM_COLOR: always
+    steps:
+      - checkout
+      - setup-linux-toolchain:
+          with_ffmpeg: true
+          with_lint_tools: true
+      - build-ui-linux
+      - restore_cache:
+          keys:
+            - linux-test-cargo-v1-{{ checksum "Cargo.lock" }}
+            - linux-test-cargo-v1-
+      - run:
+          name: Verify formatting
+          command: cargo fmt --all -- --check
+      - run:
+          name: Run Clippy
+          command: cargo clippy --workspace --all-targets -- -D warnings
+      - run:
+          name: Run workspace tests
+          command: cargo test --workspace
+      - save_cache:
+          key: linux-test-cargo-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - target
+
+  build-linux:
+    docker:
+      - image: cimg/node:lts
+    resource_class: medium
+    environment:
+      CARGO_TERM_COLOR: always
+    steps:
+      - checkout
+      - setup-linux-toolchain:
+          with_ffmpeg: false
+          with_lint_tools: false
+      - build-ui-linux
+      - restore_cache:
+          keys:
+            - linux-release-cargo-v1-{{ checksum "Cargo.lock" }}
+            - linux-release-cargo-v1-
+      - run:
+          name: Build Linux release binary with verified embedded commit SHA
+          command: |
+            set -euo pipefail
+            ACTUAL_HEAD=$(git rev-parse HEAD)
+            if [ "${ACTUAL_HEAD}" != "${CIRCLE_SHA1}" ]; then
+              echo "ERROR: Checkout HEAD (${ACTUAL_HEAD}) does not match CIRCLE_SHA1 (${CIRCLE_SHA1})."
+              exit 1
+            fi
+            SHORT_SHA=$(git rev-parse --short=12 HEAD)
+            cargo clean -p protube --release
+            GITHUB_SHA="${CIRCLE_SHA1}" cargo build --release --workspace
+            mkdir -p dist
+            cp target/release/protube dist/protube-linux-x86_64
+            chmod +x dist/protube-linux-x86_64
+            ./dist/protube-linux-x86_64 --version
+            ./dist/protube-linux-x86_64 --help >/dev/null
+            python3 - <<PY
+            import hashlib, json
+            from pathlib import Path
+
+            bin_path = Path("dist/protube-linux-x86_64")
+            data = bin_path.read_bytes()
+            short_sha = "${SHORT_SHA}"
+            if short_sha.encode("utf-8") not in data:
+                raise SystemExit(f"ERROR: Embedded commit SHA '{short_sha}' not found in {bin_path}")
+            digest = hashlib.sha256(data).hexdigest()
+            meta = {
+                "platform": "linux-x86_64",
+                "asset": "protube-linux-x86_64",
+                "commit_sha": "${CIRCLE_SHA1}",
+                "short_sha": short_sha,
+                "size_bytes": len(data),
+                "sha256": digest,
+            }
+            Path("dist/meta-linux.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            print(f"Verified embedded SHA {short_sha} in protube-linux-x86_64 ({len(data)} bytes, sha256={digest})")
+            PY
+      - save_cache:
+          key: linux-release-cargo-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - target
+      - persist_to_workspace:
+          root: dist
+          paths:
+            - protube-linux-x86_64
+            - meta-linux.json
+
+  build-windows:
+    machine:
+      image: 'windows-server-2022-gui:current'
+    resource_class: windows.medium
+    shell: powershell.exe -ExecutionPolicy Bypass
+    environment:
+      CARGO_HOME: C:\cargo
+      RUSTUP_HOME: C:\rustup
+      CARGO_TERM_COLOR: always
+    steps:
+      - checkout
+      - run:
+          name: Install Windows build dependencies and Rust toolchain
+          command: |
+            $ErrorActionPreference = "Stop"
+            $ProgressPreference = "SilentlyContinue"
+            if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+              choco install -y cmake --no-progress
+            }
+            if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+              choco install -y nasm --no-progress
+            }
+            if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+              choco install -y nodejs-lts --no-progress
+            }
+            if (-not (Test-Path "C:\cargo\bin\rustup.exe")) {
+              New-Item -ItemType Directory -Force -Path "C:\rustup", "C:\cargo" | Out-Null
+              $rustupExe = "$env:TEMP\rustup-init.exe"
+              Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupExe
+              & $rustupExe -y --default-toolchain stable --default-host x86_64-pc-windows-msvc --profile minimal --no-modify-path
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
+            rustup default stable
+            rustc --version
+            cargo --version
+            node --version
+            npm --version
+            cmake --version
+            nasm -v
+      - run:
+          name: Build frontend UI
+          command: |
+            $ErrorActionPreference = "Stop"
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
+            Push-Location ui
+            try {
+              npm ci
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              npm run build
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+      - restore_cache:
+          keys:
+            - windows-release-cargo-v1-{{ checksum "Cargo.lock" }}
+            - windows-release-cargo-v1-
+      - run:
+          name: Build Windows release binary with verified embedded commit SHA
+          command: |
+            $ErrorActionPreference = "Stop"
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
+            $actualHead = (git rev-parse HEAD).Trim()
+            if ($actualHead -ne $env:CIRCLE_SHA1) {
+              Write-Error "Checkout HEAD ($actualHead) does not match CIRCLE_SHA1 ($($env:CIRCLE_SHA1))."
+              exit 1
+            }
+            $shortSha = (git rev-parse --short=12 HEAD).Trim()
+            cargo clean -p protube --release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:GITHUB_SHA = $env:CIRCLE_SHA1
+            cargo build --release --workspace
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            New-Item -ItemType Directory -Force -Path dist | Out-Null
+            Copy-Item target\release\protube.exe dist\protube-windows-x86_64.exe
+            if (-not (Test-Path dist\protube-windows-x86_64.exe)) {
+              Write-Error "Missing dist\protube-windows-x86_64.exe"
+              exit 1
+            }
+            .\dist\protube-windows-x86_64.exe --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            .\dist\protube-windows-x86_64.exe --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $bytes = [System.IO.File]::ReadAllBytes("dist\protube-windows-x86_64.exe")
+            $shaBytes = [System.Text.Encoding]::UTF8.GetBytes($shortSha)
+            $found = $false
+            for ($i = 0; $i -le ($bytes.Length - $shaBytes.Length); $i++) {
+              $match = $true
+              for ($j = 0; $j -lt $shaBytes.Length; $j++) {
+                if ($bytes[$i + $j] -ne $shaBytes[$j]) {
+                  $match = $false
+                  break
+                }
+              }
+              if ($match) {
+                $found = $true
+                break
+              }
+            }
+            if (-not $found) {
+              Write-Error "Embedded commit SHA '$shortSha' not found in dist\protube-windows-x86_64.exe"
+              exit 1
+            }
+            $digest = (Get-FileHash -Algorithm SHA256 -Path "dist\protube-windows-x86_64.exe").Hash.ToLowerInvariant()
+            $meta = @{
+              platform = "windows-x86_64"
+              asset = "protube-windows-x86_64.exe"
+              commit_sha = $env:CIRCLE_SHA1
+              short_sha = $shortSha
+              size_bytes = $bytes.Length
+              sha256 = $digest
+            } | ConvertTo-Json -Depth 2
+            [System.IO.File]::WriteAllText("dist\meta-windows.json", "$meta`n", [System.Text.UTF8Encoding]::new($false))
+            Write-Host "Verified embedded SHA $shortSha in protube-windows-x86_64.exe ($($bytes.Length) bytes, sha256=$digest)"
+      - save_cache:
+          key: windows-release-cargo-v1-{{ checksum "Cargo.lock" }}
+          paths:
+            - C:\cargo\registry
+            - C:\cargo\git
+            - target
+      - persist_to_workspace:
+          root: dist
+          paths:
+            - protube-windows-x86_64.exe
+            - meta-windows.json
+
+  verify-artifacts:
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - attach_workspace:
+          at: staged
+      - run:
+          name: Verify binaries, embedded commit SHAs, and generate SHA256SUMS.txt
+          command: |
+            set -euo pipefail
+            mkdir -p verified/release-assets verified/meta
+            cp staged/protube-linux-x86_64 verified/release-assets/protube-linux-x86_64
+            cp staged/protube-windows-x86_64.exe verified/release-assets/protube-windows-x86_64.exe
+            chmod +x verified/release-assets/protube-linux-x86_64
+
+            test -s verified/release-assets/protube-linux-x86_64
+            test -s verified/release-assets/protube-windows-x86_64.exe
+            verified/release-assets/protube-linux-x86_64 --version
+            verified/release-assets/protube-linux-x86_64 --help >/dev/null
+            if command -v file >/dev/null 2>&1; then
+              file verified/release-assets/protube-linux-x86_64
+              file verified/release-assets/protube-windows-x86_64.exe
+            fi
+
+            (
+              cd verified/release-assets
+              sha256sum protube-linux-x86_64 protube-windows-x86_64.exe > SHA256SUMS.txt
+              sha256sum -c SHA256SUMS.txt
+              cat SHA256SUMS.txt
+            )
+
+            python3 - <<'PY'
+            import hashlib, json, os
+            from pathlib import Path
+
+            expected_sha = os.environ["CIRCLE_SHA1"]
+            short_sha = expected_sha[:12]
+
+            linux_meta = json.loads(Path("staged/meta-linux.json").read_text(encoding="utf-8"))
+            win_meta = json.loads(Path("staged/meta-windows.json").read_text(encoding="utf-8"))
+
+            for label, meta, rel_path in (
+                ("linux", linux_meta, Path("verified/release-assets/protube-linux-x86_64")),
+                ("windows", win_meta, Path("verified/release-assets/protube-windows-x86_64.exe")),
+            ):
+                if meta["commit_sha"] != expected_sha:
+                    raise SystemExit(f"ERROR: {label} commit_sha mismatch: {meta['commit_sha']} != {expected_sha}")
+                if meta["short_sha"] != short_sha:
+                    raise SystemExit(f"ERROR: {label} short_sha mismatch: {meta['short_sha']} != {short_sha}")
+                raw = rel_path.read_bytes()
+                if short_sha.encode("utf-8") not in raw:
+                    raise SystemExit(f"ERROR: {rel_path} missing embedded commit SHA {short_sha}")
+                actual_hash = hashlib.sha256(raw).hexdigest()
+                if actual_hash != meta["sha256"]:
+                    raise SystemExit(f"ERROR: {label} sha256 drift between build and verify jobs")
+                if len(raw) != meta["size_bytes"]:
+                    raise SystemExit(f"ERROR: {label} size drift between build and verify jobs")
+
+            lines = [
+                f"commit_sha={expected_sha}",
+                f"short_sha={short_sha}",
+                f"branch={os.environ.get('CIRCLE_BRANCH', '')}",
+                f"tag={os.environ.get('CIRCLE_TAG', '')}",
+                f"linux_sha256={linux_meta['sha256']}",
+                f"linux_size={linux_meta['size_bytes']}",
+                f"windows_sha256={win_meta['sha256']}",
+                f"windows_size={win_meta['size_bytes']}",
+            ]
+            Path("verified/meta/BUILD_METADATA.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            print("\n".join(lines))
+            PY
+      - store_artifacts:
+          path: verified/release-assets
+          destination: protube-release-assets
+      - store_artifacts:
+          path: verified/meta
+          destination: protube-build-metadata
+      - persist_to_workspace:
+          root: verified
+          paths:
+            - release-assets
+            - meta
+
+  publish-release:
+    docker:
+      - image: cimg/base:current
+    resource_class: small
+    steps:
+      - checkout
+      - attach_workspace:
+          at: bundle
+      - run:
+          name: Publish serialized atomic GitHub Release (with stale-commit and immutability guards)
+          command: |
+            python3 - <<'PY'
+            import json
+            import os
+            import re
+            import subprocess
+            import sys
+            import urllib.error
+            import urllib.parse
+            import urllib.request
+            from pathlib import Path
+
+            def fail(msg: str, code: int = 1):
+                print(f"ERROR: {msg}", file=sys.stderr)
+                raise SystemExit(code)
+
+            def run(cmd, check=True):
+                return subprocess.run(cmd, text=True, capture_output=True, check=check)
+
+            token = os.environ.get("GH_TOKEN", "").strip()
+            if not token:
+                fail("GH_TOKEN is required from context 'protube-release'.")
+
+            if os.environ.get("CIRCLE_PULL_REQUEST") or os.environ.get("CIRCLE_PULL_REQUESTS"):
+                fail("Pull requests are strictly forbidden from publishing production releases.")
+
+            circle_sha = os.environ.get("CIRCLE_SHA1", "").strip()
+            short_sha = circle_sha[:12]
+            branch = os.environ.get("CIRCLE_BRANCH", "").strip()
+            tag = os.environ.get("CIRCLE_TAG", "").strip()
+            owner = os.environ["CIRCLE_PROJECT_USERNAME"]
+            repo_name = os.environ["CIRCLE_PROJECT_REPONAME"]
+            repo = f"{owner}/{repo_name}"
+
+            if tag:
+                if not re.fullmatch(r"v[0-9]+\.[0-9]+(\.[0-9]+)?([-.+][0-9A-Za-z.-]+)?", tag):
+                    fail(f"Refusing unexpected tag format '{tag}'. Expected semantic version tag like v0.1.0.")
+                run(["git", "fetch", "--no-tags", "origin", "main"])
+                anc = run(["git", "merge-base", "--is-ancestor", circle_sha, "origin/main"], check=False)
+                if anc.returncode != 0:
+                    fail(f"Version tag '{tag}' ({short_sha}) is not an ancestor of origin/main; refusing release.")
+                is_tag_release = True
+            else:
+                if branch != "main":
+                    fail(f"Non-main branch '{branch}' cannot publish production releases.")
+                is_tag_release = False
+
+            # Verify staged release bundle & metadata consistency before touching GitHub API
+            assets_dir = Path("bundle/release-assets")
+            meta_file = Path("bundle/meta/BUILD_METADATA.txt")
+            if not meta_file.is_file():
+                fail("Missing bundle/meta/BUILD_METADATA.txt")
+            meta_kv = dict(
+                line.split("=", 1)
+                for line in meta_file.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+            if meta_kv.get("commit_sha") != circle_sha:
+                fail(f"BUILD_METADATA commit_sha mismatch: {meta_kv.get('commit_sha')} != {circle_sha}")
+
+            chk = subprocess.run(
+                ["sha256sum", "-c", "SHA256SUMS.txt"], cwd=assets_dir, text=True, capture_output=True
+            )
+            if chk.returncode != 0:
+                fail(f"Checksum verification failed before publish:\n{chk.stdout}\n{chk.stderr}")
+
+            expected_assets = ["protube-linux-x86_64", "protube-windows-x86_64.exe", "SHA256SUMS.txt"]
+            local_sizes = {}
+            for name in expected_assets:
+                p = assets_dir / name
+                if not p.is_file() or p.stat().st_size == 0:
+                    fail(f"Missing or empty release asset: {p}")
+                local_sizes[name] = p.stat().st_size
+                if name != "SHA256SUMS.txt" and short_sha.encode("utf-8") not in p.read_bytes():
+                    fail(f"Asset {name} does not contain embedded commit SHA {short_sha}")
+
+            def gh_api(method: str, path: str, body=None, allow_status=()):
+                url = f"https://api.github.com{path}"
+                data = None if body is None else json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(url, data=data, method=method)
+                req.add_header("Authorization", f"Bearer {token}")
+                req.add_header("Accept", "application/vnd.github+json")
+                req.add_header("X-GitHub-Api-Version", "2022-11-28")
+                req.add_header("User-Agent", "ProTube-CircleCI-Publisher")
+                if data is not None:
+                    req.add_header("Content-Type", "application/json")
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        raw = resp.read().decode("utf-8")
+                        return resp.status, (json.loads(raw) if raw else {})
+                except urllib.error.HTTPError as exc:
+                    raw = exc.read().decode("utf-8", errors="replace")
+                    if exc.code in allow_status:
+                        return exc.code, (json.loads(raw) if raw.strip().startswith("{") else {"raw": raw})
+                    fail(f"GitHub API {method} {path} returned HTTP {exc.code}: {raw}")
+
+            def get_main_head() -> str:
+                _, commit_obj = gh_api("GET", f"/repos/{repo}/commits/main")
+                return commit_obj["sha"]
+
+            def resolve_tag_sha(tag_name: str):
+                status, ref_obj = gh_api("GET", f"/repos/{repo}/git/ref/tags/{urllib.parse.quote(tag_name, safe='')}", allow_status=(404,))
+                if status == 404:
+                    return None
+                obj = ref_obj["object"]
+                if obj["type"] == "tag":
+                    _, tag_obj = gh_api("GET", f"/repos/{repo}/git/tags/{obj['sha']}")
+                    return tag_obj["object"]["sha"]
+                return obj["sha"]
+
+            def ensure_latest_git_ref():
+                qtag = urllib.parse.quote("latest", safe="")
+                status, _ = gh_api("GET", f"/repos/{repo}/git/ref/tags/{qtag}", allow_status=(404,))
+                if status == 404:
+                    gh_api("POST", f"/repos/{repo}/git/refs", {"ref": "refs/tags/latest", "sha": circle_sha})
+                else:
+                    gh_api("PATCH", f"/repos/{repo}/git/refs/tags/{qtag}", {"sha": circle_sha, "force": True})
+
+            def upload_asset(upload_url_tmpl: str, file_path: Path):
+                base_url = upload_url_tmpl.split("{", 1)[0]
+                target_url = f"{base_url}?name={urllib.parse.quote(file_path.name)}"
+                ctype = "text/plain" if file_path.suffix == ".txt" else "application/octet-stream"
+                res = subprocess.run(
+                    [
+                        "curl", "-fsS", "--retry", "3", "--retry-delay", "5",
+                        "-X", "POST",
+                        "-H", f"Authorization: Bearer {token}",
+                        "-H", "Accept: application/vnd.github+json",
+                        "-H", "X-GitHub-Api-Version: 2022-11-28",
+                        "-H", f"Content-Type: {ctype}",
+                        "--data-binary", f"@{file_path}",
+                        target_url,
+                    ],
+                    text=True,
+                    capture_output=True,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError(f"Upload failed for {file_path.name}: {res.stderr}")
+
+            def verify_uploaded_assets(release_id: int):
+                _, remote_assets = gh_api("GET", f"/repos/{repo}/releases/{release_id}/assets?per_page=100")
+                by_name = {a["name"]: a for a in remote_assets}
+                if set(by_name.keys()) != set(expected_assets):
+                    raise RuntimeError(f"Asset set mismatch on GitHub release {release_id}: {sorted(by_name.keys())}")
+                for name, expected_sz in local_sizes.items():
+                    a = by_name[name]
+                    if a.get("state") != "uploaded" or int(a.get("size", -1)) != expected_sz:
+                        raise RuntimeError(f"Asset verification failed for {name}: state={a.get('state')} size={a.get('size')} expected={expected_sz}")
+
+            def is_doc_only_path(path: str) -> bool:
+                norm = path.strip().replace("\\", "/")
+                if not norm:
+                    return False
+                lower = norm.lower()
+                name = lower.rsplit("/", 1)[-1]
+                if lower.startswith("docs/") or lower.endswith(".md") or lower.endswith(".mdx"):
+                    return True
+                return name in {"license", "license.txt", "copying", ".gitattributes"} or name.startswith("license-")
+
+            def ensure_latest_main_not_superseded(target_sha: str, main_head_sha: str, stage: str):
+                if main_head_sha == target_sha:
+                    return True
+                run(["git", "fetch", "--no-tags", "origin", "main", main_head_sha], check=False)
+                is_anc = run(["git", "merge-base", "--is-ancestor", target_sha, main_head_sha], check=False)
+                if is_anc.returncode != 0:
+                    print(f"[STALE COMMIT GUARD:{stage}] {target_sha[:12]} is not an ancestor of origin/main ({main_head_sha[:12]}). Skipping.")
+                    return False
+                diff = run(["git", "diff", "--name-only", target_sha, main_head_sha], check=False)
+                if diff.returncode != 0:
+                    print(f"[STALE COMMIT GUARD:{stage}] origin/main advanced to {main_head_sha[:12]}. Skipping.")
+                    return False
+                newer_files = [line for line in diff.stdout.splitlines() if line.strip()]
+                non_docs = [p for p in newer_files if not is_doc_only_path(p)]
+                if non_docs:
+                    print(
+                        f"[STALE COMMIT GUARD:{stage}] Newer non-doc changes ({', '.join(non_docs[:5])}) "
+                        f"landed on main ({main_head_sha[:12]}). Skipping stale rolling release."
+                    )
+                    return False
+                print(
+                    f"[STALE COMMIT GUARD:{stage}] Commits between {target_sha[:12]} and main ({main_head_sha[:12]}) "
+                    "are documentation-only; proceeding with current release commit."
+                )
+                return True
+
+            # Stale-commit protection before write operations
+            if is_tag_release:
+                remote_tag_sha = resolve_tag_sha(tag)
+                if remote_tag_sha != circle_sha:
+                    fail(f"Stale/moved tag guard: remote tag '{tag}' points to {remote_tag_sha}, not {circle_sha}.")
+                _, releases = gh_api("GET", f"/repos/{repo}/releases?per_page=100")
+                for rel in releases:
+                    if rel.get("tag_name") == tag:
+                        fail(f"Refusing to overwrite existing versioned release '{tag}' (release id {rel.get('id')}).")
+
+                title = f"ProTube {tag}"
+                notes = f"ProTube versioned release `{tag}` built from commit `{circle_sha}` (`{short_sha}`).\n\nUpdate existing installations with `protube update`."
+                _, created = gh_api("POST", f"/repos/{repo}/releases", {
+                    "tag_name": tag,
+                    "target_commitish": circle_sha,
+                    "name": title,
+                    "body": notes,
+                    "draft": True,
+                    "prerelease": "-" in tag,
+                })
+                rel_id = created["id"]
+                upload_tmpl = created["upload_url"]
+                try:
+                    for name in expected_assets:
+                        upload_asset(upload_tmpl, assets_dir / name)
+                    verify_uploaded_assets(rel_id)
+                    gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {"draft": False})
+                except Exception as exc:
+                    print(f"Rollback: deleting incomplete draft release {rel_id}: {exc}", file=sys.stderr)
+                    gh_api("DELETE", f"/repos/{repo}/releases/{rel_id}", allow_status=(204, 404))
+                    fail(str(exc))
+                print(f"Published immutable versioned release {tag} ({short_sha}).")
+            else:
+                main_head = get_main_head()
+                if not ensure_latest_main_not_superseded(circle_sha, main_head, "pre-publish"):
+                    raise SystemExit(0)
+
+                _, releases = gh_api("GET", f"/repos/{repo}/releases?per_page=50")
+                existing_latest = next((r for r in releases if r.get("tag_name") == "latest"), None)
+                if existing_latest:
+                    existing_target = existing_latest.get("target_commitish", "")
+                    if re.fullmatch(r"[0-9a-fA-F]{40}", existing_target) and existing_target != circle_sha:
+                        run(["git", "fetch", "--no-tags", "origin", existing_target], check=False)
+                        anc = run(["git", "merge-base", "--is-ancestor", circle_sha, existing_target], check=False)
+                        if anc.returncode == 0:
+                            print(f"[STALE COMMIT GUARD] Existing 'latest' ({existing_target[:12]}) is already newer than {short_sha}. Skipping.")
+                            raise SystemExit(0)
+
+                notes = f"Automated ProTube rolling build from commit `{circle_sha}` (`{short_sha}`).\n\nUpdate existing installations with `protube update`."
+                title = f"ProTube Latest ({short_sha})"
+
+                if existing_latest:
+                    rel_id = existing_latest["id"]
+                    _, updated = gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {
+                        "tag_name": "latest",
+                        "target_commitish": circle_sha,
+                        "name": title,
+                        "body": notes,
+                        "draft": True,
+                    })
+                    upload_tmpl = updated["upload_url"]
+                    _, old_assets = gh_api("GET", f"/repos/{repo}/releases/{rel_id}/assets?per_page=100")
+                    for asset in old_assets:
+                        gh_api("DELETE", f"/repos/{repo}/releases/assets/{asset['id']}", allow_status=(204, 404))
+                else:
+                    _, created = gh_api("POST", f"/repos/{repo}/releases", {
+                        "tag_name": "latest",
+                        "target_commitish": circle_sha,
+                        "name": title,
+                        "body": notes,
+                        "draft": True,
+                    })
+                    rel_id = created["id"]
+                    upload_tmpl = created["upload_url"]
+
+                ensure_latest_git_ref()
+                for name in expected_assets:
+                    upload_asset(upload_tmpl, assets_dir / name)
+                verify_uploaded_assets(rel_id)
+
+                gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {
+                    "draft": False,
+                    "target_commitish": circle_sha,
+                    "name": title,
+                    "body": notes,
+                })
+                print(f"Published atomic rolling 'latest' release ({short_sha}).")
+            PY
+
+workflows:
+  docs-only:
+    when: << pipeline.parameters.run_docs_only >>
+    jobs:
+      - docs-only-skip:
+          filters:
+            tags:
+              only: /^v.*/
+
+  validate-only:
+    when: << pipeline.parameters.run_validate_only >>
+    jobs:
+      - ci-tests:
+          filters:
+            tags:
+              only: /^v.*/
+      - build-linux:
+          filters:
+            tags:
+              only: /^v.*/
+      - build-windows:
+          filters:
+            tags:
+              only: /^v.*/
+      - verify-artifacts:
+          requires:
+            - ci-tests
+            - build-linux
+            - build-windows
+          filters:
+            tags:
+              only: /^v.*/
+
+  ci-and-release:
+    when: << pipeline.parameters.run_ci_and_release >>
+    jobs:
+      - ci-tests:
+          filters:
+            tags:
+              only: /^v.*/
+      - build-linux:
+          filters:
+            tags:
+              only: /^v.*/
+      - build-windows:
+          filters:
+            tags:
+              only: /^v.*/
+      - verify-artifacts:
+          requires:
+            - ci-tests
+            - build-linux
+            - build-windows
+          filters:
+            tags:
+              only: /^v.*/
+      - publish-release:
+          context:
+            - protube-release
+          serial-group: protube/github-release-publish
+          requires:
+            - ci-tests
+            - build-linux
+            - build-windows
+            - verify-artifacts
+          filters:
+            branches:
+              only: main
+            tags:
+              only: /^v.*/

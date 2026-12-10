@@ -1,339 +1,142 @@
 version: 2.1
+setup: true
 
 parameters:
-  publish_release:
+  validation_only:
     type: boolean
     default: false
 
-commands:
-  setup-linux-toolchain:
-    description: Install Linux build dependencies, Node check, and stable Rust toolchain
-    parameters:
-      with_ffmpeg:
-        type: boolean
-        default: false
-      with_lint_tools:
-        type: boolean
-        default: false
-    steps:
-      - run:
-          name: Install Linux build dependencies
-          command: |
-            sudo apt-get update
-            PACKAGES="build-essential cmake pkg-config libssl-dev"
-            if [ "<< parameters.with_ffmpeg >>" = "true" ]; then
-              PACKAGES="$PACKAGES ffmpeg"
-            fi
-            sudo apt-get install -y $PACKAGES
-      - run:
-          name: Install Rust stable toolchain
-          command: |
-            if ! command -v rustup >/dev/null 2>&1; then
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
-            fi
-            echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
-            source "$BASH_ENV"
-            rustup toolchain install stable --no-self-update
-            rustup default stable
-            if [ "<< parameters.with_lint_tools >>" = "true" ]; then
-              rustup component add rustfmt clippy
-            fi
-            rustc --version
-            cargo --version
-            node --version
-            npm --version
-
-  build-ui-linux:
-    description: Install npm dependencies and build embedded ProTube Web UI
-    steps:
-      - restore_cache:
-          keys:
-            - linux-ui-npm-v1-{{ checksum "ui/package-lock.json" }}
-            - linux-ui-npm-v1-
-      - run:
-          name: Build frontend UI
-          working_directory: ui
-          command: |
-            npm ci
-            npm run build
-      - save_cache:
-          key: linux-ui-npm-v1-{{ checksum "ui/package-lock.json" }}
-          paths:
-            - ui/node_modules
-
 jobs:
-  ci-tests:
-    docker:
-      - image: cimg/node:lts
-    resource_class: medium
-    environment:
-      CARGO_TERM_COLOR: always
-    steps:
-      - checkout
-      - setup-linux-toolchain:
-          with_ffmpeg: true
-          with_lint_tools: true
-      - build-ui-linux
-      - restore_cache:
-          keys:
-            - linux-test-cargo-v1-{{ checksum "Cargo.lock" }}
-            - linux-test-cargo-v1-
-      - run:
-          name: Verify formatting
-          command: cargo fmt --all -- --check
-      - run:
-          name: Run Clippy
-          command: cargo clippy --workspace --all-targets -- -D warnings
-      - run:
-          name: Run workspace tests
-          command: cargo test --workspace
-      - save_cache:
-          key: linux-test-cargo-v1-{{ checksum "Cargo.lock" }}
-          paths:
-            - ~/.cargo/registry
-            - ~/.cargo/git
-            - target
-
-  build-linux:
-    docker:
-      - image: cimg/node:lts
-    resource_class: medium
-    environment:
-      CARGO_TERM_COLOR: always
-    steps:
-      - checkout
-      - setup-linux-toolchain:
-          with_ffmpeg: false
-          with_lint_tools: false
-      - build-ui-linux
-      - restore_cache:
-          keys:
-            - linux-release-cargo-v1-{{ checksum "Cargo.lock" }}
-            - linux-release-cargo-v1-
-      - run:
-          name: Build Linux release binary
-          command: |
-            GITHUB_SHA="$CIRCLE_SHA1" cargo build --release --workspace
-            mkdir -p dist
-            cp target/release/protube dist/protube-linux-x86_64
-            chmod +x dist/protube-linux-x86_64
-            ./dist/protube-linux-x86_64 --version
-            ./dist/protube-linux-x86_64 --help >/dev/null
-      - save_cache:
-          key: linux-release-cargo-v1-{{ checksum "Cargo.lock" }}
-          paths:
-            - ~/.cargo/registry
-            - ~/.cargo/git
-            - target
-      - persist_to_workspace:
-          root: dist
-          paths:
-            - protube-linux-x86_64
-
-  build-windows:
-    machine:
-      image: 'windows-server-2022-gui:current'
-    resource_class: windows.medium
-    shell: powershell.exe -ExecutionPolicy Bypass
-    environment:
-      CARGO_HOME: C:\cargo
-      RUSTUP_HOME: C:\rustup
-      CARGO_TERM_COLOR: always
-    steps:
-      - checkout
-      - run:
-          name: Install Windows build dependencies and Rust toolchain
-          command: |
-            $ErrorActionPreference = "Stop"
-            $ProgressPreference = "SilentlyContinue"
-            if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-              choco install -y cmake --no-progress
-            }
-            if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
-              choco install -y nasm --no-progress
-            }
-            if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-              choco install -y nodejs-lts --no-progress
-            }
-            if (-not (Test-Path "C:\cargo\bin\rustup.exe")) {
-              New-Item -ItemType Directory -Force -Path "C:\rustup", "C:\cargo" | Out-Null
-              $rustupExe = "$env:TEMP\rustup-init.exe"
-              Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupExe
-              & $rustupExe -y --default-toolchain stable --default-host x86_64-pc-windows-msvc --profile minimal --no-modify-path
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
-            rustup default stable
-            rustc --version
-            cargo --version
-            node --version
-            npm --version
-            cmake --version
-            nasm -v
-      - run:
-          name: Build frontend UI
-          command: |
-            $ErrorActionPreference = "Stop"
-            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
-            Push-Location ui
-            try {
-              npm ci
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              npm run build
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            } finally {
-              Pop-Location
-            }
-      - restore_cache:
-          keys:
-            - windows-release-cargo-v1-{{ checksum "Cargo.lock" }}
-            - windows-release-cargo-v1-
-      - run:
-          name: Build Windows release binary
-          command: |
-            $ErrorActionPreference = "Stop"
-            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-            $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-            $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
-            $env:GITHUB_SHA = $env:CIRCLE_SHA1
-            cargo build --release --workspace
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            New-Item -ItemType Directory -Force -Path dist | Out-Null
-            Copy-Item target\release\protube.exe dist\protube-windows-x86_64.exe
-            if (-not (Test-Path dist\protube-windows-x86_64.exe)) {
-              Write-Error "Missing dist\protube-windows-x86_64.exe"
-              exit 1
-            }
-            .\dist\protube-windows-x86_64.exe --version
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            .\dist\protube-windows-x86_64.exe --help | Out-Null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - save_cache:
-          key: windows-release-cargo-v1-{{ checksum "Cargo.lock" }}
-          paths:
-            - C:\cargo\registry
-            - C:\cargo\git
-            - target
-      - persist_to_workspace:
-          root: dist
-          paths:
-            - protube-windows-x86_64.exe
-
-  release-publisher:
+  setup-pipeline:
     docker:
       - image: cimg/base:current
     resource_class: small
+    environment:
+      VALIDATION_ONLY_PARAM: << pipeline.parameters.validation_only >>
     steps:
-      - attach_workspace:
-          at: release-assets
+      - checkout
       - run:
-          name: Verify built binaries and generate SHA256SUMS.txt
+          name: Route pipeline based on branch, tag, and changed paths
           command: |
-            set -euo pipefail
-            cd release-assets
-            test -s protube-linux-x86_64
-            test -s protube-windows-x86_64.exe
-            chmod +x protube-linux-x86_64
-            ./protube-linux-x86_64 --version
-            ./protube-linux-x86_64 --help >/dev/null
-            if command -v file >/dev/null 2>&1; then
-              file protube-linux-x86_64
-              file protube-windows-x86_64.exe
-            fi
-            sha256sum protube-linux-x86_64 protube-windows-x86_64.exe > SHA256SUMS.txt
-            cat SHA256SUMS.txt
-      - store_artifacts:
-          path: release-assets
-          destination: protube-release-assets
-      - run:
-          name: Verify protube-release context GH_TOKEN (read-only)
-          command: |
-            set -euo pipefail
-            if [ -z "${GH_TOKEN:-}" ]; then
-              echo "ERROR: GH_TOKEN is not available from context 'protube-release'."
+            python3 - <<'PY'
+            import json
+            import os
+            import re
+            import subprocess
+            import sys
+            from pathlib import Path
+
+            def run(cmd, check=True):
+                return subprocess.run(cmd, text=True, capture_output=True, check=check)
+
+            def is_doc_only_path(path: str) -> bool:
+                norm = path.strip().replace("\\", "/")
+                if not norm:
+                    return False
+                lower = norm.lower()
+                name = lower.rsplit("/", 1)[-1]
+                if lower.startswith("docs/"):
+                    return True
+                if lower.endswith(".md") or lower.endswith(".mdx"):
+                    return True
+                if name in {"license", "license.txt", "copying", ".gitattributes"} or name.startswith("license-"):
+                    return True
+                return False
+
+            circle_tag = os.environ.get("CIRCLE_TAG", "").strip()
+            circle_branch = os.environ.get("CIRCLE_BRANCH", "").strip()
+            circle_sha = os.environ.get("CIRCLE_SHA1", "").strip()
+            compare_url = os.environ.get("CIRCLE_COMPARE_URL", "").strip()
+            validation_only = os.environ.get("VALIDATION_ONLY_PARAM", "false").strip().lower() == "true"
+
+            changed_files = None
+            reason = ""
+
+            if circle_tag:
+                run_app_ci = True
+                reason = f"Version tag detected ({circle_tag}); running full build/test/release pipeline."
+            elif validation_only:
+                run_app_ci = True
+                reason = "Manual validation_only=true requested; running full validation without publishing."
+            else:
+                if circle_branch != "main":
+                    run(["git", "fetch", "--no-tags", "--depth=50", "origin", "main"], check=False)
+                    mb = run(["git", "merge-base", "origin/main", "HEAD"], check=False)
+                    base = mb.stdout.strip() if mb.returncode == 0 else ""
+                    if base:
+                        diff = run(["git", "diff", "--name-only", base, "HEAD"], check=False)
+                        if diff.returncode == 0:
+                            changed_files = [line for line in diff.stdout.splitlines() if line.strip()]
+                else:
+                    m = re.search(r"/compare/([0-9a-fA-F]+)\.\.\.([0-9a-fA-F]+)$", compare_url)
+                    if m and not set(m.group(1)) == {"0"}:
+                        old_sha, new_sha = m.group(1), m.group(2)
+                        run(["git", "fetch", "--no-tags", "--depth=50", "origin", old_sha], check=False)
+                        diff = run(["git", "diff", "--name-only", old_sha, new_sha], check=False)
+                        if diff.returncode == 0:
+                            changed_files = [line for line in diff.stdout.splitlines() if line.strip()]
+                    if changed_files is None:
+                        dt = run(
+                            ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "--first-parent", "HEAD"],
+                            check=False,
+                        )
+                        if dt.returncode == 0:
+                            changed_files = [line for line in dt.stdout.splitlines() if line.strip()]
+
+                if not changed_files:
+                    run_app_ci = True
+                    reason = "Could not narrow changed paths safely; defaulting to full CI pipeline."
+                elif all(is_doc_only_path(p) for p in changed_files):
+                    run_app_ci = False
+                    reason = f"Documentation-only change ({len(changed_files)} file(s)): {', '.join(changed_files[:10])}"
+                else:
+                    run_app_ci = True
+                    non_docs = [p for p in changed_files if not is_doc_only_path(p)]
+                    reason = f"Application/config change detected ({len(non_docs)} non-doc file(s)): {', '.join(non_docs[:10])}"
+
+            run_docs_only = not run_app_ci
+            trusted_release_ref = bool(circle_tag) or (circle_branch == "main")
+            run_validate_only = run_app_ci and (validation_only or not trusted_release_ref)
+            run_ci_and_release = run_app_ci and (not run_validate_only)
+
+            print(f"[pipeline-router] branch={circle_branch!r} tag={circle_tag!r} sha={circle_sha[:12]}")
+            print(f"[pipeline-router] {reason}")
+            print(
+                "[pipeline-router] parameters => "
+                f"run_docs_only={run_docs_only}, "
+                f"run_validate_only={run_validate_only}, "
+                f"run_ci_and_release={run_ci_and_release}"
+            )
+
+            continue_cfg = Path(".circleci/continue_config.yml").read_text(encoding="utf-8")
+            payload = {
+                "continuation-key": os.environ["CIRCLE_CONTINUATION_KEY"],
+                "configuration": continue_cfg,
+                "parameters": {
+                    "run_docs_only": run_docs_only,
+                    "run_validate_only": run_validate_only,
+                    "run_ci_and_release": run_ci_and_release,
+                },
+            }
+            Path("/tmp/continue-payload.json").write_text(json.dumps(payload), encoding="utf-8")
+            PY
+
+            HTTP_CODE=$(curl -sS -o /tmp/continue-resp.txt -w "%{http_code}" \
+              -X POST \
+              --url "https://circleci.com/api/v2/pipeline/continue" \
+              --header "Content-Type: application/json" \
+              --data-binary @/tmp/continue-payload.json)
+            echo "Continuation API HTTP status: ${HTTP_CODE}"
+            cat /tmp/continue-resp.txt
+            echo ""
+            if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
               exit 1
             fi
-            HTTP_STATUS=$(curl -sS -o /tmp/gh-repo.json -w "%{http_code}" \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}")
-            echo "GitHub repository API read-only check HTTP status: ${HTTP_STATUS}"
-            if [ "${HTTP_STATUS}" -ne 200 ]; then
-              echo "ERROR: Expected HTTP 200 from GitHub API with GH_TOKEN."
-              exit 1
-            fi
-            rm -f /tmp/gh-repo.json
-      - unless:
-          condition: << pipeline.parameters.publish_release >>
-          steps:
-            - run:
-                name: Skip GitHub Release publishing (validation mode)
-                command: |
-                  echo "publish_release=false: compatibility validation completed."
-                  echo "Verified protube-linux-x86_64, protube-windows-x86_64.exe, and SHA256SUMS.txt."
-                  echo "Existing GitHub Releases were NOT created or modified."
-      - when:
-          condition: << pipeline.parameters.publish_release >>
-          steps:
-            - run:
-                name: Install GitHub CLI and publish release assets
-                command: |
-                  set -euo pipefail
-                  if [ -z "${CIRCLE_TAG:-}" ] && [ "${CIRCLE_BRANCH:-}" != "main" ]; then
-                    echo "Skipping publish: only 'main' branch or 'v*' tags may publish GitHub Releases."
-                    exit 0
-                  fi
-                  if ! command -v gh >/dev/null 2>&1; then
-                    sudo mkdir -p -m 755 /etc/apt/keyrings
-                    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-                      | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
-                    sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-                    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-                      | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
-                    sudo apt-get update
-                    sudo apt-get install -y gh
-                  fi
-                  TAG="latest"
-                  TITLE="ProTube Latest (${CIRCLE_SHA1})"
-                  if [[ "${CIRCLE_TAG:-}" == v* ]]; then
-                    TAG="${CIRCLE_TAG}"
-                    TITLE="ProTube ${TAG}"
-                  fi
-                  NOTES="Automated ProTube build from commit \`${CIRCLE_SHA1}\`.\n\nUpdate existing installations with \`protube update\`."
-                  REPO="${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}"
-                  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-                    gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
-                    gh release edit "$TAG" --repo "$REPO" --title "$TITLE" --notes "$NOTES" --target "${CIRCLE_SHA1}"
-                  else
-                    gh release create "$TAG" release-assets/* --repo "$REPO" --title "$TITLE" --notes "$NOTES" --target "${CIRCLE_SHA1}"
-                  fi
 
 workflows:
-  build-validate-and-release:
+  setup:
     jobs:
-      - ci-tests:
-          filters:
-            tags:
-              only: /^v.*/
-      - build-linux:
-          filters:
-            tags:
-              only: /^v.*/
-      - build-windows:
-          filters:
-            tags:
-              only: /^v.*/
-      - release-publisher:
-          context:
-            - protube-release
-          requires:
-            - ci-tests
-            - build-linux
-            - build-windows
+      - setup-pipeline:
           filters:
             tags:
               only: /^v.*/

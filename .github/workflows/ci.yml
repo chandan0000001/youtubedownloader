@@ -1,4 +1,6 @@
-name: CI
+# Primary CI runs on CircleCI (.circleci/config.yml + .circleci/continue_config.yml).
+# Automatic GitHub Actions triggers are disabled; retained solely as a manual fallback.
+name: CI (Manual Fallback)
 
 on:
   workflow_dispatch:

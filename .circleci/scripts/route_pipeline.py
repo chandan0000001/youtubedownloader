@@ -41,6 +41,19 @@ def is_doc_only_path(path: str) -> bool:
     return name in {"license", "license.txt", "copying", ".gitattributes"} or name.startswith("license-")
 
 
+def is_infra_only_path(path: str) -> bool:
+    """Paths that only govern CI/CD workflows and cannot affect compiled app binaries."""
+    norm = path.strip().replace("\\", "/")
+    if not norm:
+        return False
+    lower = norm.lower()
+    return lower.startswith(".circleci/") or lower.startswith(".github/")
+
+
+def is_non_app_release_path(path: str) -> bool:
+    return is_doc_only_path(path) or is_infra_only_path(path)
+
+
 WINDOWS_SENSITIVE_PATHS = {
     "install.ps1",
     "uninstall.ps1",
@@ -93,7 +106,7 @@ def detect_changed_files(circle_branch: str, compare_url: str) -> list[str] | No
             return [line for line in diff.stdout.splitlines() if line.strip()]
 
     dt = run(
-        ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "--first-parent", "HEAD"],
+        ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "HEAD"],
         check=False,
     )
     if dt.returncode == 0:
@@ -285,6 +298,7 @@ def compute_routing(
     changed_files: list[str] | None,
     duplicate_of_pipeline: int | None = None,
     reusable_main_result: tuple[bool, str] | None = None,
+    force_release: bool = False,
 ) -> tuple[dict[str, bool], str]:
     # 1. Explicit manual full validation (Mode B) always compiles & verifies without publishing
     if validation_only:
@@ -303,9 +317,21 @@ def compute_routing(
 
     # 3. Trusted `main` branch pushes/merges
     if circle_branch == "main":
-        if changed_files and all(is_doc_only_path(p) for p in changed_files):
+        if force_release:
+            return route_params_dict("run_ci_and_release"), (
+                "Explicit force_release=true requested on main; running full production build and release."
+            )
+        if not validate_windows and changed_files and all(is_doc_only_path(p) for p in changed_files):
             return route_params_dict("run_docs_only"), (
                 f"Documentation-only change on main ({len(changed_files)} file(s)): {', '.join(changed_files[:8])}"
+            )
+        if changed_files and all(is_non_app_release_path(p) for p in changed_files):
+            if validate_windows:
+                return route_params_dict("run_windows_compat"), (
+                    f"CI/CD infrastructure change on main with validate_windows=true ({len(changed_files)} file(s)); running tests without release."
+                )
+            return route_params_dict("run_lightweight_ci"), (
+                f"CI/CD infrastructure change on main ({len(changed_files)} file(s)): {', '.join(changed_files[:8])}; running CI validation without publishing a release."
             )
         reason = (
             f"Application/config change on main ({len(changed_files)} file(s))"
@@ -347,12 +373,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Route ProTube CircleCI continuation workflow.")
     parser.add_argument("--validation-only", default="false", help="Boolean string for validation_only")
     parser.add_argument("--validate-windows", default="false", help="Boolean string for validate_windows")
+    parser.add_argument("--force-release", default="false", help="Force full release build on main")
     parser.add_argument("--continue-config", default=".circleci/continue_config.yml")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
     validation_only = parse_bool_str(args.validation_only)
     validate_windows = parse_bool_str(args.validate_windows)
+    force_release = parse_bool_str(args.force_release)
     circle_tag = os.environ.get("CIRCLE_TAG", "").strip()
     circle_branch = os.environ.get("CIRCLE_BRANCH", "").strip()
     circle_sha = os.environ.get("CIRCLE_SHA1", "").strip()
@@ -403,6 +431,7 @@ def main() -> int:
         changed_files=changed_files,
         duplicate_of_pipeline=duplicate_of_pipeline,
         reusable_main_result=reusable_main_result,
+        force_release=force_release,
     )
 
     print(f"[pipeline-router] branch={circle_branch!r} tag={circle_tag!r} sha={circle_sha[:12]}")

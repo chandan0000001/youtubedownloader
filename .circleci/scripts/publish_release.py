@@ -48,6 +48,14 @@ def is_doc_only_path(path: str) -> bool:
     return name in {"license", "license.txt", "copying", ".gitattributes"} or name.startswith("license-")
 
 
+def is_non_release_path(path: str) -> bool:
+    norm = path.strip().replace("\\", "/")
+    if not norm:
+        return False
+    lower = norm.lower()
+    return is_doc_only_path(path) or lower.startswith(".circleci/") or lower.startswith(".github/")
+
+
 def main() -> int:
     token = os.environ.get("GH_TOKEN", "").strip()
     if not token:
@@ -227,16 +235,16 @@ def main() -> int:
             print(f"[STALE COMMIT GUARD] origin/main advanced to {main_head_sha[:12]}. Skipping.")
             return False
         newer_files = [line for line in diff.stdout.splitlines() if line.strip()]
-        non_docs = [p for p in newer_files if not is_doc_only_path(p)]
+        non_docs = [p for p in newer_files if not is_non_release_path(p)]
         if non_docs:
             print(
-                f"[STALE COMMIT GUARD] Newer non-doc changes ({', '.join(non_docs[:5])}) "
+                f"[STALE COMMIT GUARD] Newer application changes ({', '.join(non_docs[:5])}) "
                 f"landed on main ({main_head_sha[:12]}). Skipping stale rolling release."
             )
             return False
         print(
             f"[STALE COMMIT GUARD] Commits between {target_sha[:12]} and main ({main_head_sha[:12]}) "
-            "are documentation-only; proceeding with current release commit."
+            "are documentation/CI-only; proceeding with current release commit."
         )
         return True
 

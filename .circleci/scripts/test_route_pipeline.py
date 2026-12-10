@@ -108,12 +108,41 @@ class RoutePipelineTests(unittest.TestCase):
     def test_04_and_05_main_merge_or_direct_push_runs_ci_and_release(self) -> None:
         for files in (
             ["crates/protube/src/web.rs", "ui/src/App.tsx"],
-            [".circleci/config.yml"],
+            ["Cargo.toml", ".circleci/config.yml"],
+            ["install.sh"],
         ):
             params, _ = rp.compute_routing(
                 "main", "", "abcd" * 10, False, False, files
             )
             self.assert_single_mode(params, "run_ci_and_release")
+
+    def test_05b_infra_only_on_main_validates_without_release_unless_forced(self) -> None:
+        infra_files = [
+            ".circleci/config.yml",
+            ".circleci/continue_config.yml",
+            ".circleci/scripts/route_pipeline.py",
+            ".circleci/scripts/test_route_pipeline.py",
+            ".circleci/scripts/verify_reused_artifacts.py",
+            ".github/workflows/ci.yml",
+            "README.md",
+        ]
+        # Default merge/push of CI-only PR into main runs lightweight-ci (no release, no binary, no user alert)
+        params, _ = rp.compute_routing("main", "", "abcd" * 10, False, False, infra_files)
+        self.assert_single_mode(params, "run_lightweight_ci")
+
+        # Infra-only on main with validate_windows=true runs Windows compat checks without release
+        params_win, _ = rp.compute_routing("main", "", "abcd" * 10, False, True, infra_files)
+        self.assert_single_mode(params_win, "run_windows_compat")
+
+        # Explicit force_release=true on main overrides and runs ci-and-release
+        params_force, _ = rp.compute_routing(
+            "main", "", "abcd" * 10, False, False, infra_files, force_release=True
+        )
+        self.assert_single_mode(params_force, "run_ci_and_release")
+
+        # Any app/installer path mixed in is never treated as infra-only
+        self.assertFalse(rp.is_infra_only_path("crates/protube/src/main.rs"))
+        self.assertFalse(rp.is_infra_only_path("install.ps1"))
 
     def test_06_documentation_only_skips_builds_on_main_and_branches_safely(self) -> None:
         doc_files = ["README.md", "docs/INSTALLATION.md", "docs/ARCHITECTURE_AND_USAGE.md", "LICENSE"]

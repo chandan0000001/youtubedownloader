@@ -8,6 +8,9 @@ parameters:
   validate_windows:
     type: boolean
     default: false
+  force_release:
+    type: boolean
+    default: false
 
 jobs:
   setup-pipeline:
@@ -22,6 +25,7 @@ jobs:
             python3 .circleci/scripts/route_pipeline.py \
               --validation-only "<< pipeline.parameters.validation_only >>" \
               --validate-windows "<< pipeline.parameters.validate_windows >>" \
+              --force-release "<< pipeline.parameters.force_release >>" \
               --continue-config .circleci/continue_config.yml
 
 workflows:

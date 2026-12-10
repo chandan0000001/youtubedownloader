@@ -111,27 +111,6 @@ protube
   protube --playlist "https://www.youtube.com/playlist?list=..."
   ```
 
-### 4. Auto-Updating ProTube (`protube update`)
-
-Every push to `main` runs CI and publishes updated Linux (`protube-linux-x86_64`), Windows (`protube-windows-x86_64.exe`), and `SHA256SUMS.txt` assets to GitHub Releases.
-
-```bash
-# Check if a newer GitHub commit or release is available
-protube --check-update
-
-# Automatically download & SHA-256 verify the latest release binary (no Rust/C++ needed),
-# or fall back to pulling & rebuilding from git if run from a cloned repo
-protube update
-
-# Update by pulling git source and rebuilding locally
-protube update --from-source
-
-# Bootstrap/sync a fresh local git checkout via `git init` and build/update automatically
-protube update --init-git
-```
-
-In interactive terminal mode (`protube`), startup also checks GitHub (1.2s non-blocking timeout) and notifies you if an update is available — type `u` at the prompt to upgrade in place.
-
 ### 2. Local Browser Mode (`--port`)
 ```bash
 protube --port 5050
@@ -143,9 +122,40 @@ protube --port 5050
 protube --port 5050 --lan
 ```
 - Automatically enables **HTTPS** with a locally generated ECDSA P-256 certificate (printing the SHA-256 fingerprint in your terminal) or loads custom certs via `--tls-cert` and `--tls-key`.
-- Enforces **mandatory device pairing**: prints a short-lived 8-character cryptographic pairing code + QR code in the terminal.
+- Enforces **mandatory device pairing**: prints a short-lived 8-character cryptographic pairing code + QR code in the terminal. Press **Enter** anytime in the terminal to generate a fresh pairing code.
 - Exchanges pairing codes for `HttpOnly; SameSite=Strict; Secure` session cookies and CSRF tokens (never placed in URL query strings).
 - If plain HTTP is explicitly required for compatibility on trusted LANs, pass `--allow-insecure-http` (or `PROTUBE_INSECURE_HTTP=1`).
+
+### 4. Updating ProTube to the Latest Version
+
+> **Temporary Note on Prebuilt GitHub Releases:** Automated binary releases via GitHub Actions are temporarily paused while GitHub billing/runner access is resolved (we will fix and re-enable auto-releases soon). In the meantime, you can update to the newest version immediately via Git using `git init` or `protube update`.
+
+#### Option A: Automatic Built-In Updater
+```bash
+# Check if a newer commit is available on GitHub
+protube --check-update
+
+# Automatically update (uses prebuilt release when live, or auto-syncs git source via `git init` / fetch + rebuilds)
+protube update
+```
+In interactive terminal mode (`protube`), startup also checks GitHub and notifies you if a newer version is available — type `u` at the prompt to update.
+
+#### Option B: Manual Update via `git init` (Works Anywhere)
+Run these commands from an empty folder to initialize Git, pull the latest `main` code, and install the updated binary:
+
+```bash
+mkdir protube-update && cd protube-update
+git init
+git remote add origin https://github.com/chandan0000001/youtubedownloader.git
+git fetch origin main
+git checkout -f -B main origin/main
+```
+
+Then run the installer for your OS:
+* **Linux / macOS:** `./install.sh`
+* **Windows (PowerShell):** `.\install.ps1`
+
+*(If you already have an existing cloned `youtubedownloader` folder, simply run `git pull --ff-only origin main` inside it and re-run `./install.sh` or `.\install.ps1`.)*
 
 ---
 

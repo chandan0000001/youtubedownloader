@@ -317,28 +317,34 @@ fn find_git_repo_dir(start_dir: &Path) -> Option<PathBuf> {
 
 async fn update_from_git_source(init_if_missing: bool) -> Result<()> {
     let cwd = std::env::current_dir()?;
-    let repo_dir = if let Some(found) = find_git_repo_dir(&cwd) {
-        found
+    let managed_src = protube_core::paths::protube_data_dir().join("src");
+
+    let (repo_dir, needs_init) = if let Some(found) = find_git_repo_dir(&cwd) {
+        (found, false)
+    } else if cwd.join(".git").exists() && cwd.join("Cargo.toml").exists() {
+        (cwd.clone(), false)
     } else if init_if_missing {
         let target_dir = cwd.join("youtubedownloader");
-        std::fs::create_dir_all(&target_dir)?;
-        run_cmd_inherit("git", &["init", "-b", "main"], &target_dir).await?;
+        (target_dir.clone(), !target_dir.join(".git").exists())
+    } else if find_git_repo_dir(&managed_src).is_some() {
+        (managed_src, false)
+    } else {
+        (managed_src, true)
+    };
+
+    if needs_init {
+        println!(
+            "Initializing git source checkout via `git init` in {:?}...",
+            repo_dir
+        );
+        std::fs::create_dir_all(&repo_dir)?;
+        run_cmd_inherit("git", &["init"], &repo_dir).await?;
         let _ = run_cmd_inherit(
             "git",
             &["remote", "add", "origin", REPO_HTTPS_URL],
-            &target_dir,
+            &repo_dir,
         )
         .await;
-        target_dir
-    } else if cwd.join(".git").exists() {
-        cwd.clone()
-    } else {
-        bail!(
-            "No git checkout found in current directory. Re-run with `protube update --init-git` inside an empty folder, or install a GitHub Release binary."
-        );
-    };
-
-    if init_if_missing {
         run_cmd_inherit("git", &["fetch", "origin", "main"], &repo_dir).await?;
         run_cmd_inherit(
             "git",
@@ -348,7 +354,13 @@ async fn update_from_git_source(init_if_missing: bool) -> Result<()> {
         .await?;
     } else {
         println!("Pulling latest source code in {:?}...", repo_dir);
-        run_cmd_inherit("git", &["pull", "--ff-only", "origin", "main"], &repo_dir).await?;
+        run_cmd_inherit("git", &["fetch", "origin", "main"], &repo_dir).await?;
+        run_cmd_inherit(
+            "git",
+            &["checkout", "-f", "-B", "main", "origin/main"],
+            &repo_dir,
+        )
+        .await?;
     }
 
     let ui_dir = repo_dir.join("ui");

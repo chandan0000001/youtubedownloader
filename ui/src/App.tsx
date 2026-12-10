@@ -17,9 +17,14 @@ import {
   Disc3,
   ArrowUpRight,
   Trash2,
+  Sparkles,
+  Terminal,
+  X,
 } from "lucide-react";
 import {
+  applyUpdate,
   cancelJob,
+  checkForUpdate,
   clearHistory,
   enqueueJob,
   getAuthStatus,
@@ -31,6 +36,7 @@ import {
   logoutSession,
   pairDevice,
   saveSettings,
+  skipUpdate,
   subscribeJobEvents,
   UnauthorizedError,
 } from "./api/transport";
@@ -47,6 +53,7 @@ import type {
   HistoryEntry,
   InspectResult,
   JobRecord,
+  UpdateCheckInfo,
 } from "./types";
 import { formatBytes, sourceLabel } from "./utils/format";
 
@@ -73,6 +80,18 @@ export default function App() {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem("protube_dismissed_update") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateSuccessMsg, setUpdateSuccessMsg] = useState("");
+  const [updateErrMsg, setUpdateErrMsg] = useState("");
+  const [showManualUpdate, setShowManualUpdate] = useState(false);
 
   const activeJobs = useMemo(
     () =>
@@ -83,6 +102,23 @@ export default function App() {
   );
 
   const primaryActive = activeJobs[0];
+
+  const refreshUpdateStatus = async (clearDismissed = false) => {
+    if (clearDismissed) {
+      setDismissedUpdateKey("");
+      try {
+        localStorage.removeItem("protube_dismissed_update");
+      } catch {
+        // ignore storage errors
+      }
+    }
+    try {
+      const info = await checkForUpdate();
+      setUpdateInfo(info);
+    } catch {
+      // keep startup non-blocking if update check fails
+    }
+  };
 
   const loadProtectedData = async () => {
     try {
@@ -95,6 +131,7 @@ export default function App() {
       setSettings(s);
       setHistory(h);
       setPairingLocked(false);
+      refreshUpdateStatus(false);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         setPairingLocked(true);
@@ -258,11 +295,48 @@ export default function App() {
     );
   }
 
+  const updateIdentity = updateInfo?.available_version
+    ? `${updateInfo.available_version}@${updateInfo.remote_sha || "release"}`
+    : "";
+  const showUpdateBanner =
+    Boolean(updateInfo?.update_available) &&
+    !updateInfo?.skipped &&
+    (!updateIdentity || dismissedUpdateKey !== updateIdentity);
+
+  const handleDismissUpdate = async () => {
+    if (updateIdentity) {
+      setDismissedUpdateKey(updateIdentity);
+      try {
+        localStorage.setItem("protube_dismissed_update", updateIdentity);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (updateInfo?.can_self_update && updateIdentity) {
+      await skipUpdate(updateIdentity).catch(() => {});
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setUpdateBusy(true);
+    setUpdateErrMsg("");
+    setUpdateSuccessMsg("");
+    try {
+      const res = await applyUpdate();
+      setUpdateSuccessMsg(res.message);
+    } catch (err) {
+      setUpdateErrMsg(
+        err instanceof Error ? err.message : "Could not apply update."
+      );
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
   const hasListParam = query.includes("list=");
+  const versionSuffix = health?.version ? ` · v${health.version}` : "";
   const sessionLabel = health
-    ? health.lan_mode
-      ? "LAN session"
-      : "Local session"
+    ? (health.lan_mode ? "LAN session" : "Local session") + versionSuffix
     : sessionChecked
       ? "Session unavailable"
       : "Connecting";
@@ -340,6 +414,95 @@ export default function App() {
                 ? "Encrypted LAN HTTPS + Session Pairing Active"
                 : "Insecure LAN HTTP Mode (explicitly enabled) + Session Pairing Active"}
             </span>
+          </div>
+        )}
+
+        {/* Update notification banner */}
+        {showUpdateBanner && updateInfo && (
+          <div className="rounded-xl border border-lilac-500/35 bg-zinc-950/95 px-4 py-3.5 text-xs text-zinc-200 space-y-2.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
+                  <Sparkles className="w-4 h-4 text-lilac-400" />
+                  New ProTube update available
+                </p>
+                <p className="text-zinc-400">
+                  Installed:{" "}
+                  <span className="font-mono text-zinc-200">
+                    v{updateInfo.current_version}
+                  </span>{" "}
+                  · Available:{" "}
+                  <span className="font-mono text-emerald-300">
+                    v{updateInfo.available_version || "latest"}
+                  </span>
+                  {updateInfo.remote_sha ? ` (${updateInfo.remote_sha})` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDismissUpdate}
+                aria-label="Remind later"
+                title="Remind later"
+                className="p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {updateInfo.release_notes.length > 0 && (
+              <ul className="list-disc list-inside space-y-0.5 text-zinc-300">
+                {updateInfo.release_notes.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
+            )}
+
+            {updateSuccessMsg && (
+              <p className="text-emerald-300 font-medium">{updateSuccessMsg}</p>
+            )}
+            {updateErrMsg && (
+              <p className="text-rose-400">{updateErrMsg}</p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {updateInfo.can_self_update ? (
+                <button
+                  type="button"
+                  disabled={updateBusy}
+                  onClick={handleApplyUpdate}
+                  className="px-3 py-1.5 rounded-lg bg-lilac-600 hover:bg-lilac-500 disabled:opacity-50 text-white font-medium transition cursor-pointer"
+                >
+                  {updateBusy ? "Downloading & verifying..." : "Update now"}
+                </button>
+              ) : (
+                <span className="text-[11px] text-amber-300/90">
+                  Remote LAN client: apply updates from the host terminal.
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleDismissUpdate}
+                className="px-3 py-1.5 rounded-lg border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition cursor-pointer"
+              >
+                Skip / Remind later
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowManualUpdate((v) => !v)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition cursor-pointer"
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                Manual update
+              </button>
+            </div>
+
+            {showManualUpdate && (
+              <div className="rounded-lg bg-black/50 border border-white/10 p-2.5 font-mono text-[11px] text-zinc-300 space-y-1">
+                {(updateInfo.manual_instructions || []).map((cmd, idx) => (
+                  <div key={idx}>{cmd}</div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -747,6 +910,11 @@ export default function App() {
         {tab === "settings" && settings && (
           <SettingsPanel
             settings={settings}
+            health={health}
+            updateInfo={updateInfo}
+            onCheckUpdate={async () => {
+              await refreshUpdateStatus(true);
+            }}
             onSave={async (updated) => {
               const saved = await saveSettings(updated);
               setSettings(saved);

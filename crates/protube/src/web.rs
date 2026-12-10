@@ -62,11 +62,18 @@ struct PairBody {
 struct HealthResp {
     ok: bool,
     app: &'static str,
+    version: &'static str,
+    git_sha: &'static str,
     ytdlp_ok: bool,
     ffmpeg_ok: bool,
     auth_required: bool,
     tls_enabled: bool,
     lan_mode: bool,
+}
+
+#[derive(Deserialize)]
+struct SkipUpdateBody {
+    identity: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -99,6 +106,8 @@ pub fn build_app_router(state: WebState) -> Router {
     let api_router = Router::new()
         .route("/health", get(api_health))
         .route("/update", get(api_check_update))
+        .route("/update/skip", post(api_skip_update))
+        .route("/update/apply", post(api_apply_update))
         .route("/auth/status", get(api_auth_status))
         .route("/auth/pair", post(api_auth_pair))
         .route("/auth/logout", post(api_auth_logout))
@@ -160,10 +169,16 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
     let addr: SocketAddr = format!("{bind_ip}:{}", opts.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
 
+    crate::updater::cleanup_stale_updater_leftovers();
+
     let scheme = if tls_enabled { "https" } else { "http" };
     let local_url = format!("{scheme}://127.0.0.1:{}", opts.port);
 
-    crate::ascii_art::print_studio_header("Browser studio");
+    let banner_theme = engine
+        .get_settings()
+        .map(|s| crate::ascii_art::BannerTheme::from_setting(&s.banner_theme))
+        .unwrap_or(crate::ascii_art::BannerTheme::RgbFade);
+    crate::ascii_art::print_studio_header_with_theme("Browser studio", banner_theme);
     println!("Local URL: {local_url}");
 
     if opts.lan_mode {
@@ -290,6 +305,8 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
     Json(HealthResp {
         ok: true,
         app: "ProTube",
+        version: crate::updater::CURRENT_VERSION,
+        git_sha: crate::updater::current_git_sha(),
         ytdlp_ok,
         ffmpeg_ok,
         auth_required: state.auth.is_auth_required(),
@@ -298,10 +315,133 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
     })
 }
 
-async fn api_check_update() -> Response {
-    match crate::updater::check_for_update_with_timeout(5).await {
-        Ok(info) => Json(info).into_response(),
+async fn api_check_update(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    match crate::updater::check_for_update_with_store(&state.engine.store, 5).await {
+        Ok(mut info) => {
+            info.can_self_update = peer_loopback && !state.lan_mode;
+            Json(info).into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, format!("Update check failed: {e}")),
+    }
+}
+
+async fn api_skip_update(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(body): Json<SkipUpdateBody>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if !peer_loopback || state.lan_mode {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Host update preferences can only be changed from local loopback access.",
+        );
+    }
+    match state
+        .engine
+        .store
+        .set_skipped_update_id(body.identity.as_deref())
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_apply_update(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if !peer_loopback || state.lan_mode {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Self-update is restricted to local loopback access on the host machine. Run `protube update` in your host terminal.",
+        );
+    }
+
+    let active_count = state
+        .engine
+        .list_jobs()
+        .await
+        .into_iter()
+        .filter(|j| !j.status.is_terminal())
+        .count();
+    if active_count > 0 {
+        return err_resp(
+            StatusCode::CONFLICT,
+            format!(
+                "Wait for {active_count} active download(s) to finish before updating ProTube."
+            ),
+        );
+    }
+
+    let info = match crate::updater::check_for_update_with_store(&state.engine.store, 15).await {
+        Ok(i) => i,
+        Err(e) => return err_resp(StatusCode::BAD_GATEWAY, format!("Update check failed: {e}")),
+    };
+
+    if info.offline {
+        return err_resp(
+            StatusCode::BAD_GATEWAY,
+            "Offline or unreachable GitHub endpoint. Check your internet connection.",
+        );
+    }
+    if info.rate_limited {
+        return err_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            "GitHub API rate limit reached. Try again later or run `protube update --manual`.",
+        );
+    }
+    if !info.update_available {
+        return Json(serde_json::json!({
+            "ok": true,
+            "already_current": true,
+            "message": "ProTube is already up to date."
+        }))
+        .into_response();
+    }
+
+    let (Some(bin_url), Some(sums_url)) = (&info.binary_url, &info.sha256sums_url) else {
+        return err_resp(
+            StatusCode::BAD_GATEWAY,
+            "No compatible prebuilt binary assets found for this platform. Use manual source update.",
+        );
+    };
+
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    match crate::updater::update_from_prebuilt_release(
+        bin_url,
+        sums_url,
+        crate::updater::release_asset_name(),
+        &exe_path,
+        info.expected_sha256.as_deref(),
+        info.expected_size_bytes,
+        false,
+    )
+    .await
+    {
+        Ok(()) => {
+            let _ = state.engine.store.set_skipped_update_id(None);
+            Json(serde_json::json!({
+                "ok": true,
+                "version": info.available_version,
+                "remote_sha": info.remote_sha,
+                "message": "ProTube updated and SHA-256 verified! Restart ProTube to use the new version."
+            }))
+            .into_response()
+        }
+        Err(e) => err_resp(
+            StatusCode::BAD_GATEWAY,
+            format!("Update failed (previous binary preserved): {e}"),
+        ),
     }
 }
 

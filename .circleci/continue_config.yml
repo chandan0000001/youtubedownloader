@@ -137,7 +137,7 @@ jobs:
               exit 1
             fi
             cargo clean -p protube --release
-            GITHUB_SHA="${CIRCLE_SHA1}" cargo build --release --workspace
+            GITHUB_SHA="${CIRCLE_SHA1}" cargo build --release --bin protube
             mkdir -p dist
             cp target/release/protube dist/protube-linux-x86_64
             chmod +x dist/protube-linux-x86_64
@@ -234,7 +234,7 @@ jobs:
             cargo clean -p protube --release
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $env:GITHUB_SHA = $env:CIRCLE_SHA1
-            cargo build --release --workspace
+            cargo build --release --bin protube
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             New-Item -ItemType Directory -Force -Path dist | Out-Null
             Copy-Item target\release\protube.exe dist\protube-windows-x86_64.exe
@@ -323,6 +323,7 @@ jobs:
             )
 
             python3 .circleci/scripts/verify_artifacts.py
+            cat verified/release-assets/release-manifest.json
       - store_artifacts:
           path: verified/release-assets
           destination: protube-release-assets

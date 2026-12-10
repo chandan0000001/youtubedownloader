@@ -195,6 +195,10 @@ fn default_organize_by_platform() -> bool {
     true
 }
 
+fn default_banner_theme() -> String {
+    "rgb_fade".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub output_dir: String,
@@ -207,6 +211,8 @@ pub struct AppSettings {
     pub default_audio_format: String,
     pub default_audio_bitrate: String,
     pub embed_thumbnail: bool,
+    #[serde(default = "default_banner_theme")]
+    pub banner_theme: String, // "rgb_fade" | "aurora" | "classic_purple" | "monochrome"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

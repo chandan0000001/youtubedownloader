@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
-"""Serialized atomic GitHub Release publisher for ProTube with stale-commit and immutability guards."""
+"""Serialized, recoverable GitHub Release publisher for ProTube.
 
+Safety properties:
+- Preserves existing last-known-good rolling `latest` release assets while new replacements upload and verify
+  under temporary `__staging_<sha>_` names; rolls back staged assets on upload failure before touching live assets.
+- Enforces stale-commit protection against origin/main (tolerating subsequent doc-only commits).
+- Keeps versioned `v*` releases immutable (refuses to overwrite existing release or draft).
+- Verifies release-manifest.json, SHA256SUMS.txt, and embedded commit SHAs before publishing.
+"""
+
+import hashlib
 import json
 import os
 import re
@@ -10,6 +19,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+EXPECTED_ASSETS = [
+    "protube-linux-x86_64",
+    "protube-windows-x86_64.exe",
+    "SHA256SUMS.txt",
+    "release-manifest.json",
+]
 
 
 def fail(msg: str, code: int = 1) -> None:
@@ -50,7 +66,7 @@ def main() -> int:
 
     if tag:
         if not re.fullmatch(r"v[0-9]+\.[0-9]+(\.[0-9]+)?([-.+][0-9A-Za-z.-]+)?", tag):
-            fail(f"Refusing unexpected tag format '{tag}'. Expected semantic version tag like v0.1.0.")
+            fail(f"Refusing unexpected tag format '{tag}'. Expected semantic version tag like v0.1.1.")
         run(["git", "fetch", "--no-tags", "origin", "main"])
         anc = run(["git", "merge-base", "--is-ancestor", circle_sha, "origin/main"], check=False)
         if anc.returncode != 0:
@@ -72,20 +88,36 @@ def main() -> int:
     )
     if meta_kv.get("commit_sha") != circle_sha:
         fail(f"BUILD_METADATA commit_sha mismatch: {meta_kv.get('commit_sha')} != {circle_sha}")
+    app_version = meta_kv.get("version", "").strip()
+    if not app_version:
+        fail("Missing version in BUILD_METADATA.txt")
 
     chk = run(["sha256sum", "-c", "SHA256SUMS.txt"], check=False, cwd=assets_dir)
     if chk.returncode != 0:
         fail(f"Checksum verification failed before publish:\n{chk.stdout}\n{chk.stderr}")
 
-    expected_assets = ["protube-linux-x86_64", "protube-windows-x86_64.exe", "SHA256SUMS.txt"]
+    manifest_path = assets_dir / "release-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("commit_sha") != circle_sha or manifest.get("short_sha") != short_sha:
+        fail("release-manifest.json commit identity mismatch")
+    if manifest.get("version") != app_version:
+        fail(f"release-manifest.json version mismatch ({manifest.get('version')} != {app_version})")
+
     local_sizes: dict[str, int] = {}
-    for name in expected_assets:
+    for name in EXPECTED_ASSETS:
         p = assets_dir / name
         if not p.is_file() or p.stat().st_size == 0:
             fail(f"Missing or empty release asset: {p}")
-        local_sizes[name] = p.stat().st_size
-        if name != "SHA256SUMS.txt" and short_sha.encode("utf-8") not in p.read_bytes():
-            fail(f"Asset {name} does not contain embedded commit SHA {short_sha}")
+        data = p.read_bytes()
+        local_sizes[name] = len(data)
+        if name in ("protube-linux-x86_64", "protube-windows-x86_64.exe"):
+            if short_sha.encode("utf-8") not in data:
+                fail(f"Asset {name} does not contain embedded commit SHA {short_sha}")
+        if name != "release-manifest.json":
+            m_entry = manifest.get("assets", {}).get(name)
+            actual_sha = hashlib.sha256(data).hexdigest()
+            if not m_entry or m_entry.get("sha256") != actual_sha or int(m_entry.get("size_bytes", -1)) != len(data):
+                fail(f"release-manifest.json asset mismatch for {name}")
 
     def gh_api(method: str, path: str, body=None, allow_status=()):
         url = f"https://api.github.com{path}"
@@ -131,10 +163,12 @@ def main() -> int:
         else:
             gh_api("PATCH", f"/repos/{repo}/git/refs/tags/{qtag}", {"sha": circle_sha, "force": True})
 
-    def upload_asset(upload_url_tmpl: str, file_path: Path) -> None:
+    def upload_asset(upload_url_tmpl: str, file_path: Path, remote_name: str) -> dict:
         base_url = upload_url_tmpl.split("{", 1)[0]
-        target_url = f"{base_url}?name={urllib.parse.quote(file_path.name)}"
-        ctype = "text/plain" if file_path.suffix == ".txt" else "application/octet-stream"
+        target_url = f"{base_url}?name={urllib.parse.quote(remote_name)}"
+        ctype = "application/json" if file_path.suffix == ".json" else (
+            "text/plain" if file_path.suffix == ".txt" else "application/octet-stream"
+        )
         res = subprocess.run(
             [
                 "curl",
@@ -161,19 +195,24 @@ def main() -> int:
             capture_output=True,
         )
         if res.returncode != 0:
-            raise RuntimeError(f"Upload failed for {file_path.name}: {res.stderr}")
+            raise RuntimeError(f"Upload failed for {remote_name}: {res.stderr}")
+        return json.loads(res.stdout) if res.stdout.strip() else {}
 
-    def verify_uploaded_assets(release_id: int) -> None:
+    def verify_named_assets(release_id: int, expected_map: dict[str, str]) -> dict[str, dict]:
         _, remote_assets = gh_api("GET", f"/repos/{repo}/releases/{release_id}/assets?per_page=100")
         by_name = {a["name"]: a for a in remote_assets}
-        if set(by_name.keys()) != set(expected_assets):
-            raise RuntimeError(f"Asset set mismatch on GitHub release {release_id}: {sorted(by_name.keys())}")
-        for name, expected_sz in local_sizes.items():
-            a = by_name[name]
+        verified: dict[str, dict] = {}
+        for remote_name, local_name in expected_map.items():
+            a = by_name.get(remote_name)
+            if not a:
+                raise RuntimeError(f"Missing expected uploaded asset '{remote_name}' on release {release_id}")
+            expected_sz = local_sizes[local_name]
             if a.get("state") != "uploaded" or int(a.get("size", -1)) != expected_sz:
                 raise RuntimeError(
-                    f"Asset verification failed for {name}: state={a.get('state')} size={a.get('size')} expected={expected_sz}"
+                    f"Asset verification failed for {remote_name}: state={a.get('state')} size={a.get('size')} expected={expected_sz}"
                 )
+            verified[remote_name] = a
+        return verified
 
     def ensure_latest_main_not_superseded(target_sha: str, main_head_sha: str) -> bool:
         if main_head_sha == target_sha:
@@ -201,6 +240,119 @@ def main() -> int:
         )
         return True
 
+    def format_release_body(heading: str) -> str:
+        bullet_lines = "\n".join(f"- {n}" for n in manifest.get("release_notes", []))
+        return (
+            f"{heading}\n\n"
+            f"**Version:** `v{app_version}` (`{short_sha}`)\n\n"
+            f"### What's New\n{bullet_lines}\n\n"
+            "Update existing installations with `protube update` "
+            "(or fallback to `git clone https://github.com/chandan0000001/youtubedownloader.git`)."
+        )
+
+    def publish_rolling_latest() -> None:
+        main_head = get_main_head()
+        if not ensure_latest_main_not_superseded(circle_sha, main_head):
+            return
+
+        _, releases = gh_api("GET", f"/repos/{repo}/releases?per_page=50")
+        existing_latest = next((r for r in releases if r.get("tag_name") == "latest"), None)
+        if existing_latest:
+            existing_target = existing_latest.get("target_commitish", "")
+            if existing_target == circle_sha and not existing_latest.get("draft", False):
+                try:
+                    verify_named_assets(existing_latest["id"], {n: n for n in EXPECTED_ASSETS})
+                    print(f"Rolling 'latest' is already published and verified for {short_sha}; skipping duplicate upload.")
+                    return
+                except Exception:
+                    pass
+            if re.fullmatch(r"[0-9a-fA-F]{40}", existing_target) and existing_target != circle_sha:
+                run(["git", "fetch", "--no-tags", "origin", existing_target], check=False)
+                anc = run(["git", "merge-base", "--is-ancestor", circle_sha, existing_target], check=False)
+                if anc.returncode == 0:
+                    print(f"[STALE COMMIT GUARD] Existing 'latest' ({existing_target[:12]}) is already newer than {short_sha}. Skipping.")
+                    return
+
+        title = f"ProTube v{app_version} Latest ({short_sha})"
+        notes = format_release_body(f"Rolling `latest` build for commit `{circle_sha}`.")
+
+        if not existing_latest:
+            _, created = gh_api(
+                "POST",
+                f"/repos/{repo}/releases",
+                {
+                    "tag_name": "latest",
+                    "target_commitish": circle_sha,
+                    "name": title,
+                    "body": notes,
+                    "draft": True,
+                },
+            )
+            rel_id = created["id"]
+            upload_tmpl = created["upload_url"]
+            try:
+                for name in EXPECTED_ASSETS:
+                    upload_asset(upload_tmpl, assets_dir / name, name)
+                verify_named_assets(rel_id, {n: n for n in EXPECTED_ASSETS})
+                ensure_latest_git_ref()
+                gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {"draft": False})
+            except Exception as exc:
+                print(f"Rollback: deleting incomplete new 'latest' draft {rel_id}: {exc}", file=sys.stderr)
+                gh_api("DELETE", f"/repos/{repo}/releases/{rel_id}", allow_status=(204, 404))
+                fail(str(exc))
+            print(f"Created rolling 'latest' release v{app_version} ({short_sha}).")
+            return
+
+        # Existing `latest`: keep last known-good assets live while uploading & verifying `__staging_<sha>_*`.
+        rel_id = existing_latest["id"]
+        upload_tmpl = existing_latest["upload_url"]
+        _, current_assets = gh_api("GET", f"/repos/{repo}/releases/{rel_id}/assets?per_page=100")
+
+        # Clean up only stale staging remnants from any previously aborted run; keep live assets untouched.
+        live_assets = []
+        for asset in current_assets:
+            if asset["name"].startswith("__staging_"):
+                gh_api("DELETE", f"/repos/{repo}/releases/assets/{asset['id']}", allow_status=(204, 404))
+            else:
+                live_assets.append(asset)
+
+        staged_map = {f"__staging_{short_sha}_{name}": name for name in EXPECTED_ASSETS}
+        uploaded_staged_ids: list[int] = []
+        try:
+            for remote_staged, local_name in staged_map.items():
+                up = upload_asset(upload_tmpl, assets_dir / local_name, remote_staged)
+                if "id" in up:
+                    uploaded_staged_ids.append(int(up["id"]))
+            verified_staged = verify_named_assets(rel_id, staged_map)
+        except Exception as exc:
+            print(f"Upload failed; cleaning staged assets while keeping last-known-good 'latest' intact: {exc}", file=sys.stderr)
+            for aid in uploaded_staged_ids:
+                gh_api("DELETE", f"/repos/{repo}/releases/assets/{aid}", allow_status=(204, 404))
+            fail(str(exc))
+
+        # All replacement assets are verified on GitHub. Swap names inside brief draft window.
+        gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {"draft": True})
+        for old_asset in live_assets:
+            gh_api("DELETE", f"/repos/{repo}/releases/assets/{old_asset['id']}", allow_status=(204, 404))
+        for remote_staged, local_name in staged_map.items():
+            aid = verified_staged[remote_staged]["id"]
+            gh_api("PATCH", f"/repos/{repo}/releases/assets/{aid}", {"name": local_name})
+
+        verify_named_assets(rel_id, {n: n for n in EXPECTED_ASSETS})
+        ensure_latest_git_ref()
+        gh_api(
+            "PATCH",
+            f"/repos/{repo}/releases/{rel_id}",
+            {
+                "tag_name": "latest",
+                "target_commitish": circle_sha,
+                "name": title,
+                "body": notes,
+                "draft": False,
+            },
+        )
+        print(f"Published recoverable rolling 'latest' release v{app_version} ({short_sha}).")
+
     if is_tag_release:
         remote_tag_sha = resolve_tag_sha(tag)
         if remote_tag_sha != circle_sha:
@@ -211,7 +363,7 @@ def main() -> int:
                 fail(f"Refusing to overwrite existing versioned release '{tag}' (release id {rel.get('id')}).")
 
         title = f"ProTube {tag}"
-        notes = f"ProTube versioned release `{tag}` built from commit `{circle_sha}` (`{short_sha}`).\n\nUpdate existing installations with `protube update`."
+        notes = format_release_body(f"Versioned release `{tag}` built from commit `{circle_sha}`.")
         _, created = gh_api(
             "POST",
             f"/repos/{repo}/releases",
@@ -227,83 +379,22 @@ def main() -> int:
         rel_id = created["id"]
         upload_tmpl = created["upload_url"]
         try:
-            for name in expected_assets:
-                upload_asset(upload_tmpl, assets_dir / name)
-            verify_uploaded_assets(rel_id)
+            for name in EXPECTED_ASSETS:
+                upload_asset(upload_tmpl, assets_dir / name, name)
+            verify_named_assets(rel_id, {n: n for n in EXPECTED_ASSETS})
             gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {"draft": False})
         except Exception as exc:
             print(f"Rollback: deleting incomplete draft release {rel_id}: {exc}", file=sys.stderr)
             gh_api("DELETE", f"/repos/{repo}/releases/{rel_id}", allow_status=(204, 404))
             fail(str(exc))
         print(f"Published immutable versioned release {tag} ({short_sha}).")
+
+        # Keep rolling `latest` synchronized to the same revision if this tag is `main` HEAD
+        if get_main_head() == circle_sha:
+            publish_rolling_latest()
         return 0
 
-    main_head = get_main_head()
-    if not ensure_latest_main_not_superseded(circle_sha, main_head):
-        return 0
-
-    _, releases = gh_api("GET", f"/repos/{repo}/releases?per_page=50")
-    existing_latest = next((r for r in releases if r.get("tag_name") == "latest"), None)
-    if existing_latest:
-        existing_target = existing_latest.get("target_commitish", "")
-        if re.fullmatch(r"[0-9a-fA-F]{40}", existing_target) and existing_target != circle_sha:
-            run(["git", "fetch", "--no-tags", "origin", existing_target], check=False)
-            anc = run(["git", "merge-base", "--is-ancestor", circle_sha, existing_target], check=False)
-            if anc.returncode == 0:
-                print(f"[STALE COMMIT GUARD] Existing 'latest' ({existing_target[:12]}) is already newer than {short_sha}. Skipping.")
-                return 0
-
-    notes = f"Automated ProTube rolling build from commit `{circle_sha}` (`{short_sha}`).\n\nUpdate existing installations with `protube update`."
-    title = f"ProTube Latest ({short_sha})"
-
-    if existing_latest:
-        rel_id = existing_latest["id"]
-        _, updated = gh_api(
-            "PATCH",
-            f"/repos/{repo}/releases/{rel_id}",
-            {
-                "tag_name": "latest",
-                "target_commitish": circle_sha,
-                "name": title,
-                "body": notes,
-                "draft": True,
-            },
-        )
-        upload_tmpl = updated["upload_url"]
-        _, old_assets = gh_api("GET", f"/repos/{repo}/releases/{rel_id}/assets?per_page=100")
-        for asset in old_assets:
-            gh_api("DELETE", f"/repos/{repo}/releases/assets/{asset['id']}", allow_status=(204, 404))
-    else:
-        _, created = gh_api(
-            "POST",
-            f"/repos/{repo}/releases",
-            {
-                "tag_name": "latest",
-                "target_commitish": circle_sha,
-                "name": title,
-                "body": notes,
-                "draft": True,
-            },
-        )
-        rel_id = created["id"]
-        upload_tmpl = created["upload_url"]
-
-    ensure_latest_git_ref()
-    for name in expected_assets:
-        upload_asset(upload_tmpl, assets_dir / name)
-    verify_uploaded_assets(rel_id)
-
-    gh_api(
-        "PATCH",
-        f"/repos/{repo}/releases/{rel_id}",
-        {
-            "draft": False,
-            "target_commitish": circle_sha,
-            "name": title,
-            "body": notes,
-        },
-    )
-    print(f"Published atomic rolling 'latest' release ({short_sha}).")
+    publish_rolling_latest()
     return 0
 
 

@@ -38,7 +38,18 @@ impl Default for AppSettings {
             default_audio_format: "mp3".to_string(),
             default_audio_bitrate: "320".to_string(),
             embed_thumbnail: true,
+            banner_theme: "rgb_fade".to_string(),
         }
+    }
+}
+
+pub fn normalize_banner_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rgb_fade" | "rgb" | "fade" => "rgb_fade".to_string(),
+        "aurora" => "aurora".to_string(),
+        "classic_purple" | "classic" | "purple" => "classic_purple".to_string(),
+        "monochrome" | "mono" | "plain" => "monochrome".to_string(),
+        _ => "rgb_fade".to_string(),
     }
 }
 
@@ -98,6 +109,7 @@ impl Store {
                 parsed.max_concurrent_jobs = 1;
             }
             parsed.max_concurrent_jobs = parsed.max_concurrent_jobs.clamp(1, 6);
+            parsed.banner_theme = normalize_banner_theme(&parsed.banner_theme);
             return Ok(parsed);
         }
         Ok(AppSettings::default())
@@ -108,6 +120,7 @@ impl Store {
             settings.output_dir = default_downloads_dir().to_string_lossy().to_string();
         }
         settings.max_concurrent_jobs = settings.max_concurrent_jobs.clamp(1, 6);
+        settings.banner_theme = normalize_banner_theme(&settings.banner_theme);
         let out_path = PathBuf::from(&settings.output_dir);
         std::fs::create_dir_all(&out_path).ok();
 
@@ -180,6 +193,38 @@ impl Store {
     pub fn clear_history(&self) -> Result<()> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
+    pub fn get_skipped_update_id(&self) -> Result<Option<String>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt =
+            conn.prepare("SELECT value FROM settings WHERE key = 'skipped_update_id'")?;
+        let mut rows = stmt.query([])?;
+        if let Some(row) = rows.next()? {
+            let val: String = row.get(0)?;
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn set_skipped_update_id(&self, id: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        match id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(val) => {
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES ('skipped_update_id', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![val],
+                )?;
+            }
+            None => {
+                conn.execute("DELETE FROM settings WHERE key = 'skipped_update_id'", [])?;
+            }
+        }
         Ok(())
     }
 }

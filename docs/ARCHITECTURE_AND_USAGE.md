@@ -31,8 +31,9 @@ youtubedownloader/
 │           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint
 │           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
 │           ├── web.rs          # Axum HTTP/HTTPS router, SSE stream, and Range file delivery
+│           ├── updater.rs      # Release-verified self-updater, SHA-256 staging/rollback & source fallback
 │           ├── cli.rs          # Interactive terminal UI + MultiProgress byte telemetry HUD
-│           └── ascii_art.rs    # Pixel wordmark, studio cat, and cassette reel frames
+│           └── ascii_art.rs    # RGB gradient pixel wordmark, studio cat, and cassette reel frames
 └── ui/                         # React + TypeScript + Vite + Tailwind browser/mobile UI
 ```
 
@@ -83,3 +84,11 @@ Browser headings use a compact Latin subset of Bricolage Grotesque. The terminal
 - **Unix:** Isolates children in their own process group (`process_group(0)`) and sends `SIGTERM` -> `SIGKILL` to `-pgid` on cancel or shutdown.
 - **Windows:** Attaches children to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Windows Job Object and runs `taskkill /PID <pid> /T /F` on cancel.
 - Reads stdout and bounded stderr (64 KB tail cap) concurrently to eliminate pipe deadlocks, enforcing metadata timeouts (`45s`) and streaming inactivity watchdogs (`120s`).
+
+---
+
+## 4. Releases, Auto-Updater & Version Metadata (`v0.1.1`)
+- **Single source of truth:** Workspace version lives in root `Cargo.toml` (`protube --version` outputs `protube 0.1.1`; `protube --build-info` prints version, embedded 12-char `PROTUBE_GIT_SHA`, and target asset).
+- **Published release gating:** `updater.rs` verifies non-draft GitHub Releases containing compatible platform binaries, `SHA256SUMS.txt`, and (when present) `release-manifest.json`, preventing downgrade prompts and ignoring in-progress uncompiled commits.
+- **LAN security isolation:** `/api/update/apply` and `/api/update/skip` reject all remote/LAN peers (`403 Forbidden`) and active downloads (`409 Conflict`).
+- **Recoverable CircleCI publishing:** Rolling `latest` stages `__staging_<sha>_*` replacement assets while keeping last-known-good assets live, verifying uploaded sizes before swapping names; versioned `v*` releases fail before overwriting existing tags.

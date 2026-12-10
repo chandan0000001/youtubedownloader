@@ -17,7 +17,8 @@ use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 
 use crate::ascii_art::{
-    format_bytes_human, format_elapsed, print_info_card, print_protube_banner, TAPE_FRAMES,
+    format_bytes_human, format_elapsed, print_info_card, print_protube_banner, BannerTheme,
+    TAPE_FRAMES,
 };
 
 pub async fn run_interactive(
@@ -26,6 +27,8 @@ pub async fn run_interactive(
     force_playlist_flag: bool,
     open_settings_first: bool,
 ) -> Result<()> {
+    crate::updater::cleanup_stale_updater_leftovers();
+
     let accent = Style::new().for_stderr().color256(183);
     let theme = ColorfulTheme {
         prompt_style: accent.clone().bold(),
@@ -51,19 +54,18 @@ pub async fn run_interactive(
         run_settings_menu(&engine, &theme).await?;
         settings = engine.get_settings()?;
         print_protube_banner(&settings);
-    } else if initial_input.is_none() && std::env::var_os("PROTUBE_NO_UPDATE_CHECK").is_none() {
+    } else if initial_input.is_none()
+        && std::env::var_os("PROTUBE_NO_UPDATE_CHECK").is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+    {
         if let Ok(Ok(info)) = tokio::time::timeout(
             Duration::from_millis(1200),
-            crate::updater::check_for_update_with_timeout(2),
+            crate::updater::check_for_update_with_store(&engine.store, 2),
         )
         .await
         {
-            if info.update_available {
-                println!(
-                    "  {} New update on GitHub ({}) — type `u` or run `protube update`\n",
-                    style("★").color256(216),
-                    info.remote_sha.as_deref().unwrap_or("latest")
-                );
+            if info.update_available && !info.skipped {
+                prompt_startup_update(&engine, &theme, &info).await?;
             }
         }
     }
@@ -173,7 +175,11 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
             ),
             format!("6. Embed Audio Cover Art  : {}", thumb_str),
             format!("7. Browser Cookies        : {}", s.cookie_source),
-            "8. Reset to Defaults (Downloads/ProDownloader)".to_string(),
+            format!(
+                "8. Banner Appearance      : {}",
+                BannerTheme::from_setting(&s.banner_theme).display_name()
+            ),
+            "9. Reset to Defaults (Downloads/ProDownloader)".to_string(),
             "← Back".to_string(),
         ];
 
@@ -295,11 +301,88 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 engine.save_settings(s).await?;
             }
             7 => {
+                let themes = [
+                    ("rgb_fade", "RGB Fade (Default)"),
+                    ("aurora", "Aurora"),
+                    ("classic_purple", "Classic Purple"),
+                    ("monochrome", "Monochrome (Plain)"),
+                ];
+                let labels: Vec<&str> = themes.iter().map(|(_, l)| *l).collect();
+                let def = themes
+                    .iter()
+                    .position(|(k, _)| *k == s.banner_theme)
+                    .unwrap_or(0);
+                let idx = Select::with_theme(theme)
+                    .with_prompt("Select terminal banner appearance")
+                    .items(&labels)
+                    .default(def)
+                    .interact()?;
+                s.banner_theme = themes[idx].0.to_string();
+                engine.save_settings(s).await?;
+            }
+            8 => {
                 let defaults = AppSettings::default();
                 engine.save_settings(defaults).await?;
                 println!("\x1b[32mSettings reset to defaults.\x1b[0m");
             }
             _ => break,
+        }
+    }
+    Ok(())
+}
+
+async fn prompt_startup_update(
+    engine: &ProTubeEngine,
+    theme: &ColorfulTheme,
+    info: &crate::updater::UpdateCheckInfo,
+) -> Result<()> {
+    println!();
+    println!(
+        "  {} {}",
+        style("★").color256(216),
+        style("New ProTube update available!").bold()
+    );
+    println!(
+        "  Installed: v{} ({})",
+        info.current_version, info.current_sha
+    );
+    println!(
+        "  Available: v{} ({})",
+        info.available_version.as_deref().unwrap_or("latest"),
+        info.remote_sha.as_deref().unwrap_or("latest")
+    );
+    if !info.release_notes.is_empty() {
+        println!("\n  What's new:");
+        for note in &info.release_notes {
+            println!("  - {note}");
+        }
+    }
+    println!();
+    println!("  [U] Update now");
+    println!("  [S] Skip for now");
+    println!("  [M] Manual update\n");
+
+    let choice: String = Input::with_theme(theme)
+        .with_prompt("Choose [U / S / M]")
+        .default("S".into())
+        .interact_text()?;
+
+    match choice.trim().to_ascii_lowercase().as_str() {
+        "u" | "update" => {
+            if let Err(err) = crate::updater::run_update_cli(false, false, false).await {
+                eprintln!("\x1b[31mUpdate error:\x1b[0m {err}\n");
+            }
+        }
+        "m" | "manual" => {
+            if let Err(err) = crate::updater::run_update_cli(true, false, false).await {
+                eprintln!("\x1b[31mManual update error:\x1b[0m {err}\n");
+            }
+        }
+        _ => {
+            let _ = engine
+                .store
+                .set_skipped_update_id(info.identity_key().as_deref());
+            println!("  Skipped for now. Type `u` anytime or run `protube update`.\n");
         }
     }
     Ok(())

@@ -1,4 +1,5 @@
 import type {
+  ApplyUpdateResp,
   AppSettings,
   AuthStatus,
   DownloadRequest,
@@ -6,6 +7,7 @@ import type {
   HistoryEntry,
   InspectResult,
   JobRecord,
+  UpdateCheckInfo,
 } from "../types";
 
 let csrfToken = "";
@@ -54,6 +56,24 @@ async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export async function getHealth(): Promise<HealthInfo> {
   return httpJson<HealthInfo>("/api/health");
+}
+
+export async function checkForUpdate(): Promise<UpdateCheckInfo> {
+  return httpJson<UpdateCheckInfo>("/api/update");
+}
+
+export async function skipUpdate(identity: string | null): Promise<void> {
+  await httpJson<{ ok: boolean }>("/api/update/skip", {
+    method: "POST",
+    body: JSON.stringify({ identity }),
+  });
+}
+
+export async function applyUpdate(): Promise<ApplyUpdateResp> {
+  return httpJson<ApplyUpdateResp>("/api/update/apply", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
 }
 
 export async function getAuthStatus(): Promise<AuthStatus> {

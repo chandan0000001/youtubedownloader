@@ -132,13 +132,20 @@ protube --port 5050 --lan
 
 #### Option A: Automatic Built-In Updater
 ```bash
-# Check if a newer commit is available on GitHub
+# Show installed version and embedded build commit SHA
+protube --version
+protube --build-info
+
+# Check if a newer compatible release is published on GitHub
 protube --check-update
 
-# Automatically update (uses prebuilt release when live, or syncs git source & rebuilds)
+# Download, verify SHA-256, stage, and install the latest published release
 protube update
+
+# Safe managed source rebuild fallback (verifies repo origin, cleanliness, and confirms first)
+protube update --manual
 ```
-In interactive terminal mode (`protube`), startup also checks GitHub and notifies you if a newer version is available — type `u` at the prompt to update.
+In interactive terminal mode (`protube`), startup checks published GitHub Releases and offers `[U] Update now`, `[S] Skip for now`, or `[M] Manual update` when a newer compatible build is ready. You can also customize terminal colors (`RGB Fade`, `Aurora`, `Classic Purple`, or `Monochrome`) in Settings (`[s]` or `protube --settings`).
 
 #### Option B: End Fallback — `git clone` from GitHub (Always Works)
 If prebuilt binaries or CI/GitHub Actions are unavailable, clone directly from GitHub and run the installer for your OS:

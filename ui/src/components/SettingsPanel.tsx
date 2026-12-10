@@ -1,15 +1,28 @@
 import { useState } from "react";
-import { Save } from "lucide-react";
-import type { AppSettings } from "../types";
+import { RefreshCw, Save } from "lucide-react";
+import type { AppSettings, HealthInfo, UpdateCheckInfo } from "../types";
 
 interface Props {
   settings: AppSettings;
+  health?: HealthInfo | null;
+  updateInfo?: UpdateCheckInfo | null;
+  onCheckUpdate?: () => Promise<void>;
   onSave: (s: AppSettings) => Promise<void>;
 }
 
-export function SettingsPanel({ settings, onSave }: Props) {
-  const [form, setForm] = useState<AppSettings>(settings);
+export function SettingsPanel({
+  settings,
+  health,
+  updateInfo,
+  onCheckUpdate,
+  onSave,
+}: Props) {
+  const [form, setForm] = useState<AppSettings>({
+    ...settings,
+    banner_theme: settings.banner_theme || "rgb_fade",
+  });
   const [saving, setSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
 
@@ -167,15 +180,64 @@ export function SettingsPanel({ settings, onSave }: Props) {
           </div>
         </div>
 
-        <label className="inline-flex items-center gap-2 text-sm text-zinc-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={form.embed_thumbnail}
-            onChange={(e) => setForm({ ...form, embed_thumbnail: e.target.checked })}
-            className="rounded border-white/20 bg-zinc-950 text-lilac-500"
-          />
-          Embed cover art thumbnail in MP3/M4A files
-        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+          <label className="inline-flex items-center gap-2 text-sm text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.embed_thumbnail}
+              onChange={(e) => setForm({ ...form, embed_thumbnail: e.target.checked })}
+              className="rounded border-white/20 bg-zinc-950 text-lilac-500"
+            />
+            Embed cover art thumbnail in MP3/M4A files
+          </label>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+              Terminal Banner Appearance
+            </label>
+            <select
+              value={form.banner_theme || "rgb_fade"}
+              onChange={(e) => setForm({ ...form, banner_theme: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100"
+            >
+              <option value="rgb_fade">RGB Fade (Default)</option>
+              <option value="aurora">Aurora</option>
+              <option value="classic_purple">Classic Purple</option>
+              <option value="monochrome">Monochrome (Plain)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
+        <div className="text-xs text-zinc-400">
+          <span>
+            ProTube{" "}
+            <strong className="text-zinc-200">
+              v{health?.version || "0.1.1"}
+            </strong>
+            {health?.git_sha && health.git_sha !== "unknown"
+              ? ` (${health.git_sha})`
+              : ""}
+          </span>
+          {updateInfo?.status_message && !updateInfo.update_available && (
+            <span className="ml-2 text-zinc-500">· {updateInfo.status_message}</span>
+          )}
+        </div>
+        {onCheckUpdate && (
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => {
+              setCheckingUpdate(true);
+              onCheckUpdate().finally(() => setCheckingUpdate(false));
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+            {checkingUpdate ? "Checking..." : "Check for Updates"}
+          </button>
+        )}
       </div>
 
       <div className="flex items-center justify-between pt-2 border-t border-white/10">

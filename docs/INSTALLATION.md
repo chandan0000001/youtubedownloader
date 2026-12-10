@@ -87,3 +87,6 @@ cargo build --release
 | `PROTUBE_METADATA_TIMEOUT_SECS` | `45` | Timeout for `yt-dlp` metadata inspection |
 | `PROTUBE_INACTIVITY_TIMEOUT_SECS` | `120` | Stall watchdog for active downloads (resets on progress) |
 | `PROTUBE_INSECURE_HTTP` | `0` | Opt-in to plain HTTP in `--lan` mode (`1` to enable) |
+| `PROTUBE_BANNER_THEME` | `rgb_fade` | Override terminal banner gradient (`rgb_fade`, `aurora`, `classic_purple`, `monochrome`) |
+| `PROTUBE_NO_UPDATE_CHECK` | unset | Set to skip interactive startup update check |
+| `NO_COLOR` | unset | Disable terminal ANSI color escapes (`no-color.org` standard) |

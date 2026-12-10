@@ -148,6 +148,34 @@ async fn test_lan_auth_pairing_csrf_origin_logout_and_path_guards() {
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
+    // 7b. Authenticated remote LAN peer cannot invoke host self-update or update skip
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/update/apply")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .header("x-protube-csrf", &csrf)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/update/skip")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .header("x-protube-csrf", &csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"identity":"0.1.2@abcdef123456"}"#))
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
     // 8. Logout revokes session -> subsequent GET returns 401
     let mut req = Request::builder()
         .method("POST")

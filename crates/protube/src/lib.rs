@@ -78,19 +78,44 @@ struct CliArgs {
     /// Initialize a git repo checkout from GitHub (`git init` + `fetch main`) during `protube update`
     #[arg(long, default_value_t = false)]
     init_git: bool,
+
+    /// Build from source during manual `protube update`
+    #[arg(long, default_value_t = false)]
+    manual: bool,
+
+    /// Print application version, embedded build commit SHA, and platform release target
+    #[arg(long, default_value_t = false)]
+    build_info: bool,
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
     let args = CliArgs::parse();
 
+    if args.build_info {
+        println!(
+            "ProTube v{} ({})",
+            updater::CURRENT_VERSION,
+            updater::current_git_sha()
+        );
+        println!("Platform asset: {}", updater::release_asset_name());
+        println!("Repository:     https://github.com/{}", updater::REPO_SLUG);
+        return Ok(());
+    }
+
     if args.update
         || args.check_update
+        || args.manual
         || args
             .input
             .as_deref()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("update"))
     {
-        return updater::run_update_cli(args.from_source, args.init_git, args.check_update).await;
+        return updater::run_update_cli(
+            args.from_source || args.manual,
+            args.init_git,
+            args.check_update,
+        )
+        .await;
     }
 
     // Only write tracing logs to the console in web-server mode or when RUST_LOG is explicitly set,

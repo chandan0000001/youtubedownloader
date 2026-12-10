@@ -145,6 +145,7 @@ export interface AppSettings {
   default_audio_format: string;
   default_audio_bitrate: string;
   embed_thumbnail: boolean;
+  banner_theme?: string;
 }
 
 export interface HistoryEntry {
@@ -162,11 +163,43 @@ export interface HistoryEntry {
 export interface HealthInfo {
   ok: boolean;
   app: string;
+  version?: string;
+  git_sha?: string;
   ytdlp_ok: boolean;
   ffmpeg_ok: boolean;
   auth_required: boolean;
   tls_enabled: boolean;
   lan_mode: boolean;
+}
+
+export interface UpdateCheckInfo {
+  current_version: string;
+  current_sha: string;
+  available_version?: string | null;
+  remote_sha?: string | null;
+  commit_message?: string | null;
+  release_tag?: string | null;
+  release_notes: string[];
+  update_available: boolean;
+  skipped: boolean;
+  offline: boolean;
+  rate_limited: boolean;
+  status_message?: string | null;
+  binary_url?: string | null;
+  sha256sums_url?: string | null;
+  manifest_url?: string | null;
+  expected_sha256?: string | null;
+  expected_size_bytes?: number | null;
+  can_self_update: boolean;
+  manual_instructions: string[];
+}
+
+export interface ApplyUpdateResp {
+  ok: boolean;
+  already_current?: boolean;
+  version?: string | null;
+  remote_sha?: string | null;
+  message: string;
 }
 
 export interface AuthStatus {

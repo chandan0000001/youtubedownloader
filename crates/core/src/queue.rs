@@ -11,8 +11,10 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-use crate::cleanup::CleanupManager;
-use crate::detector::{sanitize_filename, validate_and_classify_input};
+use crate::cleanup::{
+    default_unknown_size_reservation_bytes, directory_disk_usage, CleanupManager,
+};
+use crate::detector::{derive_authoritative_source, sanitize_filename};
 use crate::instagram::download_instagram;
 use crate::models::{
     BatchDownloadOutcome, DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult,
@@ -191,7 +193,8 @@ impl JobQueue {
         if let Some(pos) = st.pending.iter().position(|p| p.job_id == id) {
             if let Some(removed) = st.pending.remove(pos) {
                 if removed.req.delivery == DeliveryMode::SendToDevice {
-                    self.cleanup.remove_dir_now(&removed.dest_dir);
+                    self.cleanup.mark_cancelled(&removed.job_id);
+                    self.cleanup.remove_job_now(&removed.job_id);
                 }
             }
             st.cancel_txs.remove(id);
@@ -233,11 +236,20 @@ impl JobQueue {
 
     pub async fn enqueue_with_origin(
         &self,
-        req: DownloadRequest,
+        mut req: DownloadRequest,
         origin: RequestOrigin,
     ) -> Result<JobRecord> {
-        // Validate input URL/query before allocating queue slot or filesystem resources
-        let _ = validate_and_classify_input(&req.url)?;
+        // Validate URL and derive platform server-side; reject client platform spoofing.
+        let has_playlist_request = !req.playlist_items.is_empty()
+            || !req.playlist_indices.is_empty()
+            || req
+                .playlist_title
+                .as_deref()
+                .map(|t| !t.trim().is_empty())
+                .unwrap_or(false);
+        let derived_source =
+            derive_authoritative_source(&req.url, req.source, has_playlist_request)?;
+        req.source = derived_source;
 
         let settings = self.store.get_settings()?;
         let approved_root = PathBuf::from(&settings.output_dir);
@@ -247,14 +259,13 @@ impl JobQueue {
                 let base = resolve_output_dir(&approved_root, req.output_dir.as_deref(), origin)?;
                 resolve_platform_download_dir(
                     &base,
-                    req.source,
+                    derived_source,
                     req.media_type,
                     settings.organize_by_platform,
                 )?
             }
             DeliveryMode::SendToDevice => {
                 self.cleanup.ensure_capacity_for_new_job()?;
-                // Create temp dir only after checking queue capacity and temp storage budget
                 PathBuf::new()
             }
         };
@@ -269,7 +280,15 @@ impl JobQueue {
 
         let job_id = Uuid::new_v4().simple().to_string()[..12].to_string();
         let final_dest_dir = if req.delivery == DeliveryMode::SendToDevice {
-            self.cleanup.create_job_dir(&job_id)?
+            let reserve_bytes = estimate_temp_reservation_bytes(&req, self.cleanup.max_bytes());
+            self.cleanup.reserve_storage(&job_id, reserve_bytes)?;
+            match self.cleanup.create_job_dir(&job_id) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    self.cleanup.remove_job_now(&job_id);
+                    return Err(err);
+                }
+            }
         } else {
             dest_dir
         };
@@ -489,18 +508,85 @@ impl JobQueue {
             })
             .await;
             if req.delivery == DeliveryMode::SendToDevice {
-                self.cleanup.remove_dir_now(&dest_dir);
+                self.cleanup.mark_cancelled(&job_id);
+                self.cleanup.remove_job_now(&job_id);
             }
             return;
         }
 
         let settings = self.store.get_settings().unwrap_or_default();
-        let result: Result<BatchDownloadOutcome> = match self
+        let cancel_tx = {
+            let st = self.state.lock().await;
+            st.cancel_txs.get(&job_id).cloned()
+        };
+        let storage_abort_reason: Arc<std::sync::Mutex<Option<String>>> =
+            Arc::new(std::sync::Mutex::new(None));
+
+        let watchdog = if req.delivery == DeliveryMode::SendToDevice {
+            let cleanup = self.cleanup.clone();
+            let dir = dest_dir.clone();
+            let jid = job_id.clone();
+            let ctx = cancel_tx.clone();
+            let abort_reason = storage_abort_reason.clone();
+            let mut crx = cancel_rx.clone();
+            let mut srx = self.shutdown_rx.clone();
+            Some(tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_millis(400));
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            let used = directory_disk_usage(&dir);
+                            if let Err(err) = cleanup.report_active_usage(&jid, used) {
+                                if let Ok(mut guard) = abort_reason.lock() {
+                                    *guard = Some(err.to_string());
+                                }
+                                if let Some(tx) = &ctx {
+                                    let _ = tx.send(true);
+                                }
+                                break;
+                            }
+                        }
+                        _ = crx.changed() => {
+                            if *crx.borrow() {
+                                break;
+                            }
+                        }
+                        _ = srx.changed() => {
+                            if *srx.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+
+        let dl_result = self
             .execute_download(&job_id, &req, &dest_dir, &settings, cancel_rx.clone())
-            .await
-        {
-            Ok(mut outcome) => {
+            .await;
+        if let Some(handle) = watchdog {
+            handle.abort();
+        }
+        let storage_err = storage_abort_reason.lock().ok().and_then(|mut g| g.take());
+
+        let result: Result<BatchDownloadOutcome> = match (dl_result, storage_err) {
+            (_, Some(limit_msg)) => Err(anyhow::anyhow!(limit_msg)),
+            (Ok(mut outcome), None) => {
                 if req.delivery == DeliveryMode::SendToDevice && outcome.files.len() > 1 {
+                    let current_usage = directory_disk_usage(&dest_dir);
+                    let payload_bytes: u64 = outcome
+                        .files
+                        .iter()
+                        .filter_map(|p| p.metadata().ok().map(|m| m.len()))
+                        .sum();
+                    if let Err(limit_err) = self
+                        .cleanup
+                        .report_active_usage(&job_id, current_usage.saturating_add(payload_bytes))
+                    {
+                        return self.fail_send_to_device_storage(&job_id, limit_err).await;
+                    }
                     self.update_job(&job_id, |j| {
                         j.status = JobStatus::Packaging;
                         j.progress_percent = 99.0;
@@ -538,7 +624,7 @@ impl JobQueue {
                     Ok(outcome)
                 }
             }
-            Err(e) => Err(e),
+            (Err(e), None) => Err(e),
         };
 
         match result {
@@ -636,11 +722,17 @@ impl JobQueue {
             }
             Err(e) => {
                 let err_msg = e.to_string();
-                let is_cancel = *cancel_rx.borrow()
-                    || *self.shutdown_rx.borrow()
+                let is_cancel = (*cancel_rx.borrow() || *self.shutdown_rx.borrow())
+                    && !err_msg.contains("storage")
+                    && !err_msg.contains("disk space")
                     || err_msg.to_lowercase().contains("cancelled");
                 if req.delivery == DeliveryMode::SendToDevice {
-                    self.cleanup.remove_dir_now(&dest_dir);
+                    if is_cancel {
+                        self.cleanup.mark_cancelled(&job_id);
+                    } else {
+                        self.cleanup.mark_failed(&job_id);
+                    }
+                    self.cleanup.remove_job_now(&job_id);
                 }
                 self.update_job(&job_id, |j| {
                     if is_cancel {
@@ -855,6 +947,42 @@ impl JobQueue {
             }
         }
     }
+
+    async fn fail_send_to_device_storage(&self, job_id: &str, err: anyhow::Error) {
+        let msg = err.to_string();
+        self.cleanup.mark_failed(job_id);
+        self.cleanup.remove_job_now(job_id);
+        self.update_job(job_id, |j| {
+            j.status = JobStatus::Failed;
+            j.error = Some(msg.clone());
+            j.message = Some(format!("Failed: {msg}"));
+            j.speed = None;
+            j.eta = None;
+        })
+        .await;
+    }
+}
+
+/// Estimate initial temporary storage reservation including unknown-size reserve and ~15% mux/ZIP overhead.
+fn estimate_temp_reservation_bytes(req: &DownloadRequest, max_temp_bytes: u64) -> u64 {
+    let base = default_unknown_size_reservation_bytes();
+    let item_count = if !req.playlist_indices.is_empty() {
+        req.playlist_indices.len() as u64
+    } else if !req.playlist_items.is_empty() {
+        req.playlist_items.len() as u64
+    } else {
+        1
+    };
+    let estimated = base
+        .saturating_mul(item_count.min(4))
+        .saturating_add(base / 6); // includes ~16% FFmpeg/ZIP intermediate overhead
+    if max_temp_bytes > 0 {
+        // In tiny-budget tests (< unknown default), scale reservation proportionally so multiple jobs
+        // can still exercise concurrent limits without blocking on the first job.
+        estimated.min((max_temp_bytes / 2).max(1))
+    } else {
+        estimated
+    }
 }
 
 fn create_zip_bundle(files: &[PathBuf], zip_path: &Path) -> Result<()> {
@@ -986,5 +1114,132 @@ mod tests {
         assert!(create_zip_bundle(&[], &dir.join("nonexistent_dir/bad.zip")).is_err());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn test_enqueue_rejects_client_source_spoofing_and_derives_platform() {
+        let base = std::env::temp_dir().join(format!("protube_q_src_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::open(&base.join("db.sqlite")).unwrap();
+        store
+            .save_settings(AppSettings {
+                output_dir: base.to_string_lossy().to_string(),
+                ..AppSettings::default()
+            })
+            .unwrap();
+        let cleanup = CleanupManager::with_limits(
+            Some(base.join("temp")),
+            Duration::from_secs(60),
+            10 * 1024 * 1024,
+        );
+        let (_stx, srx) = watch::channel(false);
+        let queue = JobQueue::new(store, cleanup, srx);
+
+        // Spoofed Instagram source on a YouTube watch URL must be rejected
+        let spoof_err = queue
+            .enqueue_with_origin(
+                DownloadRequest {
+                    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                    title: None,
+                    source: InputKind::Instagram,
+                    media_type: DownloadMediaType::Video,
+                    format: "1080p".into(),
+                    quality: None,
+                    playlist_indices: vec![],
+                    playlist_title: None,
+                    playlist_items: vec![],
+                    delivery: DeliveryMode::SaveToPc,
+                    output_dir: None,
+                },
+                RequestOrigin::Remote,
+            )
+            .await;
+        assert!(spoof_err.is_err());
+
+        // Valid YouTube Music URL with YoutubeMusic source -> derives YoutubeMusic and routes cleanly
+        let ok_rec = queue
+            .enqueue_with_origin(
+                DownloadRequest {
+                    url: "https://music.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                    title: None,
+                    source: InputKind::YoutubeMusic,
+                    media_type: DownloadMediaType::Audio,
+                    format: "mp3".into(),
+                    quality: Some("320".into()),
+                    playlist_indices: vec![],
+                    playlist_title: None,
+                    playlist_items: vec![],
+                    delivery: DeliveryMode::SaveToPc,
+                    output_dir: None,
+                },
+                RequestOrigin::Remote,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_rec.source, InputKind::YoutubeMusic);
+        let _ = queue.cancel_job(&ok_rec.id).await;
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[tokio::test]
+    async fn test_send_to_device_atomic_reservation_and_cancel_releases_budget() {
+        let base = std::env::temp_dir().join(format!("protube_q_res_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::open(&base.join("db.sqlite")).unwrap();
+        store
+            .save_settings(AppSettings {
+                output_dir: base.to_string_lossy().to_string(),
+                max_concurrent_jobs: 1,
+                ..AppSettings::default()
+            })
+            .unwrap();
+        // 1000-byte temp cap: each unknown-size SendToDevice reserves 500 bytes (max_bytes/2)
+        let cleanup =
+            CleanupManager::with_limits(Some(base.join("temp")), Duration::from_secs(60), 1000);
+        let (_stx, srx) = watch::channel(false);
+        let queue = JobQueue::new(store, cleanup, srx);
+
+        let make_req = || DownloadRequest {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            title: Some("Budget Test".into()),
+            source: InputKind::YoutubeVideo,
+            media_type: DownloadMediaType::Video,
+            format: "720p".into(),
+            quality: None,
+            playlist_indices: vec![],
+            playlist_title: None,
+            playlist_items: vec![],
+            delivery: DeliveryMode::SendToDevice,
+            output_dir: None,
+        };
+
+        let j1 = queue
+            .enqueue_with_origin(make_req(), RequestOrigin::Remote)
+            .await
+            .unwrap();
+        let j2 = queue
+            .enqueue_with_origin(make_req(), RequestOrigin::Remote)
+            .await
+            .unwrap();
+        // 3rd concurrent SendToDevice job would exceed 1000 bytes (500 + 500 + 500 > 1000)
+        assert!(
+            queue
+                .enqueue_with_origin(make_req(), RequestOrigin::Remote)
+                .await
+                .is_err(),
+            "atomic temp reservation must block 3rd SendToDevice job past budget"
+        );
+
+        // Cancelling pending j2 releases its 500-byte reservation
+        assert!(queue.cancel_job(&j2.id).await);
+        let j3 = queue
+            .enqueue_with_origin(make_req(), RequestOrigin::Remote)
+            .await
+            .unwrap();
+
+        let _ = queue.cancel_job(&j1.id).await;
+        let _ = queue.cancel_job(&j3.id).await;
+        std::fs::remove_dir_all(&base).ok();
     }
 }

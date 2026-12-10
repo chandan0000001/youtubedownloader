@@ -7,73 +7,105 @@ use url::Url;
 use crate::models::InputKind;
 use crate::net_guard::{normalize_host, validate_http_url_syntax};
 
-static YT_VIDEO_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)^https?://(?:(?:www|m|music)\.)?(?:youtube\.com|youtube-nocookie\.com)/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)([a-zA-Z0-9_-]{11})|^https?://youtu\.be/([a-zA-Z0-9_-]{11})",
-    )
-    .expect("valid regex")
-});
-
 static URL_LIKE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:[a-z][a-z0-9+.-]*://|javascript:|data:|file:|vbscript:)")
         .expect("valid regex")
 });
 
-fn is_exact_or_subdomain(host: &str, domain: &str) -> bool {
-    host == domain || host.ends_with(&format!(".{domain}"))
+const YOUTUBE_MAIN_HOSTS: [&str; 5] = [
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com",
+];
+
+fn is_youtube_main_host(host: &str) -> bool {
+    YOUTUBE_MAIN_HOSTS.contains(&host) || host == "www.youtube-nocookie.com"
+}
+
+fn is_youtu_be_host(host: &str) -> bool {
+    host == "youtu.be"
 }
 
 fn is_youtube_host(host: &str) -> bool {
-    is_exact_or_subdomain(host, "youtube.com")
-        || is_exact_or_subdomain(host, "youtu.be")
-        || is_exact_or_subdomain(host, "youtube-nocookie.com")
+    is_youtube_main_host(host) || is_youtu_be_host(host)
 }
 
 fn is_instagram_host(host: &str) -> bool {
-    is_exact_or_subdomain(host, "instagram.com")
+    matches!(
+        host,
+        "instagram.com" | "www.instagram.com" | "m.instagram.com"
+    )
 }
 
 fn is_twitter_host(host: &str) -> bool {
-    is_exact_or_subdomain(host, "x.com")
-        || is_exact_or_subdomain(host, "twitter.com")
-        || is_exact_or_subdomain(host, "fxtwitter.com")
-        || is_exact_or_subdomain(host, "vxtwitter.com")
-        || is_exact_or_subdomain(host, "fixupx.com")
+    matches!(
+        host,
+        "x.com"
+            | "www.x.com"
+            | "mobile.x.com"
+            | "m.x.com"
+            | "twitter.com"
+            | "www.twitter.com"
+            | "mobile.twitter.com"
+            | "m.twitter.com"
+            | "fxtwitter.com"
+            | "vxtwitter.com"
+            | "fixupx.com"
+    )
+}
+
+pub fn is_valid_youtube_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn is_valid_youtube_playlist_id(id: &str) -> bool {
+    (2..=128).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn non_empty_path_segments(url: &Url) -> Vec<&str> {
+    url.path_segments()
+        .map(|segs| segs.filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 fn is_instagram_post_url(url: &Url) -> bool {
-    let Some(mut segments) = url.path_segments() else {
+    let segs = non_empty_path_segments(url);
+    if segs.len() != 2 {
         return false;
-    };
-    let Some(kind) = segments.next() else {
-        return false;
-    };
-    let Some(code) = segments.next() else {
-        return false;
-    };
-    matches!(kind, "reel" | "reels" | "p" | "tv")
-        && !code.is_empty()
+    }
+    let kind = segs[0].to_ascii_lowercase();
+    let code = segs[1];
+    matches!(kind.as_str(), "reel" | "reels" | "p" | "tv")
+        && (3..=64).contains(&code.len())
         && code
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn is_twitter_status_url(url: &Url) -> bool {
-    let Some(mut segments) = url.path_segments() else {
+    let segs = non_empty_path_segments(url);
+    if !(segs.len() == 3 || (segs.len() == 5 && matches!(segs[3], "photo" | "video"))) {
         return false;
-    };
-    let Some(user) = segments.next() else {
+    }
+    let user = segs[0];
+    let status = segs[1];
+    let id = segs[2];
+    if segs.len() == 5 && !segs[4].chars().all(|c| c.is_ascii_digit()) {
         return false;
-    };
-    let Some(status) = segments.next() else {
-        return false;
-    };
-    let Some(id) = segments.next() else {
-        return false;
-    };
+    }
     !user.is_empty()
-        && status == "status"
+        && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && status.eq_ignore_ascii_case("status")
         && !id.is_empty()
+        && id.len() <= 32
         && id.chars().all(|c| c.is_ascii_digit())
 }
 
@@ -81,8 +113,9 @@ pub fn looks_like_url(raw: &str) -> bool {
     URL_LIKE_RE.is_match(raw.trim())
 }
 
-/// Strictly validate and classify a supported platform URL.
-/// Rejects unsupported protocols, embedded credentials, lookalike domains, and restricted network targets.
+/// Strictly validate and classify a supported platform URL using structured URL parsing.
+/// Rejects unsupported protocols, embedded credentials, arbitrary subdomains, malformed paths,
+/// partial/oversized video IDs, and restricted network targets.
 pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -98,85 +131,164 @@ pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
 
     if is_instagram_host(&host) {
         if !is_instagram_post_url(&parsed) {
-            bail!("Unsupported Instagram URL: expected a post, reel, or video URL");
+            bail!("Unsupported Instagram URL: expected a valid post or reel path like /p/<id> or /reel/<id>");
         }
         return Ok(InputKind::Instagram);
     }
     if is_twitter_host(&host) {
         if !is_twitter_status_url(&parsed) {
-            bail!("Unsupported X/Twitter URL: expected a post URL containing /status/ followed by an ID");
+            bail!("Unsupported X/Twitter URL: expected a valid post path like /<user>/status/<id>");
         }
         return Ok(InputKind::Twitter);
     }
     if is_youtube_host(&host) {
-        let has_list = extract_youtube_playlist_id(trimmed).is_some();
-        let has_v = extract_youtube_video_id(trimmed).is_some();
+        let segs = non_empty_path_segments(&parsed);
+        let list_id = extract_youtube_playlist_id_from_url(&parsed, &host);
+        let video_id = extract_youtube_video_id_from_url(&parsed, &host);
 
-        if has_list && (parsed.path().starts_with("/playlist") || !has_v) {
-            return Ok(InputKind::YoutubePlaylist);
-        }
-        if has_v && host == "music.youtube.com" {
-            return Ok(InputKind::YoutubeMusic);
-        }
-        if has_v {
+        if is_youtu_be_host(&host) {
+            if segs.len() != 1 || video_id.is_none() {
+                bail!("Invalid youtu.be URL: expected https://youtu.be/<11-char-id>");
+            }
+            if list_id.is_some() && segs.is_empty() {
+                return Ok(InputKind::YoutubePlaylist);
+            }
             return Ok(InputKind::YoutubeVideo);
         }
-        bail!("Unsupported YouTube URL: expected a video or playlist URL");
+
+        // Strict path shapes on main youtube.com hosts
+        match segs.as_slice() {
+            ["playlist"] => {
+                if list_id.is_some() {
+                    return Ok(InputKind::YoutubePlaylist);
+                }
+                bail!("Invalid YouTube playlist URL: missing valid list= parameter");
+            }
+            ["watch"] => {
+                if let Some(_vid) = video_id {
+                    if host == "music.youtube.com" {
+                        return Ok(InputKind::YoutubeMusic);
+                    }
+                    return Ok(InputKind::YoutubeVideo);
+                }
+                if list_id.is_some() && !parsed.query_pairs().any(|(k, _)| k == "v") {
+                    return Ok(InputKind::YoutubePlaylist);
+                }
+                bail!("Invalid YouTube watch URL: expected a valid 11-character v= video ID");
+            }
+            ["shorts" | "embed" | "live", id] => {
+                if is_valid_youtube_video_id(id) {
+                    if host == "music.youtube.com" {
+                        return Ok(InputKind::YoutubeMusic);
+                    }
+                    return Ok(InputKind::YoutubeVideo);
+                }
+                bail!("Invalid YouTube media ID '{id}': expected exact 11-character ID");
+            }
+            _ => {
+                bail!("Unsupported YouTube path: expected /watch, /shorts/<id>, /embed/<id>, /live/<id>, or /playlist");
+            }
+        }
     }
 
     bail!("Unsupported domain '{host}': only YouTube, Instagram, and X/Twitter URLs are permitted");
+}
+
+/// Derive authoritative server-side platform source from a validated URL and validate whether a
+/// client-supplied `requested_source` and playlist/override intent are consistent with it.
+pub fn derive_authoritative_source(
+    url: &str,
+    requested_source: InputKind,
+    has_playlist_request: bool,
+) -> Result<InputKind> {
+    let base = validate_and_classify_input(url)?;
+    let has_list = has_playlist_param(url);
+
+    let derived = match (base, requested_source) {
+        (same, req) if same == req => same,
+        // A watch?v=...&list=... URL is classified as Video/Music by default unless user chose playlist mode
+        (InputKind::YoutubeVideo | InputKind::YoutubeMusic, InputKind::YoutubePlaylist)
+            if has_list =>
+        {
+            InputKind::YoutubePlaylist
+        }
+        // Reject inconsistent platform spoofing (e.g. claiming Instagram for a YouTube URL)
+        (actual, req) => {
+            if has_playlist_request && matches!(req, InputKind::YoutubePlaylist) && !has_list {
+                bail!("Playlist download requested for URL without a valid playlist list= ID");
+            }
+            bail!(
+                "Client source '{:?}' conflicts with validated URL platform '{:?}'",
+                req,
+                actual
+            );
+        }
+    };
+
+    if has_playlist_request && derived != InputKind::YoutubePlaylist {
+        bail!("Playlist options are only valid for YouTube playlist URLs");
+    }
+
+    Ok(derived)
 }
 
 pub fn has_playlist_param(raw: &str) -> bool {
     extract_youtube_playlist_id(raw).is_some()
 }
 
-pub fn extract_youtube_video_id(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let parsed = validate_http_url_syntax(trimmed).ok()?;
-    let host = normalize_host(parsed.host_str()?);
-    if !is_youtube_host(&host) {
+fn extract_youtube_video_id_from_url(parsed: &Url, host: &str) -> Option<String> {
+    let segs = non_empty_path_segments(parsed);
+    if is_youtu_be_host(host) {
+        if segs.len() == 1 && is_valid_youtube_video_id(segs[0]) {
+            return Some(segs[0].to_string());
+        }
         return None;
     }
-    if host == "youtu.be" || host.ends_with(".youtu.be") {
-        let seg = parsed.path_segments()?.next()?;
-        if seg.len() == 11
-            && seg
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Some(seg.to_string());
-        }
+
+    if !is_youtube_main_host(host) {
+        return None;
     }
-    if let Some((_, val)) = parsed.query_pairs().find(|(k, _)| k == "v") {
-        if val.len() == 11
-            && val
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Some(val.to_string());
+
+    match segs.as_slice() {
+        ["watch"] => {
+            let mut v_vals = parsed
+                .query_pairs()
+                .filter(|(k, _)| k == "v")
+                .map(|(_, v)| v);
+            let first = v_vals.next()?;
+            if v_vals.next().is_some() {
+                return None; // Reject ambiguous duplicate v= parameters
+            }
+            is_valid_youtube_video_id(&first).then(|| first.to_string())
         }
+        ["shorts" | "embed" | "live", id] => {
+            is_valid_youtube_video_id(id).then(|| (*id).to_string())
+        }
+        _ => None,
     }
-    YT_VIDEO_RE.captures(trimmed).and_then(|c| {
-        c.get(1)
-            .or_else(|| c.get(2))
-            .map(|m| m.as_str().to_string())
-    })
 }
 
-pub fn extract_youtube_playlist_id(raw: &str) -> Option<String> {
-    let parsed = validate_http_url_syntax(raw.trim()).ok()?;
-    let host = normalize_host(parsed.host_str()?);
-    if !is_youtube_host(&host) {
+fn extract_youtube_playlist_id_from_url(parsed: &Url, host: &str) -> Option<String> {
+    if !is_youtube_host(host) {
         return None;
     }
     let id = parsed
         .query_pairs()
         .find(|(k, v)| k == "list" && !v.is_empty())
         .map(|(_, v)| v.to_string())?;
-    id.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        .then_some(id)
+    is_valid_youtube_playlist_id(&id).then_some(id)
+}
+
+pub fn extract_youtube_video_id(raw: &str) -> Option<String> {
+    let parsed = validate_http_url_syntax(raw.trim()).ok()?;
+    let host = normalize_host(parsed.host_str()?);
+    extract_youtube_video_id_from_url(&parsed, &host)
+}
+
+pub fn extract_youtube_playlist_id(raw: &str) -> Option<String> {
+    let parsed = validate_http_url_syntax(raw.trim()).ok()?;
+    let host = normalize_host(parsed.host_str()?);
+    extract_youtube_playlist_id_from_url(&parsed, &host)
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -304,6 +416,18 @@ mod tests {
             InputKind::YoutubeVideo
         );
         assert_eq!(
+            validate_and_classify_input("https://www.youtube.com/shorts/dQw4w9WgXcQ").unwrap(),
+            InputKind::YoutubeVideo
+        );
+        assert_eq!(
+            validate_and_classify_input("https://www.youtube.com/live/dQw4w9WgXcQ").unwrap(),
+            InputKind::YoutubeVideo
+        );
+        assert_eq!(
+            validate_and_classify_input("https://www.youtube.com/embed/dQw4w9WgXcQ").unwrap(),
+            InputKind::YoutubeVideo
+        );
+        assert_eq!(
             validate_and_classify_input("https://www.youtube.com/playlist?list=PL123456").unwrap(),
             InputKind::YoutubePlaylist
         );
@@ -319,12 +443,73 @@ mod tests {
             validate_and_classify_input("https://x.com/user/status/123456789").unwrap(),
             InputKind::Twitter
         );
+        assert_eq!(
+            validate_and_classify_input("https://x.com/user/status/123456789/photo/1").unwrap(),
+            InputKind::Twitter
+        );
         assert!(validate_and_classify_input("blinding lights the weeknd").is_err());
         assert!(validate_and_classify_input("https://youtube.com").is_err());
         assert!(validate_and_classify_input("https://youtube.com/watch").is_err());
         assert!(validate_and_classify_input("https://www.instagram.com").is_err());
         assert!(validate_and_classify_input("https://x.com").is_err());
         assert!(validate_and_classify_input("https://twitter.com/user").is_err());
+    }
+
+    #[test]
+    fn test_reject_invalid_youtube_shapes_and_partial_ids() {
+        // Too short or too long IDs (partial match traps)
+        assert!(validate_and_classify_input("https://www.youtube.com/watch?v=short").is_err());
+        assert!(
+            validate_and_classify_input("https://www.youtube.com/watch?v=dQw4w9WgXcQEXTRA")
+                .is_err()
+        );
+        assert!(
+            validate_and_classify_input("https://www.youtube.com/shorts/dQw4w9WgXcQEXTRA").is_err()
+        );
+        assert!(validate_and_classify_input("https://youtu.be/dQw4w9WgXcQ/extra").is_err());
+        assert!(validate_and_classify_input("https://youtu.be/dQw4w9WgXcQEXTRA").is_err());
+        assert!(
+            validate_and_classify_input("https://www.youtube.com/watch/extra?v=dQw4w9WgXcQ")
+                .is_err()
+        );
+        assert!(
+            validate_and_classify_input("https://www.youtube.com/shorts/dQw4w9WgXcQ/extra")
+                .is_err()
+        );
+        assert!(validate_and_classify_input(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&v=aaaaaaaaaaa"
+        )
+        .is_err());
+        assert!(
+            validate_and_classify_input("https://evil.youtube.com/watch?v=dQw4w9WgXcQ").is_err()
+        );
+        assert!(validate_and_classify_input("https://www.instagram.com/p/AB/extra").is_err());
+        assert!(validate_and_classify_input("https://x.com/user/status/123456/retweets").is_err());
+    }
+
+    #[test]
+    fn test_derive_authoritative_source_prevents_spoofing() {
+        assert_eq!(
+            derive_authoritative_source(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL12345",
+                InputKind::YoutubePlaylist,
+                true
+            )
+            .unwrap(),
+            InputKind::YoutubePlaylist
+        );
+        assert!(derive_authoritative_source(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            InputKind::Instagram,
+            false
+        )
+        .is_err());
+        assert!(derive_authoritative_source(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            InputKind::YoutubePlaylist,
+            true
+        )
+        .is_err());
     }
 
     #[test]

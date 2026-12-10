@@ -1,5 +1,7 @@
 # Primary release CI/CD runs on CircleCI (.circleci/config.yml + .circleci/continue_config.yml).
-# Automatic GitHub Actions release publishing is disabled; retained solely as a manual fallback.
+# Automatic GitHub Actions release publishing is disabled because GitHub Actions runners are not relied on (billing restrictions).
+# Guaranteed end fallback if CI/releases are unavailable:
+#   git clone https://github.com/chandan0000001/youtubedownloader.git && ./install.sh (or .\install.ps1)
 name: Release & Auto-Update Builds (Manual Fallback)
 
 on:

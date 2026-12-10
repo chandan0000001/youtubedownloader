@@ -1,5 +1,7 @@
 # Primary CI runs on CircleCI (.circleci/config.yml + .circleci/continue_config.yml).
-# Automatic GitHub Actions triggers are disabled; retained solely as a manual fallback.
+# Automatic GitHub Actions triggers are disabled because GitHub Actions runners are not relied on (billing restrictions).
+# Guaranteed end fallback if CI/releases are unavailable:
+#   git clone https://github.com/chandan0000001/youtubedownloader.git && ./install.sh (or .\install.ps1)
 name: CI (Manual Fallback)
 
 on:

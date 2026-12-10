@@ -15,8 +15,8 @@ use crate::cleanup::CleanupManager;
 use crate::detector::{sanitize_filename, validate_and_classify_input};
 use crate::instagram::download_instagram;
 use crate::models::{
-    DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult, JobEvent, JobFile,
-    JobRecord, JobStatus, PlaylistItem,
+    BatchDownloadOutcome, DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult,
+    JobEvent, JobFile, JobRecord, JobStatus, PlaylistItem,
 };
 use crate::path_guard::{resolve_output_dir, resolve_platform_download_dir, RequestOrigin};
 use crate::playlist::{download_playlist_items, inspect_playlist};
@@ -253,7 +253,8 @@ impl JobQueue {
                 )?
             }
             DeliveryMode::SendToDevice => {
-                // Create temp dir only after checking queue capacity
+                self.cleanup.ensure_capacity_for_new_job()?;
+                // Create temp dir only after checking queue capacity and temp storage budget
                 PathBuf::new()
             }
         };
@@ -455,6 +456,25 @@ impl JobQueue {
         }
     }
 
+    /// Apply an in-flight progress update only while the job is not in a terminal state,
+    /// preventing late spawned callbacks from overwriting `Completed`, `Failed`, or `Cancelled`.
+    async fn update_active_progress<F>(&self, id: &str, f: F)
+    where
+        F: FnOnce(&mut JobRecord),
+    {
+        let mut st = self.state.lock().await;
+        if let Some(job) = st.jobs.get_mut(id) {
+            if job.status.is_terminal() {
+                return;
+            }
+            f(job);
+            job.updated_at = Utc::now().to_rfc3339();
+            let snapshot = job.clone();
+            drop(st);
+            self.emit(snapshot);
+        }
+    }
+
     async fn run_job(
         &self,
         job_id: String,
@@ -475,17 +495,19 @@ impl JobQueue {
         }
 
         let settings = self.store.get_settings().unwrap_or_default();
-        let result = self
+        let result: Result<BatchDownloadOutcome> = match self
             .execute_download(&job_id, &req, &dest_dir, &settings, cancel_rx.clone())
-            .await;
-
-        match result {
-            Ok(mut files) => {
-                if req.delivery == DeliveryMode::SendToDevice && files.len() > 1 {
+            .await
+        {
+            Ok(mut outcome) => {
+                if req.delivery == DeliveryMode::SendToDevice && outcome.files.len() > 1 {
                     self.update_job(&job_id, |j| {
                         j.status = JobStatus::Packaging;
                         j.progress_percent = 99.0;
-                        j.message = Some(format!("Packaging {} files into ZIP...", files.len()));
+                        j.message = Some(format!(
+                            "Packaging {} files into ZIP...",
+                            outcome.files.len()
+                        ));
                     })
                     .await;
                     let zip_name = format!(
@@ -499,25 +521,30 @@ impl JobQueue {
                     );
                     let zip_path = dest_dir.join(&zip_name);
                     match tokio::task::spawn_blocking({
-                        let files_clone = files.clone();
+                        let files_clone = outcome.files.clone();
                         let zip_clone = zip_path.clone();
                         move || create_zip_bundle(&files_clone, &zip_clone)
                     })
                     .await
                     {
                         Ok(Ok(())) => {
-                            files = vec![zip_path];
+                            outcome.files = vec![zip_path];
+                            Ok(outcome)
                         }
-                        Ok(Err(e)) => {
-                            tracing::warn!("ZIP creation failed, keeping individual files: {e}");
-                        }
-                        Err(e) => {
-                            tracing::warn!("ZIP task panic: {e}");
-                        }
+                        Ok(Err(e)) => Err(anyhow::anyhow!("ZIP packaging failed: {e}")),
+                        Err(e) => Err(anyhow::anyhow!("ZIP packaging task failed: {e}")),
                     }
+                } else {
+                    Ok(outcome)
                 }
+            }
+            Err(e) => Err(e),
+        };
 
-                let job_files: Vec<JobFile> = files
+        match result {
+            Ok(outcome) => {
+                let job_files: Vec<JobFile> = outcome
+                    .files
                     .iter()
                     .map(|p| JobFile {
                         name: p
@@ -563,6 +590,22 @@ impl JobQueue {
                     })
                     .ok();
 
+                let partial_msg = if outcome.failed_items.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "Completed {} of {}, {} failed",
+                        outcome.files.len(),
+                        outcome.total_items,
+                        outcome.failed_items.len()
+                    ))
+                };
+                let partial_err = if outcome.failed_items.is_empty() {
+                    None
+                } else {
+                    Some(outcome.failed_items.join("; "))
+                };
+
                 self.update_job(&job_id, |j| {
                     j.status = JobStatus::Completed;
                     j.progress_percent = 100.0;
@@ -571,10 +614,11 @@ impl JobQueue {
                     j.eta = None;
                     j.files = job_files;
                     j.download_file_name = dl_name;
-                    j.message = Some(match req.delivery {
+                    j.error = partial_err;
+                    j.message = Some(partial_msg.unwrap_or_else(|| match req.delivery {
                         DeliveryMode::SaveToPc => "Saved to Downloads".into(),
                         DeliveryMode::SendToDevice => "Ready to save to your device".into(),
-                    });
+                    }));
                 })
                 .await;
             }
@@ -610,7 +654,7 @@ impl JobQueue {
         dest_dir: &Path,
         settings: &crate::models::AppSettings,
         cancel_rx: watch::Receiver<bool>,
-    ) -> Result<Vec<PathBuf>> {
+    ) -> Result<BatchDownloadOutcome> {
         let queue_ref = self.clone();
         let jid = job_id.to_string();
         let rt = tokio::runtime::Handle::current();
@@ -666,7 +710,7 @@ impl JobQueue {
                         let q = queue_ref.clone();
                         let id = jid.clone();
                         rt.spawn(async move {
-                            q.update_job(&id, |j| {
+                            q.update_active_progress(&id, |j| {
                                 j.status = JobStatus::Downloading;
                                 j.progress_percent = p.overall_percent;
                                 j.downloaded_bytes = p.downloaded_bytes;
@@ -705,7 +749,7 @@ impl JobQueue {
                         let q = queue_ref.clone();
                         let id = jid.clone();
                         rt.spawn(async move {
-                            q.update_job(&id, |j| {
+                            q.update_active_progress(&id, |j| {
                                 j.progress_percent = p.percent;
                                 j.downloaded_bytes = p.downloaded_bytes;
                                 j.total_bytes = p.total_bytes;
@@ -733,7 +777,7 @@ impl JobQueue {
                         let q = queue_ref.clone();
                         let id = jid.clone();
                         rt.spawn(async move {
-                            q.update_job(&id, |j| {
+                            q.update_active_progress(&id, |j| {
                                 j.progress_percent = p.percent;
                                 j.downloaded_bytes = p.downloaded_bytes;
                                 j.total_bytes = p.total_bytes;
@@ -766,7 +810,7 @@ impl JobQueue {
                         let q = queue_ref.clone();
                         let id = jid.clone();
                         rt.spawn(async move {
-                            q.update_job(&id, |j| {
+                            q.update_active_progress(&id, |j| {
                                 j.status = if p.stage == "muxing" {
                                     JobStatus::Muxing
                                 } else {
@@ -796,7 +840,11 @@ impl JobQueue {
                     },
                 )
                 .await?;
-                Ok(vec![path])
+                Ok(BatchDownloadOutcome {
+                    files: vec![path],
+                    total_items: 1,
+                    failed_items: Vec::new(),
+                })
             }
         }
     }
@@ -805,7 +853,9 @@ impl JobQueue {
 fn create_zip_bundle(files: &[PathBuf], zip_path: &Path) -> Result<()> {
     let out = File::create(zip_path)?;
     let mut zip = ZipWriter::new(out);
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .large_file(true);
     let mut buf = vec![0u8; 1024 * 64];
 
     for path in files {
@@ -828,4 +878,106 @@ fn create_zip_bundle(files: &[PathBuf], zip_path: &Path) -> Result<()> {
     }
     zip.finish()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AppSettings, DownloadMediaType};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_late_progress_does_not_overwrite_terminal_status() {
+        let base = std::env::temp_dir().join(format!("protube_q_term_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::open(&base.join("db.sqlite")).unwrap();
+        store
+            .save_settings(AppSettings {
+                output_dir: base.to_string_lossy().to_string(),
+                ..AppSettings::default()
+            })
+            .unwrap();
+        let cleanup = CleanupManager::with_limits(
+            Some(base.join("temp")),
+            Duration::from_secs(60),
+            1024 * 1024,
+        );
+        let (_stx, srx) = watch::channel(false);
+        let queue = JobQueue::new(store, cleanup, srx);
+
+        let rec = queue
+            .enqueue_with_origin(
+                DownloadRequest {
+                    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                    title: Some("Terminal Guard Test".into()),
+                    source: InputKind::YoutubeVideo,
+                    media_type: DownloadMediaType::Video,
+                    format: "720p".into(),
+                    quality: None,
+                    playlist_indices: vec![],
+                    playlist_title: None,
+                    playlist_items: vec![],
+                    delivery: DeliveryMode::SaveToPc,
+                    output_dir: None,
+                },
+                RequestOrigin::Local,
+            )
+            .await
+            .unwrap();
+
+        queue
+            .update_job(&rec.id, |j| {
+                j.status = JobStatus::Completed;
+                j.progress_percent = 100.0;
+                j.message = Some("Completed 3 of 5, 2 failed".into());
+            })
+            .await;
+
+        // Simulate late spawned progress update arriving after completion
+        queue
+            .update_active_progress(&rec.id, |j| {
+                j.status = JobStatus::Downloading;
+                j.progress_percent = 45.0;
+                j.message = Some("Stale progress".into());
+            })
+            .await;
+
+        let latest = queue.get_job(&rec.id).await.unwrap();
+        assert_eq!(latest.status, JobStatus::Completed);
+        assert_eq!(latest.progress_percent, 100.0);
+        assert_eq!(
+            latest.message.as_deref(),
+            Some("Completed 3 of 5, 2 failed")
+        );
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn test_create_zip_bundle_uses_zip64_large_file_mode_and_valid_archive() {
+        let dir = std::env::temp_dir().join(format!("protube_zip64_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("track1.mp4");
+        let f2 = dir.join("track2.mp4");
+        std::fs::write(&f1, b"video-one-payload").unwrap();
+        std::fs::write(&f2, b"video-two-payload").unwrap();
+        let zip_path = dir.join("bundle.zip");
+
+        create_zip_bundle(&[f1, f2], &zip_path).unwrap();
+        let archive_file = File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(archive_file).unwrap();
+        assert_eq!(archive.len(), 2);
+        let mut buf = String::new();
+        archive
+            .by_index(0)
+            .unwrap()
+            .read_to_string(&mut buf)
+            .unwrap();
+        assert_eq!(buf, "video-one-payload");
+
+        // Ensure invalid destination path returns clean Err rather than panicking
+        assert!(create_zip_bundle(&[], &dir.join("nonexistent_dir/bad.zip")).is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

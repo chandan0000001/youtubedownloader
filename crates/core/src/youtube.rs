@@ -274,13 +274,22 @@ where
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| full_stem.clone());
 
-    // Remove the empty placeholder right before yt-dlp writes (or overwrite in a private temp subdir and move atomically!)
     let job_stage_dir = dest_dir.join(format!(".protube_stage_{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&job_stage_dir)?;
     let stage_template = job_stage_dir.join(format!("{reserved_stem}.%(ext)s"));
 
     let mut args = vec![
         "--no-playlist".into(),
+        "--concurrent-fragments".into(),
+        "8".into(),
+        "--http-chunk-size".into(),
+        "10M".into(),
+        "--retries".into(),
+        "8".into(),
+        "--fragment-retries".into(),
+        "8".into(),
+        "--file-access-retries".into(),
+        "5".into(),
         "-o".into(),
         stage_template.to_string_lossy().to_string(),
     ];
@@ -291,7 +300,7 @@ where
             let bitrate = quality.unwrap_or(&settings.default_audio_bitrate);
             args.extend([
                 "-f".into(),
-                "bestaudio/best".into(),
+                "bestaudio[protocol^=m3u8]/bestaudio/best".into(),
                 "-x".into(),
                 "--audio-format".into(),
                 target_ext.into(),
@@ -309,12 +318,12 @@ where
         }
         DownloadMediaType::Video | DownloadMediaType::Original => {
             let height: u32 = format.trim().trim_end_matches('p').parse().unwrap_or(1080);
-            let selector = format!(
-                "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
-            );
+            let (selector, sort) = youtube_video_selector(height);
             args.extend([
                 "-f".into(),
                 selector,
+                "-S".into(),
+                sort,
                 "--merge-output-format".into(),
                 "mp4".into(),
             ]);
@@ -361,6 +370,17 @@ where
     Ok(final_path)
 }
 
+/// Prefer chunked segmented adaptive streams (`m3u8_native` Video + Audio, merged via FFmpeg)
+/// so 720p+ and large > 50 MiB videos download fragments concurrently without 403 throttling,
+/// falling back cleanly to standard DASH/progressive streams when HLS is absent.
+fn youtube_video_selector(height: u32) -> (String, String) {
+    let selector = format!(
+        "bestvideo[height<={height}][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height<={height}][protocol^=m3u8]+bestaudio/bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
+    );
+    let sort = format!("res:{height},ext:mp4:m4a");
+    (selector, sort)
+}
+
 fn find_newest_created_file(dir: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -379,4 +399,21 @@ fn find_newest_created_file(dir: &Path) -> Option<PathBuf> {
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
     });
     candidates.pop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_youtube_selector_prefers_chunked_separate_video_audio_and_exact_res() {
+        let (sel_720, sort_720) = youtube_video_selector(720);
+        assert!(sel_720.contains("bestvideo[height<=720][protocol^=m3u8]+bestaudio"));
+        assert!(sel_720.contains("bestvideo[height<=720]+bestaudio"));
+        assert_eq!(sort_720, "res:720,ext:mp4:m4a");
+
+        let (sel_2160, sort_2160) = youtube_video_selector(2160);
+        assert!(sel_2160.contains("bestvideo[height<=2160][protocol^=m3u8]+bestaudio"));
+        assert_eq!(sort_2160, "res:2160,ext:mp4:m4a");
+    }
 }

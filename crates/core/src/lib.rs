@@ -1,3 +1,4 @@
+pub mod chunked;
 pub mod cleanup;
 pub mod detector;
 pub mod ffmpeg;

@@ -136,6 +136,20 @@ pub enum JobStatus {
     Cancelled,
 }
 
+impl JobStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Outcome of a multi-item batch download (Playlist, Instagram carousel, X post).
+#[derive(Debug, Clone)]
+pub struct BatchDownloadOutcome {
+    pub files: Vec<std::path::PathBuf>,
+    pub total_items: usize,
+    pub failed_items: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobFile {
     pub name: String,

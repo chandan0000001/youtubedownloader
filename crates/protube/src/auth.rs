@@ -15,6 +15,7 @@ use subtle::ConstantTimeEq;
 
 const SESSION_COOKIE_NAME: &str = "protube_session";
 const PAIRING_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+pub const MIN_PAIRING_CODE_LEN: usize = 8;
 const PAIRING_CODE_LEN: usize = 8;
 const PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
@@ -69,17 +70,27 @@ pub struct AuthManager {
 }
 
 impl AuthManager {
-    pub fn new(
+    pub fn try_new(
         auth_required: bool,
         tls_enabled: bool,
         custom_pairing_code: Option<String>,
-    ) -> Self {
-        let code = custom_pairing_code
+    ) -> anyhow::Result<Self> {
+        let code = match custom_pairing_code
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(generate_pairing_code);
+        {
+            Some(c) => {
+                if c.chars().count() < MIN_PAIRING_CODE_LEN {
+                    anyhow::bail!(
+                        "--pairing-code must be at least {MIN_PAIRING_CODE_LEN} characters long"
+                    );
+                }
+                c
+            }
+            None => generate_pairing_code(),
+        };
         let now = Instant::now();
-        Self {
+        Ok(Self {
             inner: Arc::new(Mutex::new(AuthInner {
                 auth_required,
                 tls_enabled,
@@ -92,7 +103,16 @@ impl AuthManager {
                 global_failures: VecDeque::new(),
                 job_submissions: HashMap::new(),
             })),
-        }
+        })
+    }
+
+    pub fn new(
+        auth_required: bool,
+        tls_enabled: bool,
+        custom_pairing_code: Option<String>,
+    ) -> Self {
+        Self::try_new(auth_required, tls_enabled, custom_pairing_code)
+            .expect("invalid pairing code configuration")
     }
 
     pub fn is_auth_required(&self) -> bool {
@@ -150,6 +170,26 @@ impl AuthManager {
                     .any(|failed_at| now.duration_since(*failed_at) <= FAIL_WINDOW)
         });
 
+        // Reject every pairing attempt when global brute-force window is saturated,
+        // before checking expiry or comparing the pairing code.
+        if g.global_failures.len() >= MAX_GLOBAL_FAILS_WINDOW {
+            let wait = g
+                .global_failures
+                .front()
+                .map(|oldest| {
+                    FAIL_WINDOW
+                        .saturating_sub(now.duration_since(*oldest))
+                        .as_secs()
+                        .max(1)
+                })
+                .unwrap_or(60);
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many invalid pairing attempts globally. Wait before retrying.".into(),
+                Some(wait),
+            ));
+        }
+
         // Check per-IP lockout
         if let Some(rec) = g.ip_failures.get_mut(&ip) {
             if let Some(until) = rec.locked_until {
@@ -181,13 +221,6 @@ impl AuthManager {
         }
 
         if !constant_time_eq_hashed(&g.pairing.code, submitted_code.trim()) {
-            if g.global_failures.len() >= MAX_GLOBAL_FAILS_WINDOW {
-                return Err((
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many invalid pairing attempts globally. Wait before retrying.".into(),
-                    Some(60),
-                ));
-            }
             g.global_failures.push_back(now);
             let rec = g.ip_failures.entry(ip).or_default();
             rec.failed_times.push_back(now);
@@ -562,5 +595,46 @@ mod tests {
 
         hdrs.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!validate_origin_same_site(&hdrs, true));
+    }
+
+    #[test]
+    fn test_global_bruteforce_rejects_even_correct_code_with_429() {
+        let mgr = AuthManager::try_new(true, true, Some("VALIDKEY8".into())).unwrap();
+
+        // Short pairing codes must be rejected cleanly
+        assert!(AuthManager::try_new(true, true, Some("1234567".into())).is_err());
+
+        // Burn through 20 global failures across distinct IPs (4 each from 5 IPs so none hit per-IP lockout first)
+        for subnet in 1..=5 {
+            let ip: IpAddr = format!("192.168.1.{subnet}").parse().unwrap();
+            for _ in 0..4 {
+                let err = mgr.attempt_pair(ip, "WRONGKEY").unwrap_err();
+                assert_eq!(err.0, StatusCode::UNAUTHORIZED);
+            }
+        }
+
+        // Now even a fresh IP submitting the CORRECT pairing code receives HTTP 429
+        let fresh_ip: IpAddr = "192.168.1.250".parse().unwrap();
+        let blocked = mgr.attempt_pair(fresh_ip, "VALIDKEY8").unwrap_err();
+        assert_eq!(blocked.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn test_expired_pairing_recovers_after_host_rotation() {
+        let mgr = AuthManager::try_new(true, true, Some("INITCODE8".into())).unwrap();
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.pairing.expires_at = Instant::now() - Duration::from_secs(600);
+        }
+
+        let ip: IpAddr = "192.168.1.77".parse().unwrap();
+        let exp_err = mgr.attempt_pair(ip, "INITCODE8").unwrap_err();
+        assert_eq!(exp_err.0, StatusCode::UNAUTHORIZED);
+
+        // Simulate host pressing Enter -> rotates code with fresh TTL without restarting server
+        let (new_code, ttl) = mgr.rotate_pairing_code();
+        assert!(ttl > 0);
+        let session = mgr.attempt_pair(ip, &new_code).unwrap();
+        assert!(mgr.validate_session(&session.token).is_some());
     }
 }

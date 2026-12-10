@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{bail, Result};
@@ -6,9 +6,10 @@ use regex::Regex;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use crate::chunked::download_direct_social_items;
 use crate::detector::{sanitize_filename, validate_and_classify_input};
-use crate::models::{AppSettings, InputKind, InspectResult, SocialMediaItem};
-use crate::net_guard::{fetch_validated_json, resolve_and_validate_url, stream_validated_to_file};
+use crate::models::{AppSettings, BatchDownloadOutcome, InputKind, InspectResult, SocialMediaItem};
+use crate::net_guard::{fetch_validated_json, resolve_and_validate_url};
 use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
 
@@ -213,7 +214,7 @@ pub async fn download_twitter<F>(
     cancel_rx: watch::Receiver<bool>,
     shutdown_rx: watch::Receiver<bool>,
     mut on_progress: F,
-) -> Result<Vec<PathBuf>>
+) -> Result<BatchDownloadOutcome>
 where
     F: FnMut(YtDlpProgress),
 {
@@ -223,33 +224,16 @@ where
 
     if let Ok(InspectResult::Social { items, .. }) = inspect_twitter(url, settings).await {
         if !items.is_empty() && items.iter().all(|i| i.url.starts_with("http")) {
-            let mut saved = Vec::new();
-            let total = items.len();
-            for (idx, item) in items.into_iter().enumerate() {
-                if *cancel_rx.borrow() || *shutdown_rx.borrow() {
-                    bail!("Cancelled by user");
-                }
-                let (stem, ext) = split_stem_ext(&item.filename);
-                let out_path = reserve_unique_file_path(dest_dir, &stem, &ext)?;
-                if stream_validated_to_file(&item.url, &out_path).await.is_ok() && out_path.exists()
-                {
-                    saved.push(out_path);
-                    on_progress(YtDlpProgress {
-                        percent: (((idx + 1) as f32) / (total as f32)) * 100.0,
-                        downloaded_bytes: None,
-                        total_bytes: None,
-                        remaining_bytes: None,
-                        speed: None,
-                        eta: None,
-                        stage: "downloading".into(),
-                        stream_phase: format!("Item {}/{total}", idx + 1),
-                    });
-                } else {
-                    std::fs::remove_file(&out_path).ok();
-                }
-            }
-            if !saved.is_empty() {
-                return Ok(saved);
+            let outcome = download_direct_social_items(
+                &items,
+                dest_dir,
+                cancel_rx.clone(),
+                shutdown_rx.clone(),
+                &mut on_progress,
+            )
+            .await?;
+            if !outcome.files.is_empty() {
+                return Ok(outcome);
             }
         }
     }
@@ -257,7 +241,14 @@ where
     let stage_dir = dest_dir.join(format!(".protube_x_{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&stage_dir)?;
     let out_tmpl = stage_dir.join("%(uploader,creator|x)s_%(id)s.%(ext)s");
-    let mut args = vec!["-o".into(), out_tmpl.to_string_lossy().to_string()];
+    let mut args = vec![
+        "--concurrent-fragments".into(),
+        "6".into(),
+        "--http-chunk-size".into(),
+        "8M".into(),
+        "-o".into(),
+        out_tmpl.to_string_lossy().to_string(),
+    ];
     apply_cookie_args(&mut args, settings);
     args.push(url.to_string());
 
@@ -289,7 +280,12 @@ where
     if moved.is_empty() {
         bail!("X/Twitter download produced no files");
     }
-    Ok(moved)
+    let total_items = moved.len();
+    Ok(BatchDownloadOutcome {
+        files: moved,
+        total_items,
+        failed_items: Vec::new(),
+    })
 }
 
 fn split_stem_ext(filename: &str) -> (String, String) {
@@ -303,4 +299,50 @@ fn split_stem_ext(filename: &str) -> (String, String) {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "mp4".into());
     (stem, ext)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_parse_vxtwitter_and_fxtwitter_payloads() {
+        let vx = json!({
+            "user_screen_name": "dev_user",
+            "text": "Demo clip post",
+            "media_extended": [
+                { "type": "video", "url": "https://video.twimg.com/clip.mp4", "thumbnail_url": "https://pbs.twimg.com/thumb.jpg" },
+                { "type": "image", "url": "https://pbs.twimg.com/img.jpg" }
+            ]
+        });
+        let (title, author, items) = parse_vxtwitter(&vx, "12345").unwrap();
+        assert_eq!(title, "Demo clip post");
+        assert_eq!(author.as_deref(), Some("dev_user"));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].kind, "video");
+        assert_eq!(items[0].filename, "x_12345_1.mp4");
+        assert_eq!(items[1].kind, "photo");
+        assert_eq!(items[1].filename, "x_12345_2.jpg");
+
+        let fx = json!({
+            "tweet": {
+                "author": { "screen_name": "fx_user" },
+                "text": "FX post",
+                "media": {
+                    "all": [
+                        { "type": "gif", "url": "https://video.twimg.com/anim.mp4" }
+                    ]
+                }
+            }
+        });
+        let (_, fx_author, fx_items) = parse_fxtwitter(&fx, "999").unwrap();
+        assert_eq!(fx_author.as_deref(), Some("fx_user"));
+        assert_eq!(fx_items.len(), 1);
+        assert_eq!(fx_items[0].kind, "gif");
+        assert_eq!(
+            split_stem_ext("x_post.webm"),
+            ("x_post".into(), "webm".into())
+        );
+    }
 }

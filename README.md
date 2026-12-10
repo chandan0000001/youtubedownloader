@@ -4,7 +4,7 @@
 
 ## Download studio
 
-Run `protube` for the terminal or `protube --port 5050` for the browser. Both show download progress and use the same queue and settings.
+Run `protube` for the terminal or `protube --port 5050` for the browser. Both show download progress and share saved settings and download history, while each process manages its own live queue and isolated temporary folder.
 
 ![ProTube browser download studio with the Night shift artwork](assets/download-studio.webp)
 

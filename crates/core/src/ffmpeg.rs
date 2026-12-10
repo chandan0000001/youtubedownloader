@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use tokio::process::Command;
+use tokio::sync::watch;
 
-use crate::process::run_bounded_output;
+use crate::process::{run_bounded_output, run_streaming_lines};
 
 pub async fn check_ffmpeg_available() -> bool {
     Command::new("ffmpeg")
@@ -99,6 +100,119 @@ pub async fn embed_audio_metadata(
         }
     } else {
         std::fs::remove_file(&tmp_out).ok();
+    }
+    Ok(())
+}
+
+fn is_mp4_compatible_audio_codec(codec: Option<&str>) -> bool {
+    let Some(c) = codec.map(|s| s.trim().to_ascii_lowercase()) else {
+        return false;
+    };
+    c.starts_with("mp4a")
+        || c == "aac"
+        || c == "mp3"
+        || c == "mp2"
+        || c == "ac-3"
+        || c == "ac3"
+        || c == "ec-3"
+        || c == "eac3"
+        || c == "alac"
+}
+
+/// Mux separately downloaded YouTube video + audio tracks into a single MP4 file.
+/// Copies the video stream losslessly (`-c:v copy`) and copies compatible audio
+/// (AAC/M4A/MP3) or transcodes Opus/Vorbis audio to AAC 192k for universal playback.
+#[allow(clippy::too_many_arguments)]
+pub async fn merge_video_and_audio(
+    video_path: &Path,
+    audio_path: &Path,
+    output_path: &Path,
+    video_codec: Option<&str>,
+    audio_codec: Option<&str>,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<()> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-protocol_whitelist")
+        .arg("file,pipe")
+        .arg("-i")
+        .arg(video_path)
+        .arg("-protocol_whitelist")
+        .arg("file,pipe")
+        .arg("-i")
+        .arg(audio_path)
+        .arg("-map")
+        .arg("0:v:0")
+        .arg("-map")
+        .arg("1:a:0");
+
+    let audio_copy = is_mp4_compatible_audio_codec(audio_codec)
+        || audio_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
+
+    let _ = video_codec;
+    cmd.args(["-c:v", "copy"]);
+    if audio_copy {
+        cmd.args(["-c:a", "copy"]);
+    } else {
+        cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+    }
+
+    cmd.args(["-movflags", "+faststart"]).arg(output_path);
+
+    run_streaming_lines(
+        cmd,
+        Duration::from_secs(600),
+        cancel_rx,
+        shutdown_rx,
+        |_line| {},
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("ffmpeg video+audio merge failed: {e}"))?;
+
+    if !output_path.exists() {
+        bail!("ffmpeg finished but merged MP4 file is missing");
+    }
+    Ok(())
+}
+
+/// Remux a single non-MP4 progressive stream into an MP4 container.
+pub async fn remux_to_mp4(
+    input_path: &Path,
+    output_path: &Path,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<()> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-protocol_whitelist")
+        .arg("file,pipe")
+        .arg("-i")
+        .arg(input_path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(output_path);
+
+    run_streaming_lines(
+        cmd,
+        Duration::from_secs(300),
+        cancel_rx,
+        shutdown_rx,
+        |_line| {},
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("ffmpeg remux failed: {e}"))?;
+
+    if !output_path.exists() {
+        bail!("ffmpeg remux finished but output MP4 is missing");
     }
     Ok(())
 }

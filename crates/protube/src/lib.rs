@@ -64,13 +64,19 @@ struct CliArgs {
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
-        )
-        .init();
-
     let args = CliArgs::parse();
+
+    // Only write tracing logs to the console in web-server mode or when RUST_LOG is explicitly set,
+    // so terminal progress bars (indicatif on stderr) are never corrupted by interleaved log lines.
+    if args.port.is_some() || std::env::var_os("RUST_LOG").is_some() {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+            )
+            .init();
+    }
+
     let engine = ProTubeEngine::init()?;
 
     if let Some(port) = args.port {

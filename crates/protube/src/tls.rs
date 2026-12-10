@@ -1,3 +1,5 @@
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,6 +41,20 @@ pub fn generate_and_load_in_dir(tls_dir: &Path, lan_ip: Option<IpAddr>) -> Resul
     std::fs::create_dir_all(tls_dir)?;
     let cert_path = tls_dir.join("protube-lan-cert.pem");
     let key_path = tls_dir.join("protube-lan-key.pem");
+    let ip_path = tls_dir.join("protube-lan-ip.txt");
+    let expected_ip = lan_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "none".to_string());
+
+    if cert_path.exists() && key_path.exists() && ip_path.exists() {
+        if let Ok(saved_ip) = std::fs::read_to_string(&ip_path) {
+            if saved_ip.trim() == expected_ip {
+                if let Ok(material) = build_config_from_pem_files(&cert_path, &key_path) {
+                    return Ok(material);
+                }
+            }
+        }
+    }
 
     let mut params = CertificateParams::new(vec!["localhost".to_string()])?;
     params
@@ -57,13 +73,21 @@ pub fn generate_and_load_in_dir(tls_dir: &Path, lan_ip: Option<IpAddr>) -> Resul
     let key_pair = KeyPair::generate()?;
     let cert = params.self_signed(&key_pair)?;
 
-    std::fs::write(&cert_path, cert.pem())?;
-    std::fs::write(&key_path, key_pair.serialize_pem())?;
+    // Recreate key file atomically with strict 0600 permissions before writing private key material
+    std::fs::remove_file(&key_path).ok();
+    let mut key_opts = OpenOptions::new();
+    key_opts.create(true).write(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).ok();
+        use std::os::unix::fs::OpenOptionsExt;
+        key_opts.mode(0o600);
     }
+    let mut key_file = key_opts.open(&key_path)?;
+    key_file.write_all(key_pair.serialize_pem().as_bytes())?;
+    key_file.flush()?;
+
+    std::fs::write(&cert_path, cert.pem())?;
+    std::fs::write(&ip_path, expected_ip)?;
 
     build_config_from_pem_files(&cert_path, &key_path)
 }
@@ -111,9 +135,31 @@ mod tests {
             "protube_tls_{}",
             crate::auth::generate_random_hex(8)
         ));
-        let mat = generate_and_load_in_dir(&dir, Some("192.168.1.42".parse().unwrap())).unwrap();
-        assert!(mat.cert_path.exists());
-        assert!(!mat.sha256_fingerprint.is_empty());
+        let ip1: IpAddr = "192.168.1.42".parse().unwrap();
+        let mat1 = generate_and_load_in_dir(&dir, Some(ip1)).unwrap();
+        assert!(mat1.cert_path.exists());
+        assert!(!mat1.sha256_fingerprint.is_empty());
+
+        // Same LAN IP on restart reuses existing cert with identical fingerprint
+        let mat2 = generate_and_load_in_dir(&dir, Some(ip1)).unwrap();
+        assert_eq!(mat1.sha256_fingerprint, mat2.sha256_fingerprint);
+
+        // Changed LAN IP regenerates cert for the new address
+        let ip2: IpAddr = "192.168.1.99".parse().unwrap();
+        let mat3 = generate_and_load_in_dir(&dir, Some(ip2)).unwrap();
+        assert_ne!(mat1.sha256_fingerprint, mat3.sha256_fingerprint);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("protube-lan-key.pem"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

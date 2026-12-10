@@ -21,7 +21,7 @@ use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncSeekExt;
+use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
 use tokio::sync::OnceCell;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::BroadcastStream;
@@ -141,7 +141,7 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
 
     let tls_enabled = tls_material.is_some();
     let auth_required = opts.lan_mode || opts.pairing_code.is_some();
-    let auth = AuthManager::new(auth_required, tls_enabled, opts.pairing_code);
+    let auth = AuthManager::try_new(auth_required, tls_enabled, opts.pairing_code)?;
 
     let state = WebState {
         engine: engine.clone(),
@@ -186,7 +186,11 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
         let (code, ttl) = auth.current_pairing_code_for_terminal();
         println!("Pairing Code:          {code}  (expires in {ttl}s)");
     }
-    println!("Press Ctrl+C to stop.\n");
+    if auth_required {
+        println!("Press Enter anytime for a fresh pairing code. Press Ctrl+C to stop.\n");
+    } else {
+        println!("Press Ctrl+C to stop.\n");
+    }
     use std::io::Write;
     let _ = std::io::stdout().flush();
 
@@ -199,6 +203,11 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
 
     let acceptor = tls_material.map(|m| TlsAcceptor::from(m.server_config));
     let shutdown_engine = engine.clone();
+    let mut stdin_lines = if auth_required {
+        Some(tokio::io::BufReader::new(tokio::io::stdin()).lines())
+    } else {
+        None
+    };
 
     loop {
         tokio::select! {
@@ -206,6 +215,24 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
                 println!("\nShutting down ProTube cleanly...");
                 shutdown_engine.trigger_shutdown();
                 break;
+            }
+            line_res = async {
+                match stdin_lines.as_mut() {
+                    Some(lines) => lines.next_line().await,
+                    None => std::future::pending().await,
+                }
+            }, if stdin_lines.is_some() => {
+                match line_res {
+                    Ok(Some(_)) => {
+                        let (new_code, ttl) = auth.rotate_pairing_code();
+                        println!("\nNew Pairing Code:      {new_code}  (expires in {ttl}s, single-use)");
+                        let _ = std::io::stdout().flush();
+                    }
+                    Ok(None) | Err(_) => {
+                        // Stdin closed (e.g., background/non-interactive process); stop listening cleanly.
+                        stdin_lines = None;
+                    }
+                }
             }
             accepted = listener.accept() => {
                 let (stream, peer_addr) = match accepted {

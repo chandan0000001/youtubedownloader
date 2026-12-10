@@ -691,7 +691,7 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
     let job_id = job.id.clone();
 
     let mp = MultiProgress::new();
-    let plain_style = ProgressStyle::with_template("{msg}").unwrap();
+    let plain_style = ProgressStyle::with_template("{wide_msg}").unwrap();
     let pb = mp.add(ProgressBar::new(100));
     pb.set_style(
         ProgressStyle::with_template(
@@ -701,18 +701,30 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
     );
     pb.set_prefix(TAPE_FRAMES[0]);
 
-    let info_bar_1 = mp.add(ProgressBar::new(1));
+    let info_bar_1 = mp.add(ProgressBar::new_spinner());
     info_bar_1.set_style(plain_style.clone());
-    let info_bar_2 = mp.add(ProgressBar::new(1));
+    let info_bar_2 = mp.add(ProgressBar::new_spinner());
     info_bar_2.set_style(plain_style);
 
     let mut latest = job;
     let start = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_millis(350));
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut frame = 0;
-    let mut last_second = None;
     let visible = !mp.is_hidden();
+
+    if visible {
+        let (bytes, timing) = format_telemetry_lines(&latest, 0);
+        info_bar_1.set_message(bytes);
+        info_bar_2.set_message(timing);
+        pb.set_message(truncate_single_line(
+            &latest
+                .message
+                .clone()
+                .unwrap_or_else(|| "Starting...".into()),
+            48,
+        ));
+    }
 
     loop {
         tokio::select! {
@@ -724,17 +736,14 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                 break;
             }
             _ = tick.tick(), if visible => {
-                if latest.status == JobStatus::Downloading {
+                if matches!(latest.status, JobStatus::Downloading | JobStatus::Muxing | JobStatus::Packaging) {
                     frame = (frame + 1) % TAPE_FRAMES.len();
                     pb.set_prefix(TAPE_FRAMES[frame]);
                 }
                 let elapsed = start.elapsed().as_secs();
-                if last_second != Some(elapsed) {
-                    let (bytes, timing) = format_telemetry_lines(&latest, elapsed);
-                    info_bar_1.set_message(bytes);
-                    info_bar_2.set_message(timing);
-                    last_second = Some(elapsed);
-                }
+                let (bytes, timing) = format_telemetry_lines(&latest, elapsed);
+                info_bar_1.set_message(bytes);
+                info_bar_2.set_message(timing);
             }
             msg = rx.recv() => {
                 latest = match msg {
@@ -747,13 +756,27 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         anyhow::bail!("Job updates stopped before the transfer finished")
                     }
                 };
-                if visible {
+                if visible
+                    && !matches!(
+                        latest.status,
+                        JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
+                    )
+                {
                     pb.set_position(latest.progress_percent.round().clamp(0.0, 100.0) as u64);
-                    pb.set_message(latest.message.clone().unwrap_or_default());
+                    pb.set_message(truncate_single_line(
+                        &latest.message.clone().unwrap_or_default(),
+                        48,
+                    ));
+                    let (bytes, timing) = format_telemetry_lines(&latest, start.elapsed().as_secs());
+                    info_bar_1.set_message(bytes);
+                    info_bar_2.set_message(timing);
                 }
 
                 match latest.status {
                     JobStatus::Completed => {
+                        pb.finish_and_clear();
+                        info_bar_1.finish_and_clear();
+                        info_bar_2.finish_and_clear();
                         mp.clear().ok();
                         let total_sz: u64 = latest.files.iter().map(|f| f.size_bytes).sum();
                         println!(
@@ -769,6 +792,9 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         break;
                     }
                     JobStatus::Failed => {
+                        pb.finish_and_clear();
+                        info_bar_1.finish_and_clear();
+                        info_bar_2.finish_and_clear();
                         mp.clear().ok();
                         eprintln!(
                             "\x1b[31mDownload failed:\x1b[0m {}\n",
@@ -777,6 +803,9 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         break;
                     }
                     JobStatus::Cancelled => {
+                        pb.finish_and_clear();
+                        info_bar_1.finish_and_clear();
+                        info_bar_2.finish_and_clear();
                         mp.clear().ok();
                         println!("Cancelled.\n");
                         break;
@@ -788,4 +817,17 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
     }
 
     Ok(())
+}
+
+fn truncate_single_line(s: &str, max_chars: usize) -> String {
+    let single: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    if single.chars().count() <= max_chars {
+        return single;
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = single.chars().take(keep).collect();
+    format!("{prefix}...")
 }

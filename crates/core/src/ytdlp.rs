@@ -79,15 +79,20 @@ where
     F: FnMut(YtDlpProgress),
 {
     let mut cmd = Command::new("yt-dlp");
+    let is_audio_extract = args.iter().any(|a| a == "-x");
     cmd.arg("--ignore-config")
         .arg("--newline")
         .arg("--no-colors")
         .arg("--no-exec")
         .arg("--progress-template")
-        .arg("download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s")
+        .arg("download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s|%(progress.fragment_index)s|%(progress.fragment_count)s")
         .args(args);
 
-    let mut current_phase = "Downloading".to_string();
+    let mut current_phase = if is_audio_extract {
+        "Audio Track".to_string()
+    } else {
+        "Downloading".to_string()
+    };
     let mut seen_first_dest = false;
 
     let res = run_streaming_lines(
@@ -98,11 +103,12 @@ where
         |text| {
             if text.contains("[download] Destination:") {
                 let lower = text.to_lowercase();
-                if lower.contains(".f")
-                    && (lower.contains(".m4a")
-                        || lower.contains(".webm")
-                        || lower.contains(".opus"))
-                    && seen_first_dest
+                if is_audio_extract
+                    || (lower.contains(".f")
+                        && (lower.contains(".m4a")
+                            || lower.contains(".webm")
+                            || lower.contains(".opus"))
+                        && seen_first_dest)
                 {
                     current_phase = "Audio Track".into();
                 } else if lower.contains(".mp4") || lower.contains(".webm") {
@@ -216,6 +222,13 @@ fn parse_progress_line(line: &str, phase: &str) -> Option<YtDlpProgress> {
         "downloading".to_string()
     };
 
+    let frag_idx = parts.get(7).and_then(|s| parse_opt_u64(s));
+    let frag_cnt = parts.get(8).and_then(|s| parse_opt_u64(s));
+    let stream_phase = match (frag_idx, frag_cnt) {
+        (Some(idx), Some(cnt)) if cnt > 1 => format!("{phase} · Chunk {idx}/{cnt}"),
+        _ => phase.to_string(),
+    };
+
     Some(YtDlpProgress {
         percent,
         downloaded_bytes,
@@ -224,6 +237,47 @@ fn parse_progress_line(line: &str, phase: &str) -> Option<YtDlpProgress> {
         speed,
         eta,
         stage,
-        stream_phase: phase.to_string(),
+        stream_phase,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_progress_line_with_chunks_and_bytes() {
+        let p = parse_progress_line(
+            "DL_PROG| 45.2%|45200000|100000000|NA| 8.20MiB/s|00:07|downloading|12|38",
+            "Video Track",
+        )
+        .unwrap();
+        assert!((p.percent - 45.2).abs() < 0.01);
+        assert_eq!(p.downloaded_bytes, Some(45_200_000));
+        assert_eq!(p.total_bytes, Some(100_000_000));
+        assert_eq!(p.remaining_bytes, Some(54_800_000));
+        assert_eq!(p.speed.as_deref(), Some("8.20MiB/s"));
+        assert_eq!(p.eta.as_deref(), Some("00:07"));
+        assert_eq!(p.stage, "downloading");
+        assert_eq!(p.stream_phase, "Video Track · Chunk 12/38");
+    }
+
+    #[test]
+    fn test_parse_progress_line_estimates_missing_fields_and_finished_stage() {
+        let p = parse_progress_line(
+            "DL_PROG|NA|500|NA|1000.0|Unknown|NA|finished",
+            "Audio Track",
+        )
+        .unwrap();
+        assert!((p.percent - 50.0).abs() < 0.01);
+        assert_eq!(p.total_bytes, Some(1000));
+        assert_eq!(p.remaining_bytes, Some(500));
+        assert!(p.speed.is_none());
+        assert!(p.eta.is_none());
+        assert_eq!(p.stage, "muxing");
+        assert_eq!(p.stream_phase, "Audio Track");
+
+        assert!(parse_progress_line("other output line", "Video").is_none());
+        assert!(parse_progress_line("DL_PROG|only|two", "Video").is_none());
+    }
 }

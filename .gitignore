@@ -1,0 +1,17 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# Frontend dependencies & compiled bundle (rebuilt via install.sh / npm run build)
+/ui/node_modules/
+/ui/dist/
+*.tsbuildinfo
+
+# Runtime SQLite & temp files
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+.env
+cookies.txt
+.DS_Store

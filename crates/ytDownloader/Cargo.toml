@@ -1,0 +1,28 @@
+[package]
+name = "ytDownloader"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ytDownloader"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+axum = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+dialoguer = "0.11"
+indicatif = "0.17"
+local-ip-address = "0.6"
+mediahub-core = { path = "../core" }
+mime_guess = "2.0"
+open = "5.3"
+qr2term = "0.3"
+rust-embed = "8.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

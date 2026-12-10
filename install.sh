@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+echo "=== HERMES // ytDownloader Installer ==="
+
+install_arch_deps() {
+  local missing=()
+  command -v yt-dlp >/dev/null 2>&1 || missing+=(yt-dlp)
+  command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
+  command -v cargo >/dev/null 2>&1 || missing+=(rust)
+  command -v npm >/dev/null 2>&1 || missing+=(nodejs npm)
+
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "Missing system packages: ${missing[*]}"
+    if command -v pacman >/dev/null 2>&1; then
+      echo "Installing missing packages via pacman..."
+      sudo pacman -S --needed --noconfirm "${missing[@]}"
+    else
+      echo "Please install: ${missing[*]} using your OS package manager, then re-run ./install.sh."
+      exit 1
+    fi
+  fi
+}
+
+install_arch_deps
+
+echo "[1/3] Installing frontend dependencies & building UI bundle..."
+npm --prefix "$ROOT_DIR/ui" install
+npm --prefix "$ROOT_DIR/ui" run build
+
+echo "[2/3] Fetching Rust crates & building release binary..."
+cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml"
+
+echo "[3/3] Installing binary to ~/.local/bin/ytDownloader..."
+mkdir -p "$HOME/.local/bin"
+cp "$ROOT_DIR/target/release/ytDownloader" "$HOME/.local/bin/ytDownloader"
+chmod +x "$HOME/.local/bin/ytDownloader"
+
+echo ""
+echo "Done! Installed: $HOME/.local/bin/ytDownloader"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *)
+    echo "Note: Add ~/.local/bin to PATH in ~/.bashrc or ~/.zshrc:"
+    echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+    ;;
+esac
+echo ""
+echo "Run terminal mode:  ytDownloader"
+echo "Run browser mode:   ytDownloader --port 5050"
+echo "Run phone/LAN mode: ytDownloader --port 5050 --lan --pin 1234"

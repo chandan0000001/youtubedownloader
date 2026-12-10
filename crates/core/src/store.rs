@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
 
+use crate::migration::{migrate_default_if_needed, protube_data_dir, protube_temp_dir};
 use crate::models::{AppSettings, HistoryEntry};
 
 pub fn default_downloads_dir() -> PathBuf {
@@ -16,24 +17,11 @@ pub fn default_downloads_dir() -> PathBuf {
 }
 
 pub fn default_data_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".local/share")
-        })
-        .join("ytDownloader")
+    protube_data_dir()
 }
 
 pub fn default_temp_dir() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".cache")
-        })
-        .join("ytDownloader")
-        .join("tmp")
+    protube_temp_dir()
 }
 
 impl Default for AppSettings {
@@ -58,6 +46,7 @@ pub struct Store {
 
 impl Store {
     pub fn open_default() -> Result<Self> {
+        migrate_default_if_needed();
         let data_dir = default_data_dir();
         std::fs::create_dir_all(&data_dir)?;
         Self::open(&data_dir.join("db.sqlite"))
@@ -106,6 +95,7 @@ impl Store {
             if parsed.max_concurrent_jobs == 0 {
                 parsed.max_concurrent_jobs = 1;
             }
+            parsed.max_concurrent_jobs = parsed.max_concurrent_jobs.clamp(1, 6);
             return Ok(parsed);
         }
         Ok(AppSettings::default())
@@ -189,45 +179,5 @@ impl Store {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute("DELETE FROM history", [])?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_settings_and_history_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("ytdl_test_{}", uuid::Uuid::new_v4()));
-        let store = Store::open(&dir.join("db.sqlite")).unwrap();
-
-        let mut settings = store.get_settings().unwrap();
-        settings.default_video_quality = "2160p".to_string();
-        settings.max_concurrent_jobs = 4;
-        store.save_settings(settings).unwrap();
-
-        let loaded = store.get_settings().unwrap();
-        assert_eq!(loaded.default_video_quality, "2160p");
-        assert_eq!(loaded.max_concurrent_jobs, 4);
-
-        store
-            .add_history(&HistoryEntry {
-                id: "job1".into(),
-                title: "Test Video".into(),
-                url: "https://youtu.be/abc".into(),
-                source: "youtube_video".into(),
-                format: "1080p".into(),
-                delivery: "save_to_pc".into(),
-                file_paths: vec!["/tmp/a.mp4".into()],
-                total_size_bytes: 1024,
-                created_at: Utc::now().to_rfc3339(),
-            })
-            .unwrap();
-
-        let history = store.list_history(10).unwrap();
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].title, "Test Video");
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -4,36 +4,36 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Select};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
-use mediahub_core::detector::{has_playlist_param, parse_index_selection};
-use mediahub_core::ffmpeg::check_ffmpeg_available;
-use mediahub_core::models::{
+use protube_core::detector::{has_playlist_param, parse_index_selection};
+use protube_core::ffmpeg::check_ffmpeg_available;
+use protube_core::models::{
     DeliveryMode, DownloadMediaType, DownloadRequest, InputKind, InspectResult, JobRecord,
     JobStatus,
 };
-use mediahub_core::ytdlp::check_ytdlp_available;
-use mediahub_core::MediaHub;
+use protube_core::ytdlp::check_ytdlp_available;
+use protube_core::ProTubeEngine;
 
 use crate::ascii_art::{
-    format_bytes_human, format_elapsed, print_hermes_banner, render_binary_frame,
+    format_bytes_human, format_elapsed, print_protube_banner, render_binary_frame,
 };
 
 pub async fn run_interactive(
-    hub: MediaHub,
+    engine: ProTubeEngine,
     initial_input: Option<String>,
     force_playlist_flag: bool,
 ) -> Result<()> {
     let theme = ColorfulTheme::default();
     let ytdlp_ok = check_ytdlp_available().await;
     let ffmpeg_ok = check_ffmpeg_available().await;
-    let settings = hub.get_settings()?;
+    let settings = engine.get_settings()?;
 
-    print_hermes_banner(&settings.output_dir);
+    print_protube_banner(&settings.output_dir);
 
     if !ytdlp_ok {
-        eprintln!("Warning: `yt-dlp` not found in PATH. Install via: sudo pacman -S yt-dlp");
+        eprintln!("Warning: `yt-dlp` not found in PATH.");
     }
     if !ffmpeg_ok {
-        eprintln!("Warning: `ffmpeg` not found in PATH. Install via: sudo pacman -S ffmpeg");
+        eprintln!("Warning: `ffmpeg` not found in PATH.");
     }
 
     let mut pending_input = initial_input;
@@ -41,7 +41,9 @@ pub async fn run_interactive(
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Paste URL (YouTube / Playlist / YT Music / IG / X) or song search (q to quit)")
+                .with_prompt(
+                    "Paste URL (YouTube / Playlist / YT Music / IG / X) or song search (q to quit)",
+                )
                 .interact_text()?,
         };
 
@@ -71,7 +73,7 @@ pub async fn run_interactive(
         spinner.enable_steady_tick(Duration::from_millis(80));
         spinner.set_message("01 INSPECTING MEDIA STREAM...");
 
-        let inspect_res = hub.inspect(trimmed, force_playlist).await;
+        let inspect_res = engine.inspect(trimmed, force_playlist).await;
         spinner.finish_and_clear();
 
         let inspected = match inspect_res {
@@ -83,7 +85,7 @@ pub async fn run_interactive(
         };
 
         if let Some(req) = build_request_from_prompt(&theme, inspected)? {
-            execute_and_watch(&hub, req).await?;
+            execute_and_watch(&engine, req).await?;
         }
 
         let again = Confirm::with_theme(&theme)
@@ -121,7 +123,11 @@ fn build_request_from_prompt(
             }
 
             let kind_choices = ["Video (MP4)", "Audio (MP3 / M4A / WAV)"];
-            let default_kind = if source == InputKind::YoutubeMusic { 1 } else { 0 };
+            let default_kind = if source == InputKind::YoutubeMusic {
+                1
+            } else {
+                0
+            };
             let kind_idx = Select::with_theme(theme)
                 .with_prompt("Choose download type")
                 .items(&kind_choices)
@@ -132,7 +138,11 @@ fn build_request_from_prompt(
                 let labels: Vec<String> = video_formats
                     .iter()
                     .map(|f| {
-                        let fps = f.fps.filter(|&x| x > 30).map(|x| format!(" {x}fps")).unwrap_or_default();
+                        let fps = f
+                            .fps
+                            .filter(|&x| x > 30)
+                            .map(|x| format!(" {x}fps"))
+                            .unwrap_or_default();
                         let sz = f
                             .approx_size_bytes
                             .map(|b| format!(" · ~{}", format_bytes_human(b)))
@@ -202,7 +212,10 @@ fn build_request_from_prompt(
         } => {
             println!("\nPlaylist: {title} ({} videos)", items.len());
             for item in items.iter().take(15) {
-                println!("  {:02}. {} [{}]", item.index, item.title, item.duration_text);
+                println!(
+                    "  {:02}. {} [{}]",
+                    item.index, item.title, item.duration_text
+                );
             }
             if items.len() > 15 {
                 println!("  ... and {} more", items.len() - 15);
@@ -225,7 +238,10 @@ fn build_request_from_prompt(
                         .with_prompt("Enter indices/range (e.g. 1-10,12)")
                         .default("all".into())
                         .interact_text()?;
-                    parse_index_selection(&expr, items.iter().map(|i| i.index).max().unwrap_or(items.len()))?
+                    parse_index_selection(
+                        &expr,
+                        items.iter().map(|i| i.index).max().unwrap_or(items.len()),
+                    )?
                 }
                 _ => {
                     let labels: Vec<String> = items
@@ -411,9 +427,8 @@ fn format_telemetry_lines(job: &JobRecord, elapsed_secs: u64) -> (String, String
         .map(format_bytes_human)
         .unwrap_or_else(|| "--".into());
 
-    let line1 = format!(
-        "\x1b[40;97m  Downloaded: {dl}  |  Remaining: {left}  |  Total: {total}  \x1b[0m"
-    );
+    let line1 =
+        format!("\x1b[40;97m  Downloaded: {dl}  |  Remaining: {left}  |  Total: {total}  \x1b[0m");
 
     let stage = job.stream_phase.as_deref().unwrap_or("Downloading");
     let speed = job.speed.as_deref().unwrap_or("--");
@@ -430,9 +445,9 @@ fn format_telemetry_lines(job: &JobRecord, elapsed_secs: u64) -> (String, String
     (line1, line2)
 }
 
-async fn execute_and_watch(hub: &MediaHub, req: DownloadRequest) -> Result<()> {
-    let mut rx = hub.subscribe();
-    let job = hub.enqueue(req).await?;
+async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Result<()> {
+    let mut rx = engine.subscribe();
+    let job = engine.enqueue(req).await?;
     let job_id = job.id.clone();
 
     let mp = MultiProgress::new();
@@ -474,9 +489,9 @@ async fn execute_and_watch(hub: &MediaHub, req: DownloadRequest) -> Result<()> {
             interval.tick().await;
             let snapshot = latest_for_anim.lock().ok().map(|g| g.clone());
             if let Some(j) = snapshot {
-                let stage = j.stream_phase.as_deref().unwrap_or("HERMES 01");
+                let stage = j.stream_phase.as_deref().unwrap_or("PROTUBE 01");
                 let frame = render_binary_frame(tick, j.progress_percent, stage);
-                for (bar, line) in ascii_bars_anim.iter().zip(frame.into_iter()) {
+                for (bar, line) in ascii_bars_anim.iter().zip(frame) {
                     bar.set_message(line);
                 }
                 let (l1, l2) = format_telemetry_lines(&j, start.elapsed().as_secs());
@@ -487,52 +502,66 @@ async fn execute_and_watch(hub: &MediaHub, req: DownloadRequest) -> Result<()> {
         }
     });
 
-    while let Ok(ev) = rx.recv().await {
-        if ev.job.id != job_id {
-            continue;
-        }
-        if let Ok(mut guard) = latest_job.lock() {
-            *guard = ev.job.clone();
-        }
-        pb.set_position(ev.job.progress_percent.round().clamp(0.0, 100.0) as u64);
-        pb.set_message(ev.job.message.clone().unwrap_or_default());
-
-        match ev.job.status {
-            JobStatus::Completed => {
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                engine.cancel_job(&job_id).await;
+                engine.trigger_shutdown();
                 anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 anim_task.await.ok();
                 mp.clear().ok();
-                let total_sz: u64 = ev.job.files.iter().map(|f| f.size_bytes).sum();
-                println!(
-                    "\x1b[40;97m  ✓ Done in {} · {} saved ({} file(s)):  \x1b[0m",
-                    format_elapsed(start.elapsed().as_secs()),
-                    format_bytes_human(total_sz),
-                    ev.job.files.len()
-                );
-                for f in &ev.job.files {
-                    println!("    -> {} ({})", f.path, format_bytes_human(f.size_bytes));
+                println!("Cancelled and shutting down.\n");
+                break;
+            }
+            msg = rx.recv() => {
+                let Ok(ev) = msg else { break };
+                if ev.job.id != job_id {
+                    continue;
                 }
-                println!();
-                break;
+                if let Ok(mut guard) = latest_job.lock() {
+                    *guard = ev.job.clone();
+                }
+                pb.set_position(ev.job.progress_percent.round().clamp(0.0, 100.0) as u64);
+                pb.set_message(ev.job.message.clone().unwrap_or_default());
+
+                match ev.job.status {
+                    JobStatus::Completed => {
+                        anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        anim_task.await.ok();
+                        mp.clear().ok();
+                        let total_sz: u64 = ev.job.files.iter().map(|f| f.size_bytes).sum();
+                        println!(
+                            "\x1b[40;97m  ✓ Done in {} · {} saved ({} file(s)):  \x1b[0m",
+                            format_elapsed(start.elapsed().as_secs()),
+                            format_bytes_human(total_sz),
+                            ev.job.files.len()
+                        );
+                        for f in &ev.job.files {
+                            println!("    -> {} ({})", f.path, format_bytes_human(f.size_bytes));
+                        }
+                        println!();
+                        break;
+                    }
+                    JobStatus::Failed => {
+                        anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        anim_task.await.ok();
+                        mp.clear().ok();
+                        eprintln!(
+                            "Download failed: {}\n",
+                            ev.job.error.unwrap_or_else(|| "Unknown error".into())
+                        );
+                        break;
+                    }
+                    JobStatus::Cancelled => {
+                        anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        anim_task.await.ok();
+                        mp.clear().ok();
+                        println!("Cancelled.\n");
+                        break;
+                    }
+                    _ => {}
+                }
             }
-            JobStatus::Failed => {
-                anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                anim_task.await.ok();
-                mp.clear().ok();
-                eprintln!(
-                    "Download failed: {}\n",
-                    ev.job.error.unwrap_or_else(|| "Unknown error".into())
-                );
-                break;
-            }
-            JobStatus::Cancelled => {
-                anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                anim_task.await.ok();
-                mp.clear().ok();
-                println!("Cancelled.\n");
-                break;
-            }
-            _ => {}
         }
     }
 

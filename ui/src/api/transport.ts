@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AuthStatus,
   DownloadRequest,
   HealthInfo,
   HistoryEntry,
@@ -7,37 +8,33 @@ import type {
   JobRecord,
 } from "../types";
 
-const PIN_KEY = "mediahub_lan_pin";
+let csrfToken = "";
 
-export function getStoredPin(): string {
-  return sessionStorage.getItem(PIN_KEY) || "";
-}
-
-export function setStoredPin(pin: string): void {
-  if (pin) {
-    sessionStorage.setItem(PIN_KEY, pin);
-  } else {
-    sessionStorage.removeItem(PIN_KEY);
-  }
+export function setCsrfToken(token: string | null | undefined): void {
+  csrfToken = token || "";
 }
 
 export class UnauthorizedError extends Error {
-  constructor() {
-    super("PIN required or invalid");
+  constructor(message = "Authentication required") {
+    super(message);
   }
 }
 
 async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const pin = getStoredPin();
+  const method = (init?.method || "GET").toUpperCase();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(init?.headers as Record<string, string> | undefined),
   };
-  if (pin) {
-    headers["X-MediaHub-Pin"] = pin;
+  if (csrfToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    headers["X-ProTube-Csrf"] = csrfToken;
   }
 
-  const resp = await fetch(path, { ...init, headers });
+  const resp = await fetch(path, {
+    ...init,
+    headers,
+    credentials: "same-origin",
+  });
   if (resp.status === 401) {
     throw new UnauthorizedError();
   }
@@ -59,15 +56,33 @@ export async function getHealth(): Promise<HealthInfo> {
   return httpJson<HealthInfo>("/api/health");
 }
 
-export async function verifyPin(pin: string): Promise<boolean> {
-  setStoredPin(pin);
-  try {
-    await httpJson<AppSettings>("/api/settings");
-    return true;
-  } catch {
-    setStoredPin("");
-    return false;
+export async function getAuthStatus(): Promise<AuthStatus> {
+  const status = await httpJson<AuthStatus>("/api/auth/status");
+  if (status.csrf_token) {
+    setCsrfToken(status.csrf_token);
   }
+  return status;
+}
+
+export async function pairDevice(pairingCode: string): Promise<void> {
+  const res = await httpJson<{ authenticated: boolean; csrf_token: string }>(
+    "/api/auth/pair",
+    {
+      method: "POST",
+      body: JSON.stringify({ pairing_code: pairingCode }),
+    }
+  );
+  setCsrfToken(res.csrf_token);
+}
+
+export async function logoutSession(): Promise<void> {
+  await httpJson("/api/auth/logout", { method: "POST" });
+  setCsrfToken("");
+}
+
+export async function revokeAllSessions(): Promise<void> {
+  await httpJson("/api/auth/revoke-all", { method: "POST" });
+  setCsrfToken("");
 }
 
 export async function inspectInput(
@@ -118,21 +133,14 @@ export async function clearHistory(): Promise<void> {
 }
 
 export function getJobDownloadUrl(jobId: string): string {
-  const pin = getStoredPin();
-  return pin
-    ? `/api/jobs/${encodeURIComponent(jobId)}/file?pin=${encodeURIComponent(pin)}`
-    : `/api/jobs/${encodeURIComponent(jobId)}/file`;
+  return `/api/jobs/${encodeURIComponent(jobId)}/file`;
 }
 
 export function subscribeJobEvents(
   onJob: (job: JobRecord) => void,
   onUnauthorized?: () => void
 ): () => void {
-  const pin = getStoredPin();
-  const url = pin
-    ? `/api/events?pin=${encodeURIComponent(pin)}`
-    : "/api/events";
-  const es = new EventSource(url);
+  const es = new EventSource("/api/events", { withCredentials: true });
   es.onmessage = (ev) => {
     try {
       const parsed = JSON.parse(ev.data) as { job: JobRecord };
@@ -144,9 +152,10 @@ export function subscribeJobEvents(
     }
   };
   es.onerror = () => {
-    fetch(url)
-      .then((r) => {
-        if (r.status === 401 && onUnauthorized) {
+    fetch("/api/auth/status", { credentials: "same-origin" })
+      .then((r) => r.json())
+      .then((st: AuthStatus) => {
+        if (st.auth_required && !st.authenticated && onUnauthorized) {
           es.close();
           onUnauthorized();
         }

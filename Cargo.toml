@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
-    "crates/ytDownloader",
+    "crates/protube",
 ]
 
 [workspace.package]

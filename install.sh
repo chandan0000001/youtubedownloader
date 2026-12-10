@@ -4,9 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== HERMES // ytDownloader Installer ==="
+echo "=== ProTube Installer ==="
 
-install_arch_deps() {
+install_system_deps() {
   local missing=()
   command -v yt-dlp >/dev/null 2>&1 || missing+=(yt-dlp)
   command -v ffmpeg >/dev/null 2>&1 || missing+=(ffmpeg)
@@ -25,7 +25,7 @@ install_arch_deps() {
   fi
 }
 
-install_arch_deps
+install_system_deps
 
 echo "[1/3] Installing frontend dependencies & building UI bundle..."
 npm --prefix "$ROOT_DIR/ui" install
@@ -34,13 +34,17 @@ npm --prefix "$ROOT_DIR/ui" run build
 echo "[2/3] Fetching Rust crates & building release binary..."
 cargo build --release --manifest-path "$ROOT_DIR/Cargo.toml"
 
-echo "[3/3] Installing binary to ~/.local/bin/ytDownloader..."
+echo "[3/3] Installing ProTube binaries to ~/.local/bin/..."
 mkdir -p "$HOME/.local/bin"
-cp "$ROOT_DIR/target/release/ytDownloader" "$HOME/.local/bin/ytDownloader"
-chmod +x "$HOME/.local/bin/ytDownloader"
+cp "$ROOT_DIR/target/release/protube" "$HOME/.local/bin/protube"
+chmod +x "$HOME/.local/bin/protube"
+
+# Optional deprecated transition alias
+cp "$ROOT_DIR/target/release/hermes" "$HOME/.local/bin/hermes"
+chmod +x "$HOME/.local/bin/hermes"
 
 echo ""
-echo "Done! Installed: $HOME/.local/bin/ytDownloader"
+echo "Done! Installed: $HOME/.local/bin/protube"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *)
@@ -49,6 +53,6 @@ case ":$PATH:" in
     ;;
 esac
 echo ""
-echo "Run terminal mode:  ytDownloader"
-echo "Run browser mode:   ytDownloader --port 5050"
-echo "Run phone/LAN mode: ytDownloader --port 5050 --lan --pin 1234"
+echo "Run terminal mode:     protube"
+echo "Run browser mode:      protube --port 5050"
+echo "Run secure phone LAN:  protube --port 5050 --lan"

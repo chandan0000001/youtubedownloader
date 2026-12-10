@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use anyhow::{bail, Result};
+use anyhow::bail;
+use anyhow::Result;
 use regex::Regex;
-use reqwest::Client;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::detector::sanitize_filename;
+use crate::detector::{sanitize_filename, validate_and_classify_input};
 use crate::models::{AppSettings, InputKind, InspectResult, SocialMediaItem};
-use crate::twitter::futures_util_helper::stream_download_file;
+use crate::net_guard::{fetch_validated_text, resolve_and_validate_url, stream_validated_to_file};
+use crate::path_guard::reserve_unique_file_path;
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
 
 static IG_POST_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -24,24 +25,25 @@ static GQL_JSON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"window\.__additionalDataLoaded\([^,]+,\s*(\{.*?\})\);"#).expect("valid regex")
 });
 
-fn http_client() -> Client {
-    Client::builder()
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .expect("reqwest client")
-}
-
 pub async fn inspect_instagram(url: &str, settings: &AppSettings) -> Result<InspectResult> {
+    let _ = validate_and_classify_input(url)?;
+    let _ = resolve_and_validate_url(url).await?;
+
     if let Some(caps) = IG_POST_RE.captures(url.trim()) {
         let kind = caps.get(1).map(|m| m.as_str()).unwrap_or("p");
         let shortcode = caps.get(2).map(|m| m.as_str()).unwrap_or("");
         if !shortcode.is_empty() {
             if let Ok(items) = extract_via_embed(shortcode, kind).await {
                 if !items.is_empty() {
-                    let thumb = items.first().and_then(|i| i.thumbnail.clone().or_else(|| {
-                        if i.kind == "photo" { Some(i.url.clone()) } else { None }
-                    }));
+                    let thumb = items.first().and_then(|i| {
+                        i.thumbnail.clone().or_else(|| {
+                            if i.kind == "photo" {
+                                Some(i.url.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    });
                     return Ok(InspectResult::Social {
                         source: InputKind::Instagram,
                         url: url.trim().to_string(),
@@ -55,7 +57,6 @@ pub async fn inspect_instagram(url: &str, settings: &AppSettings) -> Result<Insp
         }
     }
 
-    // Fallback to yt-dlp (handles Reels, videos, and cookie-authenticated posts)
     let mut args = vec!["--dump-single-json".into(), "--skip-download".into()];
     apply_cookie_args(&mut args, settings);
     args.push(url.trim().to_string());
@@ -68,7 +69,11 @@ pub async fn inspect_instagram(url: &str, settings: &AppSettings) -> Result<Insp
                 let ext = entry["ext"].as_str().unwrap_or("mp4");
                 items.push(SocialMediaItem {
                     index: i + 1,
-                    kind: if ext == "jpg" || ext == "png" || ext == "webp" { "photo".into() } else { "video".into() },
+                    kind: if ext == "jpg" || ext == "png" || ext == "webp" {
+                        "photo".into()
+                    } else {
+                        "video".into()
+                    },
                     url: u.to_string(),
                     filename: format!("ig_{}.{ext}", i + 1),
                     thumbnail: entry["thumbnail"].as_str().map(ToString::to_string),
@@ -105,18 +110,13 @@ pub async fn inspect_instagram(url: &str, settings: &AppSettings) -> Result<Insp
 }
 
 async fn extract_via_embed(shortcode: &str, kind: &str) -> Result<Vec<SocialMediaItem>> {
-    let client = http_client();
     let seg = if kind.eq_ignore_ascii_case("reel") || kind.eq_ignore_ascii_case("reels") {
         "reel"
     } else {
         "p"
     };
     let embed_url = format!("https://www.instagram.com/{seg}/{shortcode}/embed/captioned/");
-    let resp = client.get(&embed_url).send().await?;
-    if !resp.status().is_success() {
-        bail!("embed HTTP {}", resp.status());
-    }
-    let html = resp.text().await?;
+    let html = fetch_validated_text(&embed_url).await?;
     let mut items = Vec::new();
 
     if let Some(caps) = GQL_JSON_RE.captures(&html) {
@@ -200,29 +200,33 @@ pub async fn download_instagram<F>(
     dest_dir: &Path,
     settings: &AppSettings,
     cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     mut on_progress: F,
 ) -> Result<Vec<PathBuf>>
 where
     F: FnMut(YtDlpProgress),
 {
+    let _ = validate_and_classify_input(url)?;
+    let _ = resolve_and_validate_url(url).await?;
     std::fs::create_dir_all(dest_dir)?;
 
-    // Fast path for photo / carousel posts discovered via embed
     if let Some(caps) = IG_POST_RE.captures(url.trim()) {
         let kind = caps.get(1).map(|m| m.as_str()).unwrap_or("p");
         let shortcode = caps.get(2).map(|m| m.as_str()).unwrap_or("");
         if !shortcode.is_empty() {
             if let Ok(items) = extract_via_embed(shortcode, kind).await {
                 if !items.is_empty() {
-                    let client = http_client();
                     let mut saved = Vec::new();
                     let total = items.len();
                     for (idx, item) in items.into_iter().enumerate() {
-                        if *cancel_rx.borrow() {
+                        if *cancel_rx.borrow() || *shutdown_rx.borrow() {
                             bail!("Cancelled by user");
                         }
-                        let out_path = dest_dir.join(&item.filename);
-                        if stream_download_file(&client, &item.url, &out_path).await.is_ok() && out_path.exists() {
+                        let (stem, ext) = split_stem_ext(&item.filename);
+                        let out_path = reserve_unique_file_path(dest_dir, &stem, &ext)?;
+                        if stream_validated_to_file(&item.url, &out_path).await.is_ok()
+                            && out_path.exists()
+                        {
                             saved.push(out_path);
                             on_progress(YtDlpProgress {
                                 percent: (((idx + 1) as f32) / (total as f32)) * 100.0,
@@ -234,6 +238,8 @@ where
                                 stage: "downloading".into(),
                                 stream_phase: format!("Item {}/{total}", idx + 1),
                             });
+                        } else {
+                            std::fs::remove_file(&out_path).ok();
                         }
                     }
                     if !saved.is_empty() {
@@ -244,20 +250,52 @@ where
         }
     }
 
-    // Fallback: yt-dlp (great for Reels, videos, and cookie-authenticated posts)
-    let out_tmpl = dest_dir.join("ig_%(id)s_%(autonumber)s.%(ext)s");
+    let stage_dir = dest_dir.join(format!(".protube_ig_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&stage_dir)?;
+    let out_tmpl = stage_dir.join("ig_%(id)s_%(autonumber)s.%(ext)s");
     let mut args = vec!["-o".into(), out_tmpl.to_string_lossy().to_string()];
     apply_cookie_args(&mut args, settings);
     args.push(url.to_string());
-    run_ytdlp_download(&args, cancel_rx, on_progress).await?;
 
-    let files: Vec<PathBuf> = std::fs::read_dir(dest_dir)?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    if files.is_empty() {
+    let res = run_ytdlp_download(&args, &stage_dir, cancel_rx, shutdown_rx, on_progress).await;
+    if let Err(e) = res {
+        std::fs::remove_dir_all(&stage_dir).ok();
+        return Err(e);
+    }
+
+    let mut moved = Vec::new();
+    for entry in std::fs::read_dir(&stage_dir)?.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            let fname = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "ig_media.mp4".into());
+            let (stem, ext) = split_stem_ext(&fname);
+            let target = reserve_unique_file_path(dest_dir, &stem, &ext)?;
+            if std::fs::rename(&p, &target).is_err() {
+                std::fs::copy(&p, &target)?;
+            }
+            moved.push(target);
+        }
+    }
+    std::fs::remove_dir_all(&stage_dir).ok();
+
+    if moved.is_empty() {
         bail!("Instagram download produced no files (for private/login-walled posts, configure cookies in Settings)");
     }
-    Ok(files)
+    Ok(moved)
+}
+
+fn split_stem_ext(filename: &str) -> (String, String) {
+    let p = Path::new(filename);
+    let stem = p
+        .file_stem()
+        .map(|s| sanitize_filename(&s.to_string_lossy()))
+        .unwrap_or_else(|| "media".into());
+    let ext = p
+        .extension()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "mp4".into());
+    (stem, ext)
 }

@@ -8,9 +8,11 @@ import {
   Laptop,
   ListChecks,
   Lock,
+  LogOut,
   Music,
   Search,
   Settings as SettingsIcon,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Trash2,
@@ -19,23 +21,26 @@ import {
   cancelJob,
   clearHistory,
   enqueueJob,
+  getAuthStatus,
   getHealth,
   getHistory,
   getSettings,
   inspectInput,
   listJobs,
+  logoutSession,
+  pairDevice,
   saveSettings,
   subscribeJobEvents,
   UnauthorizedError,
-  verifyPin,
 } from "./api/transport";
 import { AsciiCanvas, type AsciiScene } from "./components/AsciiCanvas";
-import { HermesLogo } from "./components/HermesLogo";
 import { PlaylistPanel } from "./components/PlaylistPanel";
+import { ProTubeLogo } from "./components/ProTubeLogo";
 import { QueuePanel } from "./components/QueuePanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import type {
   AppSettings,
+  AuthStatus,
   DeliveryMode,
   HealthInfo,
   HistoryEntry,
@@ -48,7 +53,7 @@ type TabKey = "download" | "queue" | "history" | "settings";
 
 const SCENES: { id: AsciiScene; label: string }[] = [
   { id: "medusa", label: "Medusa" },
-  { id: "hermes", label: "Hermes" },
+  { id: "protube", label: "ProTube" },
   { id: "butterfly", label: "Butterfly" },
   { id: "rocket", label: "Rocket" },
 ];
@@ -57,9 +62,11 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>("download");
   const [scene, setScene] = useState<AsciiScene>("medusa");
   const [health, setHealth] = useState<HealthInfo | null>(null);
-  const [pinLocked, setPinLocked] = useState(false);
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState("");
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [pairingLocked, setPairingLocked] = useState(false);
+  const [pairingCodeInput, setPairingCodeInput] = useState("");
+  const [pairingError, setPairingError] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
 
   const [query, setQuery] = useState("");
   const [forcePlaylist, setForcePlaylist] = useState(false);
@@ -93,19 +100,24 @@ export default function App() {
       setJobs(j);
       setSettings(s);
       setHistory(h);
-      setPinLocked(false);
+      setPairingLocked(false);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        setPinLocked(true);
+        setPairingLocked(true);
       }
     }
   };
 
   useEffect(() => {
-    getHealth()
-      .then((h) => {
+    Promise.all([getHealth(), getAuthStatus()])
+      .then(([h, st]) => {
         setHealth(h);
-        loadProtectedData();
+        setAuthStatus(st);
+        if (st.auth_required && !st.authenticated) {
+          setPairingLocked(true);
+        } else {
+          loadProtectedData();
+        }
       })
       .catch(() => {
         loadProtectedData();
@@ -113,7 +125,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (pinLocked) return;
+    if (pairingLocked) return;
     const unsub = subscribeJobEvents(
       (job) => {
         setJobs((prev) => {
@@ -128,20 +140,37 @@ export default function App() {
           getHistory().then(setHistory).catch(() => {});
         }
       },
-      () => setPinLocked(true)
+      () => setPairingLocked(true)
     );
     return unsub;
-  }, [pinLocked]);
+  }, [pairingLocked]);
 
-  const handleUnlockPin = async (e: React.FormEvent) => {
+  const handlePair = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPinError("");
-    const ok = await verifyPin(pinInput.trim());
-    if (!ok) {
-      setPinError("Incorrect PIN. Check your terminal output.");
-      return;
+    setPairingError("");
+    setPairingBusy(true);
+    try {
+      await pairDevice(pairingCodeInput.trim());
+      const st = await getAuthStatus();
+      setAuthStatus(st);
+      setPairingCodeInput("");
+      await loadProtectedData();
+    } catch (err) {
+      setPairingError(
+        err instanceof Error
+          ? err.message
+          : "Invalid pairing code. Check the ProTube host terminal."
+      );
+    } finally {
+      setPairingBusy(false);
     }
-    await loadProtectedData();
+  };
+
+  const handleLogout = async () => {
+    await logoutSession().catch(() => {});
+    const st = await getAuthStatus().catch(() => null);
+    setAuthStatus(st);
+    setPairingLocked(true);
   };
 
   const handleInspect = async (e?: React.FormEvent, overrideText?: string) => {
@@ -158,7 +187,7 @@ export default function App() {
       }
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        setPinLocked(true);
+        setPairingLocked(true);
       } else {
         setInspectError(err instanceof Error ? err.message : String(err));
       }
@@ -186,41 +215,46 @@ export default function App() {
       setTab("queue");
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        setPinLocked(true);
+        setPairingLocked(true);
       } else {
         setInspectError(err instanceof Error ? err.message : String(err));
       }
     }
   };
 
-  if (pinLocked) {
+  if (pairingLocked) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 bg-black">
         <form
-          onSubmit={handleUnlockPin}
+          onSubmit={handlePair}
           className="w-full max-w-sm rounded-2xl border border-white/15 bg-black p-6 space-y-4 shadow-[0_0_40px_rgba(56,189,248,0.12)]"
         >
           <div className="flex items-center gap-2.5 text-cyan-400">
             <Lock className="w-5 h-5" />
-            <h1 className="text-lg font-semibold text-white">LAN Access PIN</h1>
+            <h1 className="text-lg font-semibold text-white">
+              ProTube Device Pairing
+            </h1>
           </div>
           <p className="text-xs text-zinc-400">
-            Enter the PIN shown in your Arch terminal to control Hermes ytDownloader.
+            Enter the short-lived pairing code printed in your ProTube host terminal to start an encrypted session.
           </p>
           <input
-            type="password"
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value)}
-            placeholder="Enter PIN"
+            type="text"
+            value={pairingCodeInput}
+            onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
+            placeholder="8-character pairing code"
             autoFocus
-            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-white/15 text-white focus:outline-none focus:border-cyan-500"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-white/15 font-mono tracking-widest text-white focus:outline-none focus:border-cyan-500"
           />
-          {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
+          {pairingError && (
+            <p className="text-xs text-rose-400">{pairingError}</p>
+          )}
           <button
             type="submit"
-            className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-sm font-medium text-white transition cursor-pointer"
+            disabled={pairingBusy || !pairingCodeInput.trim()}
+            className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-sm font-medium text-white transition cursor-pointer"
           >
-            Unlock
+            {pairingBusy ? "Pairing..." : "Pair Device"}
           </button>
         </form>
       </div>
@@ -232,44 +266,73 @@ export default function App() {
   return (
     <div className="min-h-screen bg-black text-zinc-100">
       <div className="max-w-4xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4">
-        {/* Header with Hermes Animated ASCII Logo + Navigation */}
+        {/* Header with ProTube Animated ASCII Logo + Navigation */}
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <HermesLogo />
+          <ProTubeLogo />
 
-          <nav className="flex items-center gap-1 rounded-xl bg-zinc-950 p-1 border border-white/10 overflow-x-auto">
-            {(
-              [
-                { id: "download", label: "Download", icon: Sparkles },
-                {
-                  id: "queue",
-                  label:
-                    activeJobs.length > 0
-                      ? `Queue (${activeJobs.length})`
-                      : "Queue",
-                  icon: ListChecks,
-                },
-                { id: "history", label: "History", icon: History },
-                { id: "settings", label: "Settings", icon: SettingsIcon },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
+          <div className="flex items-center gap-2">
+            <nav className="flex items-center gap-1 rounded-xl bg-zinc-950 p-1 border border-white/10 overflow-x-auto">
+              {(
+                [
+                  { id: "download", label: "Download", icon: Sparkles },
+                  {
+                    id: "queue",
+                    label:
+                      activeJobs.length > 0
+                        ? `Queue (${activeJobs.length})`
+                        : "Queue",
+                    icon: ListChecks,
+                  },
+                  { id: "history", label: "History", icon: History },
+                  { id: "settings", label: "Settings", icon: SettingsIcon },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition whitespace-nowrap cursor-pointer ${
+                    tab === id
+                      ? "bg-gradient-to-r from-cyan-600 to-indigo-600 text-white"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {authStatus?.auth_required && (
               <button
-                key={id}
                 type="button"
-                onClick={() => setTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition whitespace-nowrap cursor-pointer ${
-                  tab === id
-                    ? "bg-gradient-to-r from-cyan-600 to-indigo-600 text-white"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
+                onClick={handleLogout}
+                title="Lock / Logout this paired session"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-950 border border-white/10 text-xs text-zinc-400 hover:text-rose-300 hover:border-rose-500/30 transition cursor-pointer"
               >
-                <Icon className="w-3.5 h-3.5" />
-                {label}
+                <LogOut className="w-3.5 h-3.5" />
               </button>
-            ))}
-          </nav>
+            )}
+          </div>
         </header>
 
-        {/* Animated Colored ASCII Glyph Stage (inspired by newX/) */}
+        {/* Security status banner in LAN mode */}
+        {health?.lan_mode && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-950/90 px-3.5 py-2 text-[11px] text-zinc-400">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck
+                className={`w-3.5 h-3.5 ${
+                  health.tls_enabled ? "text-emerald-400" : "text-amber-400"
+                }`}
+              />
+              {health.tls_enabled
+                ? "Encrypted LAN HTTPS + Session Pairing Active"
+                : "Insecure LAN HTTP Mode (explicitly enabled) + Session Pairing Active"}
+            </span>
+          </div>
+        )}
+
+        {/* Animated Colored ASCII Glyph Stage */}
         <div className="relative h-44 sm:h-52 rounded-2xl border border-white/10 bg-black overflow-hidden shadow-[0_0_50px_rgba(56,189,248,0.08)]">
           <AsciiCanvas
             scene={scene}
@@ -302,18 +365,12 @@ export default function App() {
             <div>
               {!health.ytdlp_ok && (
                 <p>
-                  <strong>yt-dlp</strong> was not found in PATH. Install on Arch:{" "}
-                  <code className="px-1 py-0.5 rounded bg-black">
-                    sudo pacman -S yt-dlp
-                  </code>
+                  <strong>yt-dlp</strong> was not found in PATH.
                 </p>
               )}
               {!health.ffmpeg_ok && (
                 <p>
-                  <strong>ffmpeg</strong> was not found in PATH. Install on Arch:{" "}
-                  <code className="px-1 py-0.5 rounded bg-black">
-                    sudo pacman -S ffmpeg
-                  </code>
+                  <strong>ffmpeg</strong> was not found in PATH.
                 </p>
               )}
             </div>

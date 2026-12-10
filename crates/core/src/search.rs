@@ -36,7 +36,10 @@ pub async fn search_youtube(
         if id.is_empty() {
             continue;
         }
-        let title = entry["title"].as_str().unwrap_or("Unknown Track").to_string();
+        let title = entry["title"]
+            .as_str()
+            .unwrap_or("Unknown Track")
+            .to_string();
         let duration_seconds = entry["duration"].as_f64().map(|d| d.max(0.0) as u64);
         let thumbnail = entry["thumbnails"]
             .as_array()

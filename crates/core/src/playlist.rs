@@ -4,12 +4,16 @@ use std::sync::Arc;
 use anyhow::{bail, Result};
 use tokio::sync::{watch, Mutex, Semaphore};
 
-use crate::detector::{format_duration, sanitize_filename};
+use crate::detector::{format_duration, sanitize_filename, validate_and_classify_input};
 use crate::models::{AppSettings, DownloadMediaType, InspectResult, PlaylistItem};
+use crate::net_guard::resolve_and_validate_url;
 use crate::youtube::{default_audio_options, download_youtube_media};
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_json};
 
 pub async fn inspect_playlist(url: &str, settings: &AppSettings) -> Result<InspectResult> {
+    let _ = validate_and_classify_input(url)?;
+    let _ = resolve_and_validate_url(url).await?;
+
     let mut args = vec![
         "--flat-playlist".into(),
         "--dump-single-json".into(),
@@ -122,6 +126,7 @@ pub struct PlaylistProgress {
     pub eta: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn download_playlist_items<F>(
     playlist_title: &str,
     items: Vec<PlaylistItem>,
@@ -131,6 +136,7 @@ pub async fn download_playlist_items<F>(
     base_dest_dir: &Path,
     settings: &AppSettings,
     cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     on_progress: F,
 ) -> Result<Vec<PathBuf>>
 where
@@ -155,7 +161,7 @@ where
     let mut handles = Vec::with_capacity(total);
     for (pos, item) in items.into_iter().enumerate() {
         let permit = sem.clone().acquire_owned().await?;
-        if *cancel_rx.borrow() {
+        if *cancel_rx.borrow() || *shutdown_rx.borrow() {
             drop(permit);
             bail!("Cancelled by user");
         }
@@ -165,6 +171,7 @@ where
         let qual = quality.map(ToString::to_string);
         let cfg = settings.clone();
         let cancel_clone = cancel_rx.clone();
+        let shutdown_clone = shutdown_rx.clone();
         let completed_ref = completed.clone();
         let files_ref = downloaded_files.clone();
         let cb_ref = cb.clone();
@@ -186,9 +193,11 @@ where
                 Some(&prefix),
                 &cfg,
                 cancel_clone,
+                shutdown_clone,
                 move |p| {
                     let done_now = completed_inner.try_lock().map(|g| *g).unwrap_or(0);
-                    let overall = (((done_now as f32) + (p.percent / 100.0)) / (total as f32)) * 100.0;
+                    let overall =
+                        (((done_now as f32) + (p.percent / 100.0)) / (total as f32)) * 100.0;
                     cb_inner(PlaylistProgress {
                         completed: done_now,
                         total,

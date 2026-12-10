@@ -1,0 +1,653 @@
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
+
+use axum::body::Body;
+use axum::extract::{Extension, Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as HyperBuilder;
+use hyper_util::service::TowerToHyperService;
+use protube_core::ffmpeg::check_ffmpeg_available;
+use protube_core::models::{AppSettings, DownloadRequest};
+use protube_core::queue::QueueFullError;
+use protube_core::ytdlp::check_ytdlp_available;
+use protube_core::ProTubeEngine;
+use rust_embed::RustEmbed;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncSeekExt;
+use tokio_rustls::TlsAcceptor;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower::ServiceExt;
+
+use crate::auth::{
+    auth_middleware, extract_session_cookie, AuthManager, AuthMiddlewareState, PeerAddr,
+};
+use crate::range::{evaluate_range_headers, GuardedFileStream, RangeDecision};
+use crate::tls::load_or_generate_tls_config;
+
+#[derive(RustEmbed)]
+#[folder = "../../ui/dist"]
+struct EmbeddedUi;
+
+#[derive(Clone)]
+pub struct WebState {
+    pub engine: ProTubeEngine,
+    pub auth: AuthManager,
+    pub lan_mode: bool,
+    pub allow_remote_settings: bool,
+}
+
+#[derive(Deserialize)]
+struct InspectBody {
+    input: String,
+    #[serde(default)]
+    force_playlist: bool,
+}
+
+#[derive(Deserialize)]
+struct PairBody {
+    pairing_code: String,
+}
+
+#[derive(Serialize)]
+struct HealthResp {
+    ok: bool,
+    app: &'static str,
+    ytdlp_ok: bool,
+    ffmpeg_ok: bool,
+    auth_required: bool,
+    tls_enabled: bool,
+    lan_mode: bool,
+}
+
+#[derive(Serialize)]
+struct AuthStatusResp {
+    auth_required: bool,
+    authenticated: bool,
+    csrf_token: Option<String>,
+    tls_enabled: bool,
+    lan_mode: bool,
+}
+
+pub struct ServerOptions {
+    pub port: u16,
+    pub lan_mode: bool,
+    pub pairing_code: Option<String>,
+    pub auto_open: bool,
+    pub allow_insecure_http: bool,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub allow_remote_settings: bool,
+}
+
+pub fn build_app_router(state: WebState) -> Router {
+    let mw_state = AuthMiddlewareState {
+        auth: state.auth.clone(),
+    };
+
+    let api_router = Router::new()
+        .route("/health", get(api_health))
+        .route("/auth/status", get(api_auth_status))
+        .route("/auth/pair", post(api_auth_pair))
+        .route("/auth/logout", post(api_auth_logout))
+        .route("/auth/revoke-all", post(api_auth_revoke_all))
+        .route("/auth/pairing-code", post(api_rotate_pairing_code))
+        .route("/inspect", post(api_inspect))
+        .route("/jobs", get(api_list_jobs).post(api_enqueue_job))
+        .route("/jobs/{id}", delete(api_cancel_job))
+        .route(
+            "/jobs/{id}/file",
+            get(api_download_job_file).head(api_head_job_file),
+        )
+        .route("/events", get(api_events))
+        .route("/settings", get(api_get_settings).put(api_save_settings))
+        .route("/history", get(api_get_history).delete(api_clear_history))
+        .layer(middleware::from_fn_with_state(mw_state, auth_middleware));
+
+    Router::new()
+        .nest("/api", api_router)
+        .fallback(serve_ui)
+        .with_state(state)
+}
+
+pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::Result<()> {
+    let lan_ip: Option<IpAddr> = if opts.lan_mode {
+        local_ip_address::local_ip().ok()
+    } else {
+        None
+    };
+
+    let use_tls = opts.lan_mode && !opts.allow_insecure_http;
+    let tls_material = if use_tls || (opts.tls_cert.is_some() && opts.tls_key.is_some()) {
+        Some(load_or_generate_tls_config(
+            opts.tls_cert.as_deref(),
+            opts.tls_key.as_deref(),
+            lan_ip,
+        )?)
+    } else {
+        None
+    };
+
+    let tls_enabled = tls_material.is_some();
+    let auth_required = opts.lan_mode || opts.pairing_code.is_some();
+    let auth = AuthManager::new(auth_required, tls_enabled, opts.pairing_code);
+
+    let state = WebState {
+        engine: engine.clone(),
+        auth: auth.clone(),
+        lan_mode: opts.lan_mode,
+        allow_remote_settings: opts.allow_remote_settings,
+    };
+
+    let app = build_app_router(state);
+    let bind_ip = if opts.lan_mode {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    let addr: SocketAddr = format!("{bind_ip}:{}", opts.port).parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+
+    let scheme = if tls_enabled { "https" } else { "http" };
+    let local_url = format!("{scheme}://127.0.0.1:{}", opts.port);
+
+    println!("\n\x1b[40;97m  ▄███▄   ▄█▄   ▄███▄    ProTube // Website & Mobile Mode     \x1b[0m");
+    println!("\x1b[40;90m   ▀█████▄███▄█████▀     Secure Terminal · Browser · LAN      \x1b[0m\n");
+    println!("Local URL: {local_url}");
+
+    if opts.lan_mode {
+        if let Some(ip) = lan_ip {
+            let lan_url = format!("{scheme}://{ip}:{}", opts.port);
+            println!("Phone/LAN URL: {lan_url}");
+            println!("\nScan with your phone camera:");
+            qr2term::print_qr(&lan_url).ok();
+        }
+        if opts.allow_insecure_http {
+            eprintln!(
+                "SECURITY WARNING: Running LAN mode over unencrypted HTTP (--allow-insecure-http). Credentials and media transfers are not encrypted on your Wi-Fi!"
+            );
+        } else if let Some(mat) = &tls_material {
+            println!("LAN HTTPS Certificate: {:?}", mat.cert_path);
+            println!("SHA-256 Fingerprint:   {}", mat.sha256_fingerprint);
+        }
+        let (code, ttl) = auth.current_pairing_code_for_terminal();
+        println!("Device Pairing Code:   {code}  (expires in {ttl}s, single-use)");
+    } else if auth_required {
+        let (code, ttl) = auth.current_pairing_code_for_terminal();
+        println!("Pairing Code:          {code}  (expires in {ttl}s)");
+    }
+    println!("Press Ctrl+C to stop.\n");
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+
+    if opts.auto_open {
+        let open_url = local_url.clone();
+        std::thread::spawn(move || {
+            let _ = open::that(open_url);
+        });
+    }
+
+    let acceptor = tls_material.map(|m| TlsAcceptor::from(m.server_config));
+    let shutdown_engine = engine.clone();
+
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("\nShutting down ProTube cleanly...");
+                shutdown_engine.trigger_shutdown();
+                break;
+            }
+            accepted = listener.accept() => {
+                let (stream, peer_addr) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        tracing::warn!("TCP accept error: {err}");
+                        continue;
+                    }
+                };
+                let app_clone = app.clone();
+                let acceptor_clone = acceptor.clone();
+                tokio::spawn(async move {
+                    let svc = app_clone.map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
+                        req.extensions_mut().insert(PeerAddr(peer_addr));
+                        req
+                    });
+                    let hyper_svc = TowerToHyperService::new(svc);
+                    let builder = HyperBuilder::new(TokioExecutor::new());
+
+                    if let Some(tls) = acceptor_clone {
+                        match tls.accept(stream).await {
+                            Ok(tls_stream) => {
+                                let io = TokioIo::new(tls_stream);
+                                if let Err(e) = builder.serve_connection_with_upgrades(io, hyper_svc).await {
+                                    tracing::debug!("HTTPS connection closed: {e}");
+                                }
+                            }
+                            Err(e) => {
+                                tracing::debug!("TLS handshake failed from {}: {e}", peer_addr.ip());
+                            }
+                        }
+                    } else {
+                        let io = TokioIo::new(stream);
+                        if let Err(e) = builder.serve_connection_with_upgrades(io, hyper_svc).await {
+                            tracing::debug!("HTTP connection closed: {e}");
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
+    let (ytdlp_ok, ffmpeg_ok) = tokio::join!(check_ytdlp_available(), check_ffmpeg_available());
+    Json(HealthResp {
+        ok: true,
+        app: "ProTube",
+        ytdlp_ok,
+        ffmpeg_ok,
+        auth_required: state.auth.is_auth_required(),
+        tls_enabled: state.auth.is_tls_enabled(),
+        lan_mode: state.lan_mode,
+    })
+}
+
+async fn api_auth_status(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+) -> Json<AuthStatusResp> {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    let required = state.auth.is_auth_required() || !peer_loopback;
+
+    let session = extract_session_cookie(&headers).and_then(|t| state.auth.validate_session(&t));
+
+    Json(AuthStatusResp {
+        auth_required: required,
+        authenticated: !required || session.is_some(),
+        csrf_token: session.map(|s| s.csrf_token),
+        tls_enabled: state.auth.is_tls_enabled(),
+        lan_mode: state.lan_mode,
+    })
+}
+
+async fn api_auth_pair(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(body): Json<PairBody>,
+) -> Response {
+    match state.auth.attempt_pair(peer_addr.ip(), &body.pairing_code) {
+        Ok(session) => {
+            if state.lan_mode {
+                let (next_code, ttl) = state.auth.current_pairing_code_for_terminal();
+                println!(
+                    "Device paired from {}. Next pairing code: {next_code} ({ttl}s)",
+                    peer_addr.ip()
+                );
+            }
+            let cookie = state.auth.session_cookie_header(&session.token, false);
+            let mut resp = Json(serde_json::json!({
+                "authenticated": true,
+                "csrf_token": session.csrf_token,
+            }))
+            .into_response();
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err((status, msg, retry_after)) => {
+            let mut resp = err_resp(status, msg);
+            if let Some(secs) = retry_after {
+                if let Ok(val) = HeaderValue::from_str(&secs.to_string()) {
+                    resp.headers_mut().insert(header::RETRY_AFTER, val);
+                }
+            }
+            resp
+        }
+    }
+}
+
+async fn api_auth_logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    if let Some(token) = extract_session_cookie(&headers) {
+        state.auth.revoke_session(&token);
+    }
+    let clear_cookie = state.auth.session_cookie_header("", true);
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn api_auth_revoke_all(State(state): State<WebState>) -> Response {
+    let revoked = state.auth.revoke_all_sessions();
+    let clear_cookie = state.auth.session_cookie_header("", true);
+    let mut resp = Json(serde_json::json!({ "revoked": revoked })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn api_rotate_pairing_code(State(state): State<WebState>) -> Response {
+    let (code, ttl) = state.auth.rotate_pairing_code();
+    println!("Rotated device pairing code: {code} (expires in {ttl}s)");
+    Json(serde_json::json!({
+        "rotated": true,
+        "expires_in_secs": ttl,
+    }))
+    .into_response()
+}
+
+async fn api_inspect(State(state): State<WebState>, Json(body): Json<InspectBody>) -> Response {
+    match state.engine.inspect(&body.input, body.force_playlist).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn api_list_jobs(State(state): State<WebState>) -> Response {
+    Json(state.engine.list_jobs().await).into_response()
+}
+
+async fn api_enqueue_job(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(req): Json<DownloadRequest>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if !peer_loopback && !state.auth.check_job_submission_rate(peer_addr.ip()) {
+        return err_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Job submission rate limit exceeded. Wait a moment before queuing more downloads.",
+        );
+    }
+
+    let enqueue_res = if peer_loopback && !state.lan_mode {
+        state.engine.enqueue(req).await
+    } else {
+        state.engine.enqueue_remote(req).await
+    };
+
+    match enqueue_res {
+        Ok(job) => Json(job).into_response(),
+        Err(e) => {
+            if e.downcast_ref::<QueueFullError>().is_some() {
+                err_resp(StatusCode::TOO_MANY_REQUESTS, e.to_string())
+            } else {
+                err_resp(StatusCode::BAD_REQUEST, e.to_string())
+            }
+        }
+    }
+}
+
+async fn api_cancel_job(State(state): State<WebState>, AxumPath(id): AxumPath<String>) -> Response {
+    let cancelled = state.engine.cancel_job(&id).await;
+    Json(serde_json::json!({ "cancelled": cancelled })).into_response()
+}
+
+async fn api_events(State(state): State<WebState>) -> Response {
+    let rx = state.engine.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(ev) => match serde_json::to_string(&ev) {
+            Ok(json) => Some(Ok::<Event, std::convert::Infallible>(
+                Event::default().data(json),
+            )),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn api_head_job_file(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    serve_job_file_inner(state, headers, id, Method::HEAD).await
+}
+
+async fn api_download_job_file(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    serve_job_file_inner(state, headers, id, Method::GET).await
+}
+
+async fn serve_job_file_inner(
+    state: WebState,
+    headers: HeaderMap,
+    id: String,
+    method: Method,
+) -> Response {
+    let Some(job) = state.engine.get_job(&id).await else {
+        return err_resp(StatusCode::NOT_FOUND, "Job not found");
+    };
+    let Some(first) = job.files.first() else {
+        return err_resp(StatusCode::NOT_FOUND, "No file available for this job");
+    };
+
+    let file_path = PathBuf::from(&first.path);
+    if !file_path.exists() {
+        return err_resp(StatusCode::GONE, "Temporary file expired or removed");
+    }
+
+    // Acquire lifecycle transfer guard BEFORE opening/serving so cleanup cannot reap during transfer
+    let transfer_guard = if job.delivery == protube_core::models::DeliveryMode::SendToDevice {
+        match state.engine.acquire_transfer(&id, &file_path) {
+            Ok(g) => Some(g),
+            Err(e) => return err_resp(StatusCode::GONE, e.to_string()),
+        }
+    } else {
+        None
+    };
+
+    let Ok(mut file) = tokio::fs::File::open(&file_path).await else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Failed to open file");
+    };
+    let Ok(meta) = file.metadata().await else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Failed to stat file");
+    };
+    let total_len = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let etag = format!("\"{}-{total_len}-{mtime_secs}\"", job.id);
+    let last_modified = DateTime::<Utc>::from_timestamp(mtime_secs as i64, 0)
+        .unwrap_or_else(Utc::now)
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
+
+    let mime = mime_guess::from_path(&file_path)
+        .first_or_octet_stream()
+        .to_string();
+    let safe_name = first.name.replace(['"', '\r', '\n'], "");
+
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let if_range_hdr = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok());
+    let decision =
+        evaluate_range_headers(range_hdr, if_range_hdr, &etag, &last_modified, total_len);
+
+    match decision {
+        RangeDecision::Unsatisfiable => Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .header(header::ETAG, etag)
+            .header(header::LAST_MODIFIED, last_modified)
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response()),
+
+        RangeDecision::Full => {
+            let builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, total_len.to_string())
+                .header(header::ETAG, etag)
+                .header(header::LAST_MODIFIED, last_modified)
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{safe_name}\""),
+                );
+
+            if method == Method::HEAD {
+                return builder
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+
+            let body = if let Some(guard) = transfer_guard {
+                let stream = GuardedFileStream::new(file, guard, state.engine.clone(), id);
+                Body::from_stream(stream)
+            } else {
+                let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+                Body::from_stream(stream)
+            };
+            builder
+                .body(body)
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+
+        RangeDecision::Single { start, end } => {
+            let content_len = end - start + 1;
+            let builder = Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, content_len.to_string())
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{total_len}"),
+                )
+                .header(header::ETAG, etag)
+                .header(header::LAST_MODIFIED, last_modified)
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{safe_name}\""),
+                );
+
+            if method == Method::HEAD {
+                return builder
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+
+            if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+
+            let limited = tokio::io::AsyncReadExt::take(file, content_len);
+            let body = if let Some(guard) = transfer_guard {
+                let stream = GuardedFileStream::new(limited, guard, state.engine.clone(), id);
+                Body::from_stream(stream)
+            } else {
+                let stream = tokio_util::io::ReaderStream::with_capacity(limited, 64 * 1024);
+                Body::from_stream(stream)
+            };
+            builder
+                .body(body)
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+    }
+}
+
+async fn api_get_settings(State(state): State<WebState>) -> Response {
+    match state.engine.get_settings() {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_save_settings(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(mut settings): Json<AppSettings>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if (!peer_loopback || state.lan_mode) && !state.allow_remote_settings {
+        // Preserve host-controlled filesystem paths when settings are updated remotely
+        if let Ok(existing) = state.engine.get_settings() {
+            settings.output_dir = existing.output_dir;
+            settings.cookie_file_path = existing.cookie_file_path;
+            settings.cookie_source = existing.cookie_source;
+        }
+    }
+
+    match state.engine.save_settings(settings).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn api_get_history(State(state): State<WebState>) -> Response {
+    match state.engine.list_history(100) {
+        Ok(h) => Json(h).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_clear_history(State(state): State<WebState>) -> Response {
+    match state.engine.clear_history() {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn serve_ui(uri: axum::http::Uri) -> Response {
+    let raw_path = uri.path().trim_start_matches('/');
+    let path = if raw_path.is_empty() {
+        "index.html"
+    } else {
+        raw_path
+    };
+
+    if let Some(file) = EmbeddedUi::get(path) {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        return (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(mime.as_ref()).unwrap(),
+            )],
+            file.data,
+        )
+            .into_response();
+    }
+
+    if let Some(index) = EmbeddedUi::get("index.html") {
+        return (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            )],
+            index.data,
+        )
+            .into_response();
+    }
+
+    (StatusCode::NOT_FOUND, "UI assets not built yet").into_response()
+}

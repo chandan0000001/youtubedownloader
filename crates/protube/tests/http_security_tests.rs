@@ -1,0 +1,327 @@
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use protube::auth::{AuthManager, PeerAddr};
+use protube::web::{build_app_router, WebState};
+use protube_core::cleanup::CleanupManager;
+use protube_core::models::{
+    DeliveryMode, DownloadMediaType, InputKind, JobFile, JobRecord, JobStatus,
+};
+use protube_core::store::Store;
+use protube_core::ProTubeEngine;
+use tower::ServiceExt;
+
+fn test_engine(tmp: &std::path::Path) -> ProTubeEngine {
+    let store = Store::open(&tmp.join("db.sqlite")).unwrap();
+    let mut cfg = store.get_settings().unwrap();
+    cfg.output_dir = tmp.join("downloads").to_string_lossy().to_string();
+    store.save_settings(cfg).unwrap();
+
+    let cleanup =
+        CleanupManager::with_limits(Some(tmp.join("tmp")), Duration::from_secs(60), 1024 * 1024);
+    ProTubeEngine::with_parts(store, cleanup)
+}
+
+#[tokio::test]
+async fn test_lan_auth_pairing_csrf_origin_logout_and_path_guards() {
+    let tmp = std::env::temp_dir().join(format!(
+        "protube_http_{}",
+        protube::auth::generate_random_hex(8)
+    ));
+    let engine = test_engine(&tmp);
+    let auth = AuthManager::new(true, true, Some("PAIRCODE1".into()));
+
+    let app = build_app_router(WebState {
+        engine: engine.clone(),
+        auth: auth.clone(),
+        lan_mode: true,
+        allow_remote_settings: false,
+    });
+
+    let remote_peer = PeerAddr(SocketAddr::new(IpAddr::from([192, 168, 1, 55]), 51234));
+
+    // 1. Unauthorized LAN access must fail with 401
+    let mut req = Request::builder()
+        .uri("/api/jobs")
+        .header(header::HOST, "192.168.1.10:5050")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Query credentials must be rejected (400)
+    let mut req = Request::builder()
+        .uri("/api/jobs?pin=PAIRCODE1")
+        .header(header::HOST, "192.168.1.10:5050")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Cross-origin request must be rejected (403)
+    let mut req = Request::builder()
+        .uri("/api/jobs")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://evil.attacker")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 4. Pair with valid code -> receives HttpOnly session cookie + csrf_token
+    let mut pair_req = Request::builder()
+        .method("POST")
+        .uri("/api/auth/pair")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"pairing_code":"PAIRCODE1"}"#))
+        .unwrap();
+    pair_req.extensions_mut().insert(remote_peer);
+    let pair_resp = app.clone().oneshot(pair_req).await.unwrap();
+    assert_eq!(pair_resp.status(), StatusCode::OK);
+
+    let set_cookie = pair_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Secure"));
+    let cookie_kv = set_cookie.split(';').next().unwrap().to_string();
+
+    let body_bytes = axum::body::to_bytes(pair_resp.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    let csrf = parsed["csrf_token"].as_str().unwrap().to_string();
+
+    // 5. Authenticated GET succeeds
+    let mut req = Request::builder()
+        .uri("/api/jobs")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 6. Mutating POST without CSRF token is rejected (403)
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/jobs")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","source":"youtube_video","media_type":"video","format":"720p","delivery":"save_to_pc","output_dir":"/etc"}"#,
+        ))
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 7. Mutating POST WITH CSRF attempting remote output_dir escape is rejected (400)
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/jobs")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .header("x-protube-csrf", &csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","source":"youtube_video","media_type":"video","format":"720p","delivery":"save_to_pc","output_dir":"/etc"}"#,
+        ))
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 8. Logout revokes session -> subsequent GET returns 401
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/auth/logout")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .header("x-protube-csrf", &csrf)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let mut req = Request::builder()
+        .uri("/api/jobs")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::COOKIE, &cookie_kv)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(remote_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    engine.trigger_shutdown();
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+#[tokio::test]
+async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
+    let tmp = std::env::temp_dir().join(format!(
+        "protube_range_{}",
+        protube::auth::generate_random_hex(8)
+    ));
+    let engine = test_engine(&tmp);
+    let auth = AuthManager::new(false, false, None);
+
+    let jdir = engine.cleanup.create_job_dir("rjob1").unwrap();
+    let fpath = jdir.join("sample.bin");
+    let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"; // 36 bytes
+    std::fs::write(&fpath, payload).unwrap();
+    engine
+        .cleanup
+        .mark_download_ready("rjob1", payload.len() as u64);
+
+    engine
+        .queue
+        .insert_job_for_test(JobRecord {
+            id: "rjob1".into(),
+            title: "sample".into(),
+            url: "https://youtu.be/abc".into(),
+            source: InputKind::YoutubeVideo,
+            media_type: DownloadMediaType::Video,
+            format: "720p".into(),
+            delivery: DeliveryMode::SendToDevice,
+            status: JobStatus::Completed,
+            progress_percent: 100.0,
+            downloaded_bytes: Some(36),
+            total_bytes: Some(36),
+            remaining_bytes: Some(0),
+            stream_phase: None,
+            speed: None,
+            eta: None,
+            item_current: None,
+            item_total: None,
+            queue_position: None,
+            message: None,
+            output_dir: jdir.to_string_lossy().to_string(),
+            files: vec![JobFile {
+                name: "sample.bin".into(),
+                path: fpath.to_string_lossy().to_string(),
+                size_bytes: 36,
+            }],
+            download_file_name: Some("sample.bin".into()),
+            error: None,
+            created_at: "".into(),
+            updated_at: "".into(),
+        })
+        .await;
+
+    let app = build_app_router(WebState {
+        engine: engine.clone(),
+        auth,
+        lan_mode: false,
+        allow_remote_settings: false,
+    });
+    let local_peer = PeerAddr(SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 50001));
+
+    // 1. HEAD request returns 200 OK with Accept-Ranges and Content-Length: 36
+    let mut req = Request::builder()
+        .method(Method::HEAD)
+        .uri("/api/jobs/rjob1/file")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "36");
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Partial byte range bytes=0-9
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::RANGE, "bytes=0-9")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_RANGE).unwrap(),
+        "bytes 0-9/36"
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert_eq!(&body[..], b"0123456789");
+
+    // 3. Suffix range bytes=-6
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::RANGE, "bytes=-6")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_RANGE).unwrap(),
+        "bytes 30-35/36"
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert_eq!(&body[..], b"UVWXYZ");
+
+    // 4. Unsatisfiable range -> 416 Range Not Satisfiable
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::RANGE, "bytes=999-")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_RANGE).unwrap(),
+        "bytes */36"
+    );
+
+    // 5. If-Range mismatch -> returns full 200 OK; matching -> 206 Partial Content
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::RANGE, "bytes=0-4")
+        .header(header::IF_RANGE, "\"stale-etag\"")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let mut req = Request::builder()
+        .uri("/api/jobs/rjob1/file")
+        .header(header::RANGE, "bytes=0-4")
+        .header(header::IF_RANGE, &etag)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(local_peer);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+
+    engine.trigger_shutdown();
+    std::fs::remove_dir_all(&tmp).ok();
+}

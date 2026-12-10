@@ -1,71 +1,79 @@
-# Architecture, Implementation & Usage Guide
+# ProTube Architecture, Security & Usage Guide
 
-## 1. Repository Layout
+## 1. Workspace Structure
 
 ```text
 youtubedownloader/
-├── Cargo.toml                  # Cargo workspace (crates/core, crates/ytDownloader)
-├── install.sh                  # Dependency downloader + release installer
+├── Cargo.toml                  # Cargo workspace (crates/core, crates/protube)
+├── install.sh / uninstall.sh   # Linux & macOS installer/uninstaller
+├── install.ps1 / uninstall.ps1 # Windows PowerShell installer/uninstaller
 ├── assets/                     # Motion graphics (workflow-motion.gif, terminal-demo.gif, browser-ascii.gif)
 ├── crates/
-│   ├── core/                   # Reusable media & download engine (`mediahub-core`)
+│   ├── core/ (`protube-core`)
 │   │   └── src/
-│   │       ├── detector.rs     # URL classifier (YT, Playlist, YT Music, IG, X) + index range parser
-│   │       ├── youtube.rs      # Single video & audio extraction + resolution-tagged naming
-│   │       ├── playlist.rs     # Flat playlist inspection + concurrent batch downloader
-│   │       ├── search.rs       # `ytsearch` music & video search
-│   │       ├── instagram.rs    # Embed/GraphQL JSON extractor + yt-dlp fallback
-│   │       ├── twitter.rs      # vxtwitter/fxtwitter JSON API + yt-dlp fallback
-│   │       ├── ytdlp.rs        # Subprocess runner + DL_PROG byte telemetry parser
-│   │       ├── ffmpeg.rs       # FFmpeg wrapper + MP3/M4A cover art tagging
-│   │       ├── queue.rs        # Tokio Semaphore worker pool + ZIP bundling for SendToDevice
-│   │       ├── cleanup.rs      # Temp job dir manager + 30-min stale TTL reaper
-│   │       └── store.rs        # SQLite persistence (~/.local/share/ytDownloader/db.sqlite)
-│   └── ytDownloader/           # Single binary CLI + Axum web server
+│   │       ├── detector.rs     # Strict URL parsing, exact/bounded host matching, filename sanitization
+│   │       ├── net_guard.rs    # SSRF IP/hostname checks, DNS pinning, validated redirect hops
+│   │       ├── path_guard.rs   # Remote vs local output_dir isolation, symlink escape & reserved-name guards
+│   │       ├── migration.rs    # Safe idempotent legacy Hermes/ytDownloader -> ProTube DB migration
+│   │       ├── process.rs      # Process-group (Unix) & Job Object (Windows) lifecycle + bounded stdio
+│   │       ├── queue.rs        # Single authoritative dynamic scheduler + bounded pending queue
+│   │       ├── cleanup.rs      # TransferGuard refcounted lifecycle cleanup + storage cap eviction
+│   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + atomic collision-safe naming
+│   │       ├── playlist.rs     # Flat playlist inspection & concurrent batch downloader
+│   │       ├── search.rs       # ytsearch lookup
+│   │       ├── instagram.rs    # Validated embed/GraphQL JSON + yt-dlp fallback
+│   │       ├── twitter.rs      # Validated vxtwitter/fxtwitter JSON + yt-dlp fallback
+│   │       ├── ytdlp.rs        # yt-dlp runner (--proto -all,http,https, --no-exec, DL_PROG telemetry)
+│   │       ├── ffmpeg.rs       # Bounded FFmpeg execution & cover-art tagging
+│   │       └── store.rs        # SQLite settings & persistent history
+│   └── protube/ (`protube` + deprecated `hermes` alias)
 │       └── src/
-│           ├── main.rs         # Clap CLI router (Terminal vs --port Web mode)
-│           ├── cli.rs          # Interactive terminal UI + MultiProgress byte HUD
-│           ├── ascii_art.rs    # Hermes banner + black 01 binary glyph animation
-│           └── web.rs          # Axum HTTP API, SSE events, HTTP Range streaming, QR + PIN
-└── ui/                         # React + TypeScript + Vite + Tailwind web/mobile UI
-    └── src/
-        ├── api/transport.ts    # HTTP fetch + EventSource SSE client
-        ├── components/
-        │   ├── HermesLogo.tsx  # Animated winged Hermes ASCII emblem
-        │   ├── AsciiCanvas.tsx # 4 colored ASCII glyph scenes (Medusa, Hermes, Butterfly, Rocket)
-        │   ├── PlaylistPanel.tsx
-        │   ├── QueuePanel.tsx
-        │   └── SettingsPanel.tsx
-        └── App.tsx
+│           ├── auth.rs         # Pairing codes, sessions, constant-time compare, brute-force & CSRF middleware
+│           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint
+│           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
+│           ├── web.rs          # Axum HTTP/HTTPS router, SSE stream, and Range file delivery
+│           ├── cli.rs          # Interactive terminal UI + MultiProgress byte telemetry HUD
+│           └── ascii_art.rs    # ProTube terminal banner + black 01 binary glyph animation
+└── ui/                         # React + TypeScript + Vite + Tailwind browser/mobile UI
 ```
 
 ---
 
-## 2. How Each Feature Is Implemented
+## 2. Security Architecture
 
-### Byte-Level Progress Telemetry
-`crates/core/src/ytdlp.rs` passes a structured progress template to `yt-dlp`:
-```text
---progress-template download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s
-```
-This computes `downloaded_bytes`, `total_bytes`, and `remaining_bytes = total - downloaded` in real time, and detects `Video Track`, `Audio Track`, and `FFmpeg Merging` phases so both the terminal HUD and browser/mobile queue show exact MB/GB remaining.
+### LAN Authentication & Pairing (`auth.rs` + `tls.rs`)
+- **Mandatory LAN auth:** Whenever `--lan` is active or a peer IP is non-loopback (determined from the TCP `PeerAddr` socket, never proxy headers), centralized `auth_middleware` protects all `/api/*` endpoints except `/api/health`, `/api/auth/status`, and `/api/auth/pair`.
+- **Loopback convenience:** Default `protube --port 5050` binds strictly to `127.0.0.1` and operates seamlessly for localhost requests without pairing.
+- **Short-lived pairing exchange:** `protube --port 5050 --lan` generates an 8-character cryptographic pairing code (5-minute TTL, single-use rotation) and exchanges it via `POST /api/auth/pair` for a 256-bit random session token (`HttpOnly; SameSite=Strict; Secure` cookie) + CSRF token (`X-ProTube-Csrf`).
+- **Brute-force protection:** Constant-time comparison on SHA-256 digests (`subtle::ConstantTimeEq`), per-IP failure window lockout (5 failures -> 5-minute lockout), and global failure rate limits (`429 Too Many Requests` + `Retry-After`).
+- **Zero credentials in URLs or logs:** URL query parameters carrying `pin`, `token`, `session`, `auth`, or `code` are explicitly rejected (`400 Bad Request`). SSE (`/api/events`) and file downloads (`/api/jobs/:id/file`) authenticate via the `HttpOnly` cookie.
+- **Origin & CSRF validation:** Mutating requests require matching same-site `Origin` + `X-ProTube-Csrf` header.
+- **LAN HTTPS by default:** `--lan` serves over `tokio-rustls` using a locally generated ECDSA P-256 certificate (or `--tls-cert` / `--tls-key`). Plain HTTP on LAN requires explicit `--allow-insecure-http`.
 
-### Playlist Batch Downloader
-`crates/core/src/playlist.rs` runs `yt-dlp --flat-playlist --dump-single-json --yes-playlist` so even 100+ video playlists load metadata in ~1–2 seconds. Users can choose **All**, **Range (`1-10,14`)**, or **Checkboxes**, then download concurrently (bounded by `max_concurrent_jobs`) into `~/Downloads/<Playlist Name>/01 - <Title> [<quality>].mp4`.
+### URL Validation & SSRF Protection (`detector.rs` + `net_guard.rs`)
+- Rejects non-`http`/`https` schemes, embedded URL credentials (`user:pass@`), lookalike hosts (`youtube.com.evil.com`), and unsupported domains.
+- Blocks loopback, RFC1918 private, link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), multicast, IPv4-mapped IPv6 (`::ffff:127.0.0.1`), and `.localhost`/`.local`/`.internal` hostnames.
+- Pins resolved public IP addresses with `reqwest::ClientBuilder::resolve_to_addrs` and validates every redirect hop manually (`Policy::none()`, max 5 hops) to prevent DNS rebinding.
+- Restricts `yt-dlp` subprocesses with `--proto -all,http,https` and `--no-exec`.
 
-### Dual Delivery Mode (Laptop vs. Phone)
-- **`save_to_pc`**: Downloads directly into `~/Downloads` (or configured `output_dir`).
-- **`send_to_device`**: Downloads into `~/.cache/ytDownloader/tmp/job_<id>/`, bundles multi-file playlists or carousels into a `.zip` if needed, streams to your phone's browser via `GET /api/jobs/{id}/file` with full `Accept-Ranges: bytes` / `206 Partial Content` support, and cleans up the temp directory afterward.
+### Output Directory Security (`path_guard.rs`)
+- Remote clients cannot specify arbitrary absolute `output_dir` paths or change host paths via settings unless `--allow-remote-settings` is explicitly enabled.
+- Canonicalizes ancestor paths, rejects `..` traversal and symlinks escaping the approved root, protects ProTube's own data/config/cache folders, sanitizes Windows reserved filenames (`CON`, `NUL`, etc.), and atomically reserves unique non-clobbering filenames (`reserve_unique_file_path`).
 
-### HTTP / SSE API Endpoints (`--port <PORT>`)
-| Method & Path | Description |
-| :--- | :--- |
-| `GET /api/health` | Checks `yt-dlp`, `ffmpeg`, `pin_required`, and `lan_mode` |
-| `POST /api/inspect` | Classifies and inspects any URL, playlist, or search query |
-| `GET /api/jobs` | Lists active, queued, and finished jobs |
-| `POST /api/jobs` | Enqueues a single, playlist, social, or audio download job |
-| `DELETE /api/jobs/:id` | Cancels an active/queued job and kills its child subprocess |
-| `GET /api/events` | Server-Sent Events (SSE) stream emitting live `JobRecord` updates |
-| `GET /api/jobs/:id/file` | Streams completed download to browser/phone with `Range` support |
-| `GET / PUT /api/settings` | Reads or updates persistent SQLite settings |
-| `GET / DELETE /api/history` | Lists or clears download history |
+---
+
+## 3. Scheduler, HTTP Range, Cleanup & Subprocess Management
+
+### Dynamic Concurrency & Bounded Queue (`queue.rs`)
+- Single shared `SchedulerState` with one authoritative `max_concurrency` limit, `active_count`, bounded `pending` queue (`PROTUBE_MAX_PENDING`, default `32`), and `Notify`-driven dispatcher (zero busy-wait polling, zero task-per-pending-job overhead).
+- Reducing concurrency while jobs are running lets active jobs complete normally while preventing new jobs from starting until `active_count < max_concurrency`. Increasing concurrency immediately wakes queued jobs.
+- RAII `SlotGuard` guarantees capacity release on completion, failure, cancellation, or panic.
+
+### Lifecycle-Aware Temp Cleanup & RFC 9110 Range (`cleanup.rs` + `range.rs`)
+- `GET` and `HEAD /api/jobs/:id/file` support standard `bytes=start-end`, open-ended `bytes=start-`, suffix `bytes=-N`, `If-Range`, `ETag`, `Last-Modified`, `416 Range Not Satisfiable`, and >4 GB streaming via 64 KB chunks.
+- `GuardedFileStream` holds an RAII `TransferGuard` reference count on `CleanupManager`, refreshing `last_accessed` during transfers and preventing deletion while any client is actively downloading or resuming within the retention window (`PROTUBE_TEMP_TTL_SECS`).
+
+### Subprocess Lifecycle (`process.rs`)
+- **Unix:** Isolates children in their own process group (`process_group(0)`) and sends `SIGTERM` -> `SIGKILL` to `-pgid` on cancel or shutdown.
+- **Windows:** Attaches children to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Windows Job Object and runs `taskkill /PID <pid> /T /F` on cancel.
+- Reads stdout and bounded stderr (64 KB tail cap) concurrently to eliminate pipe deadlocks, enforcing metadata timeouts (`45s`) and streaming inactivity watchdogs (`120s`).

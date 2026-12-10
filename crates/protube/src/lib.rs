@@ -1,0 +1,95 @@
+pub mod ascii_art;
+pub mod auth;
+pub mod cli;
+pub mod range;
+pub mod tls;
+pub mod web;
+
+use std::path::PathBuf;
+
+use clap::Parser;
+use protube_core::ProTubeEngine;
+use tracing_subscriber::EnvFilter;
+use web::ServerOptions;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "protube",
+    version,
+    about = "ProTube — Secure Local & LAN YouTube, Playlist, YT Music, Instagram & X Downloader (Terminal + Browser/Mobile)"
+)]
+struct CliArgs {
+    /// Start the local website UI on this port (e.g. --port 5050)
+    #[arg(short, long)]
+    port: Option<u16>,
+
+    /// Expose the website on your local Wi-Fi/LAN IP (enables mandatory pairing auth and HTTPS by default)
+    #[arg(long, default_value_t = false)]
+    lan: bool,
+
+    /// Optional pairing code override (otherwise a random 8-char code is generated)
+    #[arg(long = "pairing-code", alias = "pin")]
+    pairing_code: Option<String>,
+
+    /// Explicit opt-in to run LAN mode over plain HTTP instead of HTTPS (insecure on shared Wi-Fi)
+    #[arg(long, default_value_t = false)]
+    allow_insecure_http: bool,
+
+    /// Custom TLS certificate PEM path for HTTPS mode
+    #[arg(long)]
+    tls_cert: Option<PathBuf>,
+
+    /// Custom TLS private key PEM path for HTTPS mode
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+
+    /// Allow remote LAN clients to change host output directory / cookie paths
+    #[arg(long, default_value_t = false)]
+    allow_remote_settings: bool,
+
+    /// Do not auto-open the browser when --port is specified
+    #[arg(long, default_value_t = false)]
+    no_open: bool,
+
+    /// Optional URL or search query to process directly in terminal mode
+    input: Option<String>,
+
+    /// Treat a URL with ?list= as a full playlist in terminal mode
+    #[arg(long, default_value_t = false)]
+    playlist: bool,
+}
+
+pub async fn run_from_cli() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+        )
+        .init();
+
+    let args = CliArgs::parse();
+    let engine = ProTubeEngine::init()?;
+
+    if let Some(port) = args.port {
+        let insecure_env = std::env::var("PROTUBE_INSECURE_HTTP")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        web::run_server(
+            engine,
+            ServerOptions {
+                port,
+                lan_mode: args.lan,
+                pairing_code: args.pairing_code,
+                auto_open: !args.no_open,
+                allow_insecure_http: args.allow_insecure_http || insecure_env,
+                tls_cert: args.tls_cert,
+                tls_key: args.tls_key,
+                allow_remote_settings: args.allow_remote_settings,
+            },
+        )
+        .await?;
+    } else {
+        cli::run_interactive(engine, args.input, args.playlist).await?;
+    }
+
+    Ok(())
+}

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -6,118 +6,267 @@ use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use chrono::Utc;
-use tokio::sync::{broadcast, watch, Mutex, RwLock, Semaphore};
+use tokio::sync::{broadcast, watch, Mutex, Notify};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::cleanup::CleanupManager;
-use crate::detector::sanitize_filename;
+use crate::detector::{sanitize_filename, validate_and_classify_input};
 use crate::instagram::download_instagram;
 use crate::models::{
-    DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult,
-    JobEvent, JobFile, JobRecord, JobStatus, PlaylistItem,
+    DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult, JobEvent, JobFile,
+    JobRecord, JobStatus, PlaylistItem,
 };
+use crate::path_guard::{resolve_output_dir, RequestOrigin};
 use crate::playlist::{download_playlist_items, inspect_playlist};
 use crate::store::Store;
 use crate::twitter::download_twitter;
 use crate::youtube::download_youtube_media;
 
-struct JobControl {
-    cancel_tx: watch::Sender<bool>,
-    temp_dir: Option<PathBuf>,
+const MAX_RETAINED_FINISHED_JOBS: usize = 100;
+
+pub fn default_max_pending_jobs() -> usize {
+    std::env::var("PROTUBE_MAX_PENDING")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(32)
+        .clamp(1, 500)
+}
+
+#[derive(Debug)]
+pub struct QueueFullError {
+    pub capacity: usize,
+}
+
+impl std::fmt::Display for QueueFullError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Pending download queue is full (capacity: {}). Try again shortly or cancel pending jobs.",
+            self.capacity
+        )
+    }
+}
+
+impl std::error::Error for QueueFullError {}
+
+struct PendingWork {
+    job_id: String,
+    req: DownloadRequest,
+    dest_dir: PathBuf,
+    cancel_rx: watch::Receiver<bool>,
+}
+
+struct SchedulerState {
+    max_concurrency: usize,
+    max_pending: usize,
+    active_count: usize,
+    pending: VecDeque<PendingWork>,
+    jobs: HashMap<String, JobRecord>,
+    order: VecDeque<String>,
+    cancel_txs: HashMap<String, watch::Sender<bool>>,
 }
 
 #[derive(Clone)]
 pub struct JobQueue {
     store: Store,
     cleanup: CleanupManager,
-    jobs: Arc<RwLock<HashMap<String, JobRecord>>>,
-    order: Arc<RwLock<Vec<String>>>,
-    controls: Arc<Mutex<HashMap<String, JobControl>>>,
+    state: Arc<Mutex<SchedulerState>>,
+    work_notify: Arc<Notify>,
     events_tx: broadcast::Sender<JobEvent>,
-    semaphore: Arc<Mutex<(usize, Arc<Semaphore>)>>,
+    shutdown_rx: watch::Receiver<bool>,
+}
+
+struct SlotGuard {
+    job_id: String,
+    queue: JobQueue,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        let queue = self.queue.clone();
+        let job_id = self.job_id.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                queue.release_active_slot(&job_id).await;
+            });
+        }
+    }
 }
 
 impl JobQueue {
-    pub fn new(store: Store, cleanup: CleanupManager) -> Self {
+    pub fn new(store: Store, cleanup: CleanupManager, shutdown_rx: watch::Receiver<bool>) -> Self {
+        Self::with_limits(store, cleanup, default_max_pending_jobs(), shutdown_rx)
+    }
+
+    pub fn with_limits(
+        store: Store,
+        cleanup: CleanupManager,
+        max_pending: usize,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Self {
         let concurrency = store
             .get_settings()
             .map(|s| s.max_concurrent_jobs.clamp(1, 6))
             .unwrap_or(3);
         let (events_tx, _) = broadcast::channel(512);
-        Self {
+
+        let queue = Self {
             store,
             cleanup,
-            jobs: Arc::new(RwLock::new(HashMap::new())),
-            order: Arc::new(RwLock::new(Vec::new())),
-            controls: Arc::new(Mutex::new(HashMap::new())),
+            state: Arc::new(Mutex::new(SchedulerState {
+                max_concurrency: concurrency,
+                max_pending: max_pending.max(1),
+                active_count: 0,
+                pending: VecDeque::new(),
+                jobs: HashMap::new(),
+                order: VecDeque::new(),
+                cancel_txs: HashMap::new(),
+            })),
+            work_notify: Arc::new(Notify::new()),
             events_tx,
-            semaphore: Arc::new(Mutex::new((concurrency, Arc::new(Semaphore::new(concurrency))))),
+            shutdown_rx,
+        };
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let dispatcher = queue.clone();
+            handle.spawn(async move {
+                dispatcher.dispatcher_loop().await;
+            });
         }
+
+        queue
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<JobEvent> {
         self.events_tx.subscribe()
     }
 
+    pub async fn update_concurrency(&self, new_limit: usize) {
+        let clamped = new_limit.clamp(1, 6);
+        {
+            let mut st = self.state.lock().await;
+            st.max_concurrency = clamped;
+        }
+        self.work_notify.notify_waiters();
+    }
+
+    pub async fn stats(&self) -> (usize, usize, usize, usize) {
+        let st = self.state.lock().await;
+        (
+            st.active_count,
+            st.pending.len(),
+            st.max_concurrency,
+            st.max_pending,
+        )
+    }
+
     pub async fn list_jobs(&self) -> Vec<JobRecord> {
-        let order = self.order.read().await;
-        let jobs = self.jobs.read().await;
-        order
+        let st = self.state.lock().await;
+        st.order
             .iter()
             .rev()
-            .filter_map(|id| jobs.get(id).cloned())
+            .filter_map(|id| st.jobs.get(id).cloned())
             .collect()
     }
 
     pub async fn get_job(&self, id: &str) -> Option<JobRecord> {
-        self.jobs.read().await.get(id).cloned()
+        self.state.lock().await.jobs.get(id).cloned()
     }
 
-    pub async fn mark_file_delivered(&self, id: &str) {
-        let mut ctrl_guard = self.controls.lock().await;
-        if let Some(ctrl) = ctrl_guard.get_mut(id) {
-            if let Some(temp_dir) = ctrl.temp_dir.take() {
-                self.cleanup.remove_dir_now(&temp_dir);
-            }
-        }
+    #[doc(hidden)]
+    pub async fn insert_job_for_test(&self, job: JobRecord) {
+        let mut st = self.state.lock().await;
+        let id = job.id.clone();
+        st.jobs.insert(id.clone(), job);
+        st.order.push_back(id);
     }
 
     pub async fn cancel_job(&self, id: &str) -> bool {
+        let mut st = self.state.lock().await;
+        let mut changed_events = Vec::new();
         let mut existed = false;
-        if let Some(ctrl) = self.controls.lock().await.get(id) {
-            ctrl.cancel_tx.send(true).ok();
-            existed = true;
-        }
-        if let Some(job) = self.jobs.write().await.get_mut(id) {
-            if !matches!(
-                job.status,
-                JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
-            ) {
+
+        if let Some(pos) = st.pending.iter().position(|p| p.job_id == id) {
+            if let Some(removed) = st.pending.remove(pos) {
+                if removed.req.delivery == DeliveryMode::SendToDevice {
+                    self.cleanup.remove_dir_now(&removed.dest_dir);
+                }
+            }
+            st.cancel_txs.remove(id);
+            if let Some(job) = st.jobs.get_mut(id) {
                 job.status = JobStatus::Cancelled;
+                job.queue_position = None;
                 job.message = Some("Cancelled".into());
                 job.updated_at = Utc::now().to_rfc3339();
-                let snapshot = job.clone();
-                let _ = self.events_tx.send(JobEvent { job: snapshot });
-                existed = true;
+                changed_events.push(job.clone());
             }
+            Self::recompute_queue_positions_locked(&mut st, &mut changed_events);
+            existed = true;
+        } else if let Some(tx) = st.cancel_txs.get(id) {
+            let _ = tx.send(true);
+            if let Some(job) = st.jobs.get_mut(id) {
+                if !matches!(
+                    job.status,
+                    JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
+                ) {
+                    job.status = JobStatus::Cancelled;
+                    job.message = Some("Cancelling...".into());
+                    job.updated_at = Utc::now().to_rfc3339();
+                    changed_events.push(job.clone());
+                }
+            }
+            existed = true;
+        }
+
+        drop(st);
+        for ev in changed_events {
+            self.emit(ev);
         }
         existed
     }
 
     pub async fn enqueue(&self, req: DownloadRequest) -> Result<JobRecord> {
+        self.enqueue_with_origin(req, RequestOrigin::Local).await
+    }
+
+    pub async fn enqueue_with_origin(
+        &self,
+        req: DownloadRequest,
+        origin: RequestOrigin,
+    ) -> Result<JobRecord> {
+        // Validate input URL/query before allocating queue slot or filesystem resources
+        let _ = validate_and_classify_input(&req.url)?;
+
         let settings = self.store.get_settings()?;
-        let desired_conc = settings.max_concurrent_jobs.clamp(1, 6);
-        let sem = {
-            let mut guard = self.semaphore.lock().await;
-            if guard.0 != desired_conc {
-                *guard = (desired_conc, Arc::new(Semaphore::new(desired_conc)));
+        let approved_root = PathBuf::from(&settings.output_dir);
+
+        let dest_dir = match req.delivery {
+            DeliveryMode::SaveToPc => {
+                resolve_output_dir(&approved_root, req.output_dir.as_deref(), origin)?
             }
-            guard.1.clone()
+            DeliveryMode::SendToDevice => {
+                // Create temp dir only after checking queue capacity
+                PathBuf::new()
+            }
         };
 
+        let mut st = self.state.lock().await;
+        if st.pending.len() >= st.max_pending {
+            return Err(QueueFullError {
+                capacity: st.max_pending,
+            }
+            .into());
+        }
+
         let job_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let final_dest_dir = if req.delivery == DeliveryMode::SendToDevice {
+            self.cleanup.create_job_dir(&job_id)?
+        } else {
+            dest_dir
+        };
+
         let now = Utc::now().to_rfc3339();
         let title = req
             .title
@@ -125,32 +274,8 @@ impl JobQueue {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| req.url.clone());
 
-        let dest_dir = match req.delivery {
-            DeliveryMode::SaveToPc => {
-                let raw = req
-                    .output_dir
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&settings.output_dir);
-                PathBuf::from(raw)
-            }
-            DeliveryMode::SendToDevice => self.cleanup.create_job_dir(&job_id)?,
-        };
-
-        let temp_dir_for_ctrl = if req.delivery == DeliveryMode::SendToDevice {
-            Some(dest_dir.clone())
-        } else {
-            None
-        };
-
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.controls.lock().await.insert(
-            job_id.clone(),
-            JobControl {
-                cancel_tx,
-                temp_dir: temp_dir_for_ctrl,
-            },
-        );
+        let q_pos = st.pending.len() + 1;
 
         let record = JobRecord {
             id: job_id.clone(),
@@ -170,9 +295,9 @@ impl JobQueue {
             eta: None,
             item_current: None,
             item_total: None,
-            queue_position: None,
-            message: Some("Queued...".into()),
-            output_dir: dest_dir.to_string_lossy().to_string(),
+            queue_position: Some(q_pos),
+            message: Some(format!("Queued (#{q_pos})")),
+            output_dir: final_dest_dir.to_string_lossy().to_string(),
             files: Vec::new(),
             download_file_name: None,
             error: None,
@@ -180,16 +305,130 @@ impl JobQueue {
             updated_at: now,
         };
 
-        self.jobs.write().await.insert(job_id.clone(), record.clone());
-        self.order.write().await.push(job_id.clone());
-        self.emit(record.clone());
-
-        let queue = self.clone();
-        tokio::spawn(async move {
-            queue.run_job(job_id, req, dest_dir, sem, cancel_rx).await;
+        st.cancel_txs.insert(job_id.clone(), cancel_tx);
+        st.jobs.insert(job_id.clone(), record.clone());
+        st.order.push_back(job_id.clone());
+        st.pending.push_back(PendingWork {
+            job_id,
+            req,
+            dest_dir: final_dest_dir,
+            cancel_rx,
         });
+        Self::prune_finished_locked(&mut st);
+
+        drop(st);
+        self.emit(record.clone());
+        self.work_notify.notify_one();
 
         Ok(record)
+    }
+
+    async fn dispatcher_loop(self) {
+        let mut shutdown = self.shutdown_rx.clone();
+        loop {
+            let dispatched = {
+                let mut st = self.state.lock().await;
+                let mut batch = Vec::new();
+                while st.active_count < st.max_concurrency {
+                    let Some(work) = st.pending.pop_front() else {
+                        break;
+                    };
+                    if *work.cancel_rx.borrow() {
+                        continue;
+                    }
+                    st.active_count += 1;
+                    if let Some(job) = st.jobs.get_mut(&work.job_id) {
+                        job.status = JobStatus::Downloading;
+                        job.queue_position = None;
+                        job.message = Some("Starting download...".into());
+                        job.updated_at = Utc::now().to_rfc3339();
+                        self.emit(job.clone());
+                    }
+                    batch.push(work);
+                }
+                if !batch.is_empty() {
+                    let mut updates = Vec::new();
+                    Self::recompute_queue_positions_locked(&mut st, &mut updates);
+                    for u in updates {
+                        self.emit(u);
+                    }
+                }
+                batch
+            };
+
+            for work in dispatched {
+                let q = self.clone();
+                tokio::spawn(async move {
+                    let _slot = SlotGuard {
+                        job_id: work.job_id.clone(),
+                        queue: q.clone(),
+                    };
+                    q.run_job(work.job_id, work.req, work.dest_dir, work.cancel_rx)
+                        .await;
+                });
+            }
+
+            if *shutdown.borrow() {
+                break;
+            }
+
+            tokio::select! {
+                _ = self.work_notify.notified() => {}
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn release_active_slot(&self, job_id: &str) {
+        {
+            let mut st = self.state.lock().await;
+            st.active_count = st.active_count.saturating_sub(1);
+            st.cancel_txs.remove(job_id);
+            Self::prune_finished_locked(&mut st);
+        }
+        self.work_notify.notify_one();
+    }
+
+    fn recompute_queue_positions_locked(st: &mut SchedulerState, out_events: &mut Vec<JobRecord>) {
+        for (idx, p) in st.pending.iter().enumerate() {
+            let pos = idx + 1;
+            if let Some(job) = st.jobs.get_mut(&p.job_id) {
+                if job.queue_position != Some(pos) {
+                    job.queue_position = Some(pos);
+                    job.message = Some(format!("Queued (#{pos})"));
+                    job.updated_at = Utc::now().to_rfc3339();
+                    out_events.push(job.clone());
+                }
+            }
+        }
+    }
+
+    fn prune_finished_locked(st: &mut SchedulerState) {
+        let mut finished_ids = Vec::new();
+        for id in &st.order {
+            if let Some(job) = st.jobs.get(id) {
+                if matches!(
+                    job.status,
+                    JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
+                ) {
+                    finished_ids.push(id.clone());
+                }
+            }
+        }
+        if finished_ids.len() <= MAX_RETAINED_FINISHED_JOBS {
+            return;
+        }
+        let excess = finished_ids.len() - MAX_RETAINED_FINISHED_JOBS;
+        let remove_set: std::collections::HashSet<String> =
+            finished_ids.into_iter().take(excess).collect();
+        for id in &remove_set {
+            st.jobs.remove(id);
+        }
+        st.order.retain(|id| !remove_set.contains(id));
     }
 
     fn emit(&self, job: JobRecord) {
@@ -200,46 +439,24 @@ impl JobQueue {
     where
         F: FnOnce(&mut JobRecord),
     {
-        let mut jobs = self.jobs.write().await;
-        if let Some(job) = jobs.get_mut(id) {
+        let mut st = self.state.lock().await;
+        if let Some(job) = st.jobs.get_mut(id) {
             f(job);
             job.updated_at = Utc::now().to_rfc3339();
             let snapshot = job.clone();
-            drop(jobs);
+            drop(st);
             self.emit(snapshot);
         }
     }
 
     async fn run_job(
-        self,
+        &self,
         job_id: String,
         req: DownloadRequest,
         dest_dir: PathBuf,
-        sem: Arc<Semaphore>,
-        mut cancel_rx: watch::Receiver<bool>,
+        cancel_rx: watch::Receiver<bool>,
     ) {
-        let permit = tokio::select! {
-            p = sem.acquire_owned() => match p {
-                Ok(p) => p,
-                Err(_) => return,
-            },
-            _ = cancel_rx.changed() => {
-                if *cancel_rx.borrow() {
-                    self.update_job(&job_id, |j| {
-                        j.status = JobStatus::Cancelled;
-                        j.message = Some("Cancelled".into());
-                    }).await;
-                    if req.delivery == DeliveryMode::SendToDevice {
-                        self.cleanup.remove_dir_now(&dest_dir);
-                    }
-                    return;
-                }
-                return;
-            }
-        };
-
-        if *cancel_rx.borrow() {
-            drop(permit);
+        if *cancel_rx.borrow() || *self.shutdown_rx.borrow() {
             self.update_job(&job_id, |j| {
                 j.status = JobStatus::Cancelled;
                 j.message = Some("Cancelled".into());
@@ -251,19 +468,10 @@ impl JobQueue {
             return;
         }
 
-        self.update_job(&job_id, |j| {
-            j.status = JobStatus::Downloading;
-            j.queue_position = None;
-            j.message = Some("Starting download...".into());
-        })
-        .await;
-
         let settings = self.store.get_settings().unwrap_or_default();
         let result = self
             .execute_download(&job_id, &req, &dest_dir, &settings, cancel_rx.clone())
             .await;
-
-        drop(permit);
 
         match result {
             Ok(mut files) => {
@@ -280,7 +488,7 @@ impl JobQueue {
                             req.playlist_title
                                 .as_deref()
                                 .or(req.title.as_deref())
-                                .unwrap_or("mediahub_bundle")
+                                .unwrap_or("protube_bundle")
                         )
                     );
                     let zip_path = dest_dir.join(&zip_name);
@@ -320,15 +528,13 @@ impl JobQueue {
                 let file_paths: Vec<String> = job_files.iter().map(|f| f.path.clone()).collect();
 
                 if req.delivery == DeliveryMode::SendToDevice {
-                    self.cleanup.release_active(&dest_dir);
+                    self.cleanup.mark_download_ready(&job_id, total_bytes);
                 }
 
                 let history_title = self
-                    .jobs
-                    .read()
+                    .get_job(&job_id)
                     .await
-                    .get(&job_id)
-                    .map(|j| j.title.clone())
+                    .map(|j| j.title)
                     .unwrap_or_else(|| "Download".into());
 
                 self.store
@@ -354,6 +560,7 @@ impl JobQueue {
                 self.update_job(&job_id, |j| {
                     j.status = JobStatus::Completed;
                     j.progress_percent = 100.0;
+                    j.remaining_bytes = Some(0);
                     j.speed = None;
                     j.eta = None;
                     j.files = job_files;
@@ -367,7 +574,9 @@ impl JobQueue {
             }
             Err(e) => {
                 let err_msg = e.to_string();
-                let is_cancel = *cancel_rx.borrow() || err_msg.to_lowercase().contains("cancelled");
+                let is_cancel = *cancel_rx.borrow()
+                    || *self.shutdown_rx.borrow()
+                    || err_msg.to_lowercase().contains("cancelled");
                 if req.delivery == DeliveryMode::SendToDevice {
                     self.cleanup.remove_dir_now(&dest_dir);
                 }
@@ -399,22 +608,24 @@ impl JobQueue {
         let queue_ref = self.clone();
         let jid = job_id.to_string();
         let rt = tokio::runtime::Handle::current();
+        let shutdown_rx = self.shutdown_rx.clone();
 
         match req.source {
             InputKind::YoutubePlaylist => {
-                let (pl_title, all_items): (String, Vec<PlaylistItem>) = if !req.playlist_items.is_empty() {
-                    (
-                        req.playlist_title
-                            .clone()
-                            .unwrap_or_else(|| "YouTube Playlist".into()),
-                        req.playlist_items.clone(),
-                    )
-                } else {
-                    match inspect_playlist(&req.url, settings).await? {
-                        InspectResult::Playlist { title, items, .. } => (title, items),
-                        _ => bail!("Failed to resolve playlist items"),
-                    }
-                };
+                let (pl_title, all_items): (String, Vec<PlaylistItem>) =
+                    if !req.playlist_items.is_empty() {
+                        (
+                            req.playlist_title
+                                .clone()
+                                .unwrap_or_else(|| "YouTube Playlist".into()),
+                            req.playlist_items.clone(),
+                        )
+                    } else {
+                        match inspect_playlist(&req.url, settings).await? {
+                            InspectResult::Playlist { title, items, .. } => (title, items),
+                            _ => bail!("Failed to resolve playlist items"),
+                        }
+                    };
 
                 let selected: Vec<PlaylistItem> = if req.playlist_indices.is_empty() {
                     all_items
@@ -444,6 +655,7 @@ impl JobQueue {
                     dest_dir,
                     settings,
                     cancel_rx,
+                    shutdown_rx,
                     move |p| {
                         let q = queue_ref.clone();
                         let id = jid.clone();
@@ -477,48 +689,59 @@ impl JobQueue {
                 .await
             }
             InputKind::Instagram => {
-                let sub_dir = if req.delivery == DeliveryMode::SaveToPc {
-                    dest_dir.to_path_buf()
-                } else {
-                    dest_dir.to_path_buf()
-                };
-                download_instagram(&req.url, &sub_dir, settings, cancel_rx, move |p| {
-                    let q = queue_ref.clone();
-                    let id = jid.clone();
-                    rt.spawn(async move {
-                        q.update_job(&id, |j| {
-                            j.progress_percent = p.percent;
-                            j.downloaded_bytes = p.downloaded_bytes;
-                            j.total_bytes = p.total_bytes;
-                            j.remaining_bytes = p.remaining_bytes;
-                            j.stream_phase = Some(p.stream_phase);
-                            j.speed = p.speed;
-                            j.eta = p.eta;
-                            j.message = Some(format!("Downloading Instagram ({:.0}%)...", p.percent));
-                        })
-                        .await;
-                    });
-                })
+                download_instagram(
+                    &req.url,
+                    dest_dir,
+                    settings,
+                    cancel_rx,
+                    shutdown_rx,
+                    move |p| {
+                        let q = queue_ref.clone();
+                        let id = jid.clone();
+                        rt.spawn(async move {
+                            q.update_job(&id, |j| {
+                                j.progress_percent = p.percent;
+                                j.downloaded_bytes = p.downloaded_bytes;
+                                j.total_bytes = p.total_bytes;
+                                j.remaining_bytes = p.remaining_bytes;
+                                j.stream_phase = Some(p.stream_phase);
+                                j.speed = p.speed;
+                                j.eta = p.eta;
+                                j.message =
+                                    Some(format!("Downloading Instagram ({:.0}%)...", p.percent));
+                            })
+                            .await;
+                        });
+                    },
+                )
                 .await
             }
             InputKind::Twitter => {
-                download_twitter(&req.url, dest_dir, settings, cancel_rx, move |p| {
-                    let q = queue_ref.clone();
-                    let id = jid.clone();
-                    rt.spawn(async move {
-                        q.update_job(&id, |j| {
-                            j.progress_percent = p.percent;
-                            j.downloaded_bytes = p.downloaded_bytes;
-                            j.total_bytes = p.total_bytes;
-                            j.remaining_bytes = p.remaining_bytes;
-                            j.stream_phase = Some(p.stream_phase);
-                            j.speed = p.speed;
-                            j.eta = p.eta;
-                            j.message = Some(format!("Downloading X/Twitter ({:.0}%)...", p.percent));
-                        })
-                        .await;
-                    });
-                })
+                download_twitter(
+                    &req.url,
+                    dest_dir,
+                    settings,
+                    cancel_rx,
+                    shutdown_rx,
+                    move |p| {
+                        let q = queue_ref.clone();
+                        let id = jid.clone();
+                        rt.spawn(async move {
+                            q.update_job(&id, |j| {
+                                j.progress_percent = p.percent;
+                                j.downloaded_bytes = p.downloaded_bytes;
+                                j.total_bytes = p.total_bytes;
+                                j.remaining_bytes = p.remaining_bytes;
+                                j.stream_phase = Some(p.stream_phase);
+                                j.speed = p.speed;
+                                j.eta = p.eta;
+                                j.message =
+                                    Some(format!("Downloading X/Twitter ({:.0}%)...", p.percent));
+                            })
+                            .await;
+                        });
+                    },
+                )
                 .await
             }
             InputKind::YoutubeVideo | InputKind::YoutubeMusic | InputKind::SearchQuery => {
@@ -532,6 +755,7 @@ impl JobQueue {
                     None,
                     settings,
                     cancel_rx,
+                    shutdown_rx,
                     move |p| {
                         let q = queue_ref.clone();
                         let id = jid.clone();

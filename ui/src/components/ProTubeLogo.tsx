@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 const WING_GLYPHS = ["*", "+", "0", "1", "·", "✦"];
 
-export function HermesLogo() {
+export function ProTubeLogo() {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -33,10 +33,10 @@ export function HermesLogo() {
       <div>
         <div className="flex items-center gap-2">
           <span className="text-base sm:text-lg font-bold tracking-tight bg-gradient-to-r from-cyan-300 via-white to-pink-400 bg-clip-text text-transparent">
-            HERMES
+            ProTube
           </span>
           <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
-            ytDownloader
+            MEDIA STUDIO
           </span>
         </div>
         <p className="text-[11px] text-zinc-400">

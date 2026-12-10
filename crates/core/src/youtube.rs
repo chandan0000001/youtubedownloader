@@ -5,10 +5,14 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::detector::{extract_youtube_video_id, format_duration, sanitize_filename};
+use crate::detector::{
+    extract_youtube_video_id, format_duration, sanitize_filename, validate_and_classify_input,
+};
 use crate::models::{
     AppSettings, AudioFormatOption, DownloadMediaType, InputKind, InspectResult, VideoFormatOption,
 };
+use crate::net_guard::resolve_and_validate_url;
+use crate::path_guard::reserve_unique_file_path;
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
 
 const STANDARD_TIERS: &[(u32, &str)] = &[
@@ -32,7 +36,7 @@ pub fn default_audio_options(duration_seconds: Option<u64>) -> Vec<AudioFormatOp
             }
             let approx = if dur > 0 {
                 if fmt == "wav" {
-                    Some(dur * 176_400) // ~1411 kbps PCM stereo
+                    Some(dur * 176_400)
                 } else {
                     let kbps: u64 = bitrate.parse().unwrap_or(192);
                     Some((dur * kbps * 1000) / 8)
@@ -61,6 +65,7 @@ pub async fn inspect_youtube_video(
     source: InputKind,
     settings: &AppSettings,
 ) -> Result<InspectResult> {
+    let _ = validate_and_classify_input(url)?;
     let canonical = if let Some(vid) = extract_youtube_video_id(url) {
         if source == InputKind::YoutubeMusic {
             format!("https://music.youtube.com/watch?v={vid}")
@@ -70,6 +75,8 @@ pub async fn inspect_youtube_video(
     } else {
         url.trim().to_string()
     };
+
+    let _ = resolve_and_validate_url(&canonical).await?;
 
     let mut args = vec![
         "--dump-single-json".into(),
@@ -81,7 +88,10 @@ pub async fn inspect_youtube_video(
 
     let info = run_ytdlp_json(&args).await?;
     let id = info["id"].as_str().unwrap_or("video").to_string();
-    let title = info["title"].as_str().unwrap_or("YouTube Video").to_string();
+    let title = info["title"]
+        .as_str()
+        .unwrap_or("YouTube Video")
+        .to_string();
     let channel = info["channel"]
         .as_str()
         .or_else(|| info["uploader"].as_str())
@@ -135,7 +145,11 @@ fn extract_video_formats(info: &Value) -> Vec<VideoFormatOption> {
     let best_audio_size: u64 = fmts
         .iter()
         .filter(|f| f["vcodec"].as_str() == Some("none") && f["acodec"].as_str() != Some("none"))
-        .filter_map(|f| f["filesize"].as_u64().or_else(|| f["filesize_approx"].as_u64()))
+        .filter_map(|f| {
+            f["filesize"]
+                .as_u64()
+                .or_else(|| f["filesize_approx"].as_u64())
+        })
         .max()
         .unwrap_or(0);
 
@@ -157,7 +171,9 @@ fn extract_video_formats(info: &Value) -> Vec<VideoFormatOption> {
             continue;
         };
 
-        let raw_size = f["filesize"].as_u64().or_else(|| f["filesize_approx"].as_u64());
+        let raw_size = f["filesize"]
+            .as_u64()
+            .or_else(|| f["filesize_approx"].as_u64());
         let has_audio = f["acodec"].as_str().unwrap_or("none") != "none";
         let approx_size_bytes = raw_size.map(|s| if has_audio { s } else { s + best_audio_size });
         let fps = f["fps"].as_f64().map(|x| x.round() as u32);
@@ -175,14 +191,14 @@ fn extract_video_formats(info: &Value) -> Vec<VideoFormatOption> {
             .or_insert(VideoFormatOption {
                 resolution: tier_label.to_string(),
                 height: tier_h,
-                ext: "mp4".to_string(),
+                ext: "mp4".into(),
                 approx_size_bytes,
                 fps,
             });
     }
 
     let mut list: Vec<VideoFormatOption> = tiers.into_values().collect();
-    list.sort_by(|a, b| b.height.cmp(&a.height));
+    list.sort_by_key(|a| std::cmp::Reverse(a.height));
     if list.is_empty() {
         list.push(VideoFormatOption {
             resolution: "720p".into(),
@@ -195,6 +211,7 @@ fn extract_video_formats(info: &Value) -> Vec<VideoFormatOption> {
     list
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn download_youtube_media<F>(
     url: &str,
     title_hint: Option<&str>,
@@ -205,14 +222,16 @@ pub async fn download_youtube_media<F>(
     filename_prefix: Option<&str>,
     settings: &AppSettings,
     cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     on_progress: F,
 ) -> Result<PathBuf>
 where
     F: FnMut(YtDlpProgress),
 {
+    let _ = validate_and_classify_input(url)?;
+    let _ = resolve_and_validate_url(url).await?;
     std::fs::create_dir_all(dest_dir)?;
 
-    let before_files = list_files(dest_dir);
     let safe_prefix = filename_prefix
         .map(|p| {
             let trimmed_end = p.trim_end_matches(' ');
@@ -226,66 +245,70 @@ where
         })
         .unwrap_or_default();
 
-    let suffix_tag = match media_type {
-        DownloadMediaType::Video | DownloadMediaType::Original => {
-            let h: u32 = format.trim().trim_end_matches('p').parse().unwrap_or(1080);
-            format!(" [{h}p]")
-        }
-        DownloadMediaType::Audio => String::new(),
-    };
-
-    let out_template = if let Some(t) = title_hint {
-        let clean = sanitize_filename(t);
-        if safe_prefix.is_empty() {
-            dest_dir.join(format!("{clean}{suffix_tag}.%(ext)s"))
-        } else {
-            dest_dir.join(format!("{safe_prefix}{clean}{suffix_tag}.%(ext)s"))
-        }
-    } else if safe_prefix.is_empty() {
-        dest_dir.join(format!("%(title).120B{suffix_tag}.%(ext)s"))
-    } else {
-        dest_dir.join(format!("{safe_prefix}%(title).120B{suffix_tag}.%(ext)s"))
-    };
-
-    let mut args = vec![
-        "--no-playlist".into(),
-        "-o".into(),
-        out_template.to_string_lossy().to_string(),
-    ];
-    apply_cookie_args(&mut args, settings);
-
-    match media_type {
+    let (target_ext, suffix_tag) = match media_type {
         DownloadMediaType::Audio => {
             let audio_fmt = match format.to_lowercase().as_str() {
                 "m4a" => "m4a",
                 "wav" => "wav",
                 _ => "mp3",
             };
+            (audio_fmt, String::new())
+        }
+        DownloadMediaType::Video | DownloadMediaType::Original => {
+            let h: u32 = format.trim().trim_end_matches('p').parse().unwrap_or(1080);
+            ("mp4", format!(" [{h}p]"))
+        }
+    };
+
+    // Reserve a non-clobbering path atomically when title is known so existing files are never overwritten
+    let base_stem = sanitize_filename(title_hint.unwrap_or("video"));
+    let full_stem = if safe_prefix.is_empty() {
+        format!("{base_stem}{suffix_tag}")
+    } else {
+        format!("{safe_prefix}{base_stem}{suffix_tag}")
+    };
+
+    let reserved_path = reserve_unique_file_path(dest_dir, &full_stem, target_ext)?;
+    let reserved_stem = reserved_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| full_stem.clone());
+
+    // Remove the empty placeholder right before yt-dlp writes (or overwrite in a private temp subdir and move atomically!)
+    let job_stage_dir = dest_dir.join(format!(".protube_stage_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&job_stage_dir)?;
+    let stage_template = job_stage_dir.join(format!("{reserved_stem}.%(ext)s"));
+
+    let mut args = vec![
+        "--no-playlist".into(),
+        "-o".into(),
+        stage_template.to_string_lossy().to_string(),
+    ];
+    apply_cookie_args(&mut args, settings);
+
+    match media_type {
+        DownloadMediaType::Audio => {
             let bitrate = quality.unwrap_or(&settings.default_audio_bitrate);
             args.extend([
                 "-f".into(),
                 "bestaudio/best".into(),
                 "-x".into(),
                 "--audio-format".into(),
-                audio_fmt.into(),
+                target_ext.into(),
                 "--audio-quality".into(),
-                if audio_fmt == "wav" {
+                if target_ext == "wav" {
                     "0".into()
                 } else {
                     format!("{bitrate}K")
                 },
                 "--add-metadata".into(),
             ]);
-            if settings.embed_thumbnail && audio_fmt != "wav" {
+            if settings.embed_thumbnail && target_ext != "wav" {
                 args.push("--embed-thumbnail".into());
             }
         }
         DownloadMediaType::Video | DownloadMediaType::Original => {
-            let height: u32 = format
-                .trim()
-                .trim_end_matches('p')
-                .parse()
-                .unwrap_or(1080);
+            let height: u32 = format.trim().trim_end_matches('p').parse().unwrap_or(1080);
             let selector = format!(
                 "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
             );
@@ -299,48 +322,48 @@ where
     }
 
     args.push(url.to_string());
-    run_ytdlp_download(&args, cancel_rx, on_progress).await?;
+    let dl_res =
+        run_ytdlp_download(&args, &job_stage_dir, cancel_rx, shutdown_rx, on_progress).await;
 
-    let created = find_newest_created_file(dest_dir, &before_files)
+    if let Err(e) = dl_res {
+        std::fs::remove_dir_all(&job_stage_dir).ok();
+        std::fs::remove_file(&reserved_path).ok();
+        return Err(e);
+    }
+
+    let produced = find_newest_created_file(&job_stage_dir)
         .context("download finished but output file was not found")?;
-
-    if !created.exists() {
+    if !produced.exists() {
+        std::fs::remove_dir_all(&job_stage_dir).ok();
+        std::fs::remove_file(&reserved_path).ok();
         bail!("expected output file missing after yt-dlp finished");
     }
-    Ok(created)
+
+    // Move finalized file onto the reserved non-clobbering path inside dest_dir
+    if let Err(e) = std::fs::rename(&produced, &reserved_path) {
+        // Fallback across mount boundaries
+        if let Err(copy_err) = std::fs::copy(&produced, &reserved_path) {
+            std::fs::remove_dir_all(&job_stage_dir).ok();
+            std::fs::remove_file(&reserved_path).ok();
+            bail!("failed moving output file ({e}; copy fallback: {copy_err})");
+        }
+    }
+    std::fs::remove_dir_all(&job_stage_dir).ok();
+
+    Ok(reserved_path)
 }
 
-fn list_files(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()
-        .into_iter()
-        .flatten()
+fn find_newest_created_file(dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file())
-        .collect()
-}
-
-fn find_newest_created_file(dir: &Path, before: &[PathBuf]) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = list_files(dir)
-        .into_iter()
-        .filter(|p| !before.contains(p))
         .filter(|p| {
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
             !matches!(ext, "part" | "ytdl" | "temp" | "webp" | "jpg" | "png")
         })
         .collect();
-
-    if candidates.is_empty() {
-        // Fallback: maybe file already existed and was overwritten or was an image/thumb only
-        candidates = list_files(dir)
-            .into_iter()
-            .filter(|p| {
-                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-                !matches!(ext, "part" | "ytdl" | "temp")
-            })
-            .collect();
-    }
 
     candidates.sort_by_key(|p| {
         p.metadata()

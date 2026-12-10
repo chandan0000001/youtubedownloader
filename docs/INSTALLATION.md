@@ -1,42 +1,55 @@
-# Installation & Dependency Guide
+# Installation, Dependencies & Migration Guide
 
-## 1. Dependencies Overview
+## 1. Prerequisites
 
-`HERMES // ytDownloader` has two runtime external tools and two build-time toolchains:
+`ProTube` uses two runtime media tools and two build-time toolchains:
 
 | Dependency | Purpose | When Needed |
 | :--- | :--- | :--- |
 | **`yt-dlp`** | Extracts YouTube, Playlist, YT Music, and fallback Instagram/X streams | Runtime |
 | **`ffmpeg`** | Remuxes 1080p/4K video+audio into MP4, encodes MP3/M4A/WAV, embeds cover art | Runtime |
-| **Rust (`cargo` / `rustc`)** | Compiles `crates/core` and `crates/ytDownloader` | Build time |
-| **Node.js + `npm`** | Downloads React/Vite/Tailwind packages (`ui/node_modules`) and builds `ui/dist` | Build time |
+| **Rust (`cargo` / `rustc`)** | Compiles `crates/core` and `crates/protube` | Build time |
+| **Node.js + `npm`** | Installs React/Vite/Tailwind packages and builds `ui/dist` | Build time |
 
-> Note: Once compiled, `ui/dist` is embedded directly inside the single `ytDownloader` binary via `rust-embed`. At runtime you only need the `ytDownloader` binary + `yt-dlp` + `ffmpeg`.
+Once compiled, `ui/dist` is embedded directly inside the single `protube` binary via `rust-embed`.
 
 ---
 
-## 2. Quick Install After `git clone`
+## 2. Automated Install & Uninstall
 
+### Linux / macOS
 ```bash
 git clone https://github.com/chandan0000001/youtubedownloader.git
 cd youtubedownloader
 chmod +x install.sh
 ./install.sh
 ```
+To uninstall binaries (preserving your SQLite history/settings):
+```bash
+./uninstall.sh
+```
 
-What `./install.sh` does:
-1. Checks for `yt-dlp`, `ffmpeg`, `cargo`, and `npm` (installs missing packages automatically on Arch Linux via `sudo pacman -S --needed`).
-2. Runs `npm --prefix ui install && npm --prefix ui run build` to download JS dependencies and bundle `ui/dist`.
-3. Runs `cargo build --release` to download Rust crates from crates.io and compile `target/release/ytDownloader`.
-4. Copies `target/release/ytDownloader` to `~/.local/bin/ytDownloader`.
+### Windows (PowerShell)
+```powershell
+git clone https://github.com/chandan0000001/youtubedownloader.git
+cd youtubedownloader
+.\install.ps1
+```
+To uninstall binaries (preserving `%LOCALAPPDATA%\protube`):
+```powershell
+.\uninstall.ps1
+```
 
 ---
 
-## 3. Platform-Specific Prerequisites
+## 3. Manual Setup by OS
 
 ### Arch Linux
 ```bash
 sudo pacman -S --needed rust nodejs npm yt-dlp ffmpeg git
+npm --prefix ui install && npm --prefix ui run build
+cargo build --release
+cp target/release/protube ~/.local/bin/protube
 ```
 
 ### Ubuntu / Debian
@@ -44,39 +57,40 @@ sudo pacman -S --needed rust nodejs npm yt-dlp ffmpeg git
 sudo apt update
 sudo apt install -y curl git ffmpeg nodejs npm python3-pip build-essential pkg-config
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source "$HOME/.cargo/env"
 python3 -m pip install --user -U yt-dlp
+npm --prefix ui install && npm --prefix ui run build
+cargo build --release
 ```
 
-### Fedora
-```bash
-sudo dnf install -y rust cargo nodejs npm yt-dlp ffmpeg git
-```
-
----
-
-## 4. Running Tests & Development Mode
-
-Run unit tests:
-```bash
-cargo test --workspace
-```
-
-Run frontend dev server with hot reload (paired with backend on port `5050`):
-```bash
-# Terminal 1
-cargo run -p ytDownloader -- --port 5050 --no-open
-
-# Terminal 2
-npm --prefix ui run dev
+### Windows (Manual)
+```powershell
+winget install yt-dlp.yt-dlp Gyan.FFmpeg OpenJS.NodeJS.LTS Rustlang.Rustup
+npm --prefix ui install
+npm --prefix ui run build
+cargo build --release
 ```
 
 ---
 
-## 5. Browser Cookies (Optional — Age-Gated / Private Content)
+## 4. Environment Variables (`PROTUBE_*`)
 
-Open **Settings** in the Web UI (`ytDownloader --port 5050`) and select:
-- **Chrome / Brave / Firefox / Chromium** (uses `--cookies-from-browser`), or
-- **Custom `cookies.txt` File** (uses `--cookies <path>`).
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `PROTUBE_DATA_DIR` | `~/.local/share/protube` (`%LOCALAPPDATA%\protube`) | SQLite database and LAN TLS certificates |
+| `PROTUBE_CONFIG_DIR` | `~/.config/protube` | Configuration directory |
+| `PROTUBE_CACHE_DIR` | `~/.cache/protube` | Temporary `SendToDevice` staging files |
+| `PROTUBE_MAX_PENDING` | `32` | Maximum bounded pending-job queue depth |
+| `PROTUBE_TEMP_TTL_SECS` | `1800` (30 min) | Retention period for interrupted/resumable temp files |
+| `PROTUBE_TEMP_MAX_BYTES` | `4294967296` (4 GiB) | Max total temporary cache storage before LRU eviction |
+| `PROTUBE_METADATA_TIMEOUT_SECS` | `45` | Timeout for `yt-dlp` metadata inspection |
+| `PROTUBE_INACTIVITY_TIMEOUT_SECS` | `120` | Stall watchdog for active downloads (resets on progress) |
+| `PROTUBE_INSECURE_HTTP` | `0` | Opt-in to plain HTTP in `--lan` mode (`1` to enable) |
 
-Settings and download history are persisted locally in `~/.local/share/ytDownloader/db.sqlite`.
+---
+
+## 5. Legacy Migration (`hermes` / `ytDownloader` -> `ProTube`)
+
+On startup, `protube-core` (`migration::migrate_default_if_needed`) checks whether `protube/db.sqlite` already exists:
+1. If `protube/db.sqlite` does **not** exist and a legacy database (`hermes/db.sqlite` or `ytDownloader/db.sqlite`) is found, it atomically copies the database and any WAL/SHM sidecars into `protube/`.
+2. If `protube/db.sqlite` **already exists** alongside a legacy DB, ProTube detects the conflict, keeps the existing ProTube database untouched, and logs a warning without overwriting any data.
+3. A deprecated `hermes` executable alias is installed alongside `protube` during the transition period.

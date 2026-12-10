@@ -1,83 +1,94 @@
-use regex::Regex;
 use std::sync::LazyLock;
+
+use anyhow::{bail, Result};
+use regex::Regex;
 use url::Url;
 
 use crate::models::InputKind;
+use crate::net_guard::{normalize_host, validate_http_url_syntax};
 
 static YT_VIDEO_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)|youtu\.be/)([a-zA-Z0-9_-]{11})")
-        .expect("valid regex")
+    Regex::new(
+        r"(?i)^https?://(?:(?:www|m|music)\.)?(?:youtube\.com|youtube-nocookie\.com)/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)([a-zA-Z0-9_-]{11})|^https?://youtu\.be/([a-zA-Z0-9_-]{11})",
+    )
+    .expect("valid regex")
 });
 
 static YT_PLAYLIST_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[?&]list=([a-zA-Z0-9_-]+)").expect("valid regex"));
 
-static IG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^https?://(?:www\.|m\.)?instagram\.com/").expect("valid regex")
-});
-
-static X_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^https?://(?:www\.|mobile\.|m\.)?(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com)/")
+static URL_LIKE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:[a-z][a-z0-9+.-]*://|javascript:|data:|file:|vbscript:)")
         .expect("valid regex")
 });
 
-pub fn classify_input(raw: &str) -> InputKind {
+fn is_exact_or_subdomain(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+fn is_youtube_host(host: &str) -> bool {
+    is_exact_or_subdomain(host, "youtube.com")
+        || is_exact_or_subdomain(host, "youtu.be")
+        || is_exact_or_subdomain(host, "youtube-nocookie.com")
+}
+
+fn is_instagram_host(host: &str) -> bool {
+    is_exact_or_subdomain(host, "instagram.com")
+}
+
+fn is_twitter_host(host: &str) -> bool {
+    is_exact_or_subdomain(host, "x.com")
+        || is_exact_or_subdomain(host, "twitter.com")
+        || is_exact_or_subdomain(host, "fxtwitter.com")
+        || is_exact_or_subdomain(host, "vxtwitter.com")
+        || is_exact_or_subdomain(host, "fixupx.com")
+}
+
+pub fn looks_like_url(raw: &str) -> bool {
+    URL_LIKE_RE.is_match(raw.trim())
+}
+
+/// Strictly validate and classify user input into a supported platform kind or a plain search query.
+/// Rejects unsupported protocols, embedded credentials, lookalike domains, and restricted network targets.
+pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return InputKind::SearchQuery;
+        bail!("Input cannot be empty");
     }
 
-    if IG_RE.is_match(trimmed) {
-        return InputKind::Instagram;
-    }
-    if X_RE.is_match(trimmed) {
-        return InputKind::Twitter;
-    }
+    if looks_like_url(trimmed) {
+        let parsed: Url = validate_http_url_syntax(trimmed)?;
+        let host = normalize_host(parsed.host_str().unwrap_or(""));
 
-    let lower = trimmed.to_lowercase();
-    if let Ok(parsed) = Url::parse(trimmed) {
-        let host = parsed.host_str().unwrap_or("").to_lowercase();
-        let is_yt_host = host.contains("youtube.com") || host == "youtu.be" || host.ends_with(".youtu.be");
-        if is_yt_host {
-            let has_list = parsed.query_pairs().any(|(k, v)| k == "list" && !v.is_empty());
-            let is_explicit_playlist = parsed.path().starts_with("/playlist")
-                || (has_list && extract_youtube_video_id(trimmed).is_none())
-                || (has_list && !lower.contains("start_radio=1") && !lower.contains("list=rd"));
-
-            if parsed.path().starts_with("/playlist") || (has_list && extract_youtube_video_id(trimmed).is_none()) {
-                return InputKind::YoutubePlaylist;
-            }
-            if host.starts_with("music.youtube.") {
-                return if is_explicit_playlist {
-                    InputKind::YoutubePlaylist
-                } else {
-                    InputKind::YoutubeMusic
-                };
-            }
-            if is_explicit_playlist && !parsed.query_pairs().any(|(k, _)| k == "v") {
-                return InputKind::YoutubePlaylist;
-            }
-            // If URL has both v= and non-RD list=, let caller/inspect check or treat as playlist when /playlist
-            if parsed.path().starts_with("/playlist") {
-                return InputKind::YoutubePlaylist;
-            }
-            return InputKind::YoutubeVideo;
+        if is_instagram_host(&host) {
+            return Ok(InputKind::Instagram);
         }
-    }
-
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        if lower.contains("youtube.com") || lower.contains("youtu.be") {
-            if lower.contains("/playlist") || (YT_PLAYLIST_ID_RE.is_match(trimmed) && !YT_VIDEO_RE.is_match(trimmed)) {
-                return InputKind::YoutubePlaylist;
-            }
-            if lower.contains("music.youtube.com") {
-                return InputKind::YoutubeMusic;
-            }
-            return InputKind::YoutubeVideo;
+        if is_twitter_host(&host) {
+            return Ok(InputKind::Twitter);
         }
+        if is_youtube_host(&host) {
+            let has_list = parsed
+                .query_pairs()
+                .any(|(k, v)| k == "list" && !v.is_empty());
+            let has_v = extract_youtube_video_id(trimmed).is_some();
+
+            if parsed.path().starts_with("/playlist") || (has_list && !has_v) {
+                return Ok(InputKind::YoutubePlaylist);
+            }
+            if host == "music.youtube.com" {
+                return Ok(InputKind::YoutubeMusic);
+            }
+            return Ok(InputKind::YoutubeVideo);
+        }
+
+        bail!("Unsupported domain '{host}': only YouTube, Instagram, and X/Twitter URLs are permitted");
     }
 
-    InputKind::SearchQuery
+    Ok(InputKind::SearchQuery)
+}
+
+pub fn classify_input(raw: &str) -> InputKind {
+    validate_and_classify_input(raw).unwrap_or(InputKind::SearchQuery)
 }
 
 pub fn has_playlist_param(raw: &str) -> bool {
@@ -85,17 +96,48 @@ pub fn has_playlist_param(raw: &str) -> bool {
 }
 
 pub fn extract_youtube_video_id(raw: &str) -> Option<String> {
-    YT_VIDEO_RE
-        .captures(raw.trim())
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
+    let trimmed = raw.trim();
+    let parsed = validate_http_url_syntax(trimmed).ok()?;
+    let host = normalize_host(parsed.host_str()?);
+    if !is_youtube_host(&host) {
+        return None;
+    }
+    if host == "youtu.be" || host.ends_with(".youtu.be") {
+        let seg = parsed.path_segments()?.next()?;
+        if seg.len() == 11
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Some(seg.to_string());
+        }
+    }
+    if let Some((_, val)) = parsed.query_pairs().find(|(k, _)| k == "v") {
+        if val.len() == 11
+            && val
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Some(val.to_string());
+        }
+    }
+    YT_VIDEO_RE.captures(trimmed).and_then(|c| {
+        c.get(1)
+            .or_else(|| c.get(2))
+            .map(|m| m.as_str().to_string())
+    })
 }
 
 pub fn extract_youtube_playlist_id(raw: &str) -> Option<String> {
-    YT_PLAYLIST_ID_RE
-        .captures(raw.trim())
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
+    let parsed = validate_http_url_syntax(raw.trim()).ok()?;
+    let host = normalize_host(parsed.host_str()?);
+    if !is_youtube_host(&host) {
+        return None;
+    }
+    parsed
+        .query_pairs()
+        .find(|(k, v)| k == "list" && !v.is_empty())
+        .map(|(_, v)| v.to_string())
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -108,10 +150,44 @@ pub fn sanitize_filename(name: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
+    let base: String = if trimmed.is_empty() {
         "media".to_string()
     } else {
         trimmed.chars().take(120).collect()
+    };
+
+    // Guard against Windows reserved device filenames (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    let upper = base.to_ascii_uppercase();
+    let stem_upper = upper.split('.').next().unwrap_or("");
+    let is_win_reserved = matches!(
+        stem_upper,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_win_reserved {
+        format!("_{base}")
+    } else {
+        base
     }
 }
 
@@ -133,7 +209,7 @@ pub fn format_duration(seconds: Option<u64>) -> String {
 }
 
 /// Parse playlist selection expressions such as "all", "1-5,8,10-12" into 1-based sorted unique indices.
-pub fn parse_index_selection(expr: &str, max_len: usize) -> anyhow::Result<Vec<usize>> {
+pub fn parse_index_selection(expr: &str, max_len: usize) -> Result<Vec<usize>> {
     let trimmed = expr.trim().to_lowercase();
     if trimmed.is_empty() || trimmed == "all" || trimmed == "*" {
         return Ok((1..=max_len).collect());
@@ -149,7 +225,7 @@ pub fn parse_index_selection(expr: &str, max_len: usize) -> anyhow::Result<Vec<u
             let start: usize = start_s.trim().parse()?;
             let end: usize = end_s.trim().parse()?;
             if start == 0 || end == 0 || start > end || end > max_len {
-                anyhow::bail!("Range '{p}' is out of bounds (1..={max_len})");
+                bail!("Range '{p}' is out of bounds (1..={max_len})");
             }
             for i in start..=end {
                 if !out.contains(&i) {
@@ -159,7 +235,7 @@ pub fn parse_index_selection(expr: &str, max_len: usize) -> anyhow::Result<Vec<u
         } else {
             let idx: usize = p.parse()?;
             if idx == 0 || idx > max_len {
-                anyhow::bail!("Index '{idx}' is out of bounds (1..={max_len})");
+                bail!("Index '{idx}' is out of bounds (1..={max_len})");
             }
             if !out.contains(&idx) {
                 out.push(idx);
@@ -168,7 +244,7 @@ pub fn parse_index_selection(expr: &str, max_len: usize) -> anyhow::Result<Vec<u
     }
 
     if out.is_empty() {
-        anyhow::bail!("No valid indices selected");
+        bail!("No valid indices selected");
     }
     out.sort_unstable();
     Ok(out)
@@ -179,31 +255,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_classify_input() {
+    fn test_classify_valid_platforms() {
         assert_eq!(
-            classify_input("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            validate_and_classify_input("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
             InputKind::YoutubeVideo
         );
         assert_eq!(
-            classify_input("https://www.youtube.com/playlist?list=PL123456"),
+            validate_and_classify_input("https://youtu.be/dQw4w9WgXcQ").unwrap(),
+            InputKind::YoutubeVideo
+        );
+        assert_eq!(
+            validate_and_classify_input("https://www.youtube.com/playlist?list=PL123456").unwrap(),
             InputKind::YoutubePlaylist
         );
         assert_eq!(
-            classify_input("https://music.youtube.com/watch?v=dQw4w9WgXcQ"),
+            validate_and_classify_input("https://music.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
             InputKind::YoutubeMusic
         );
         assert_eq!(
-            classify_input("https://www.instagram.com/reel/ABC123/"),
+            validate_and_classify_input("https://www.instagram.com/reel/ABC123/").unwrap(),
             InputKind::Instagram
         );
         assert_eq!(
-            classify_input("https://x.com/user/status/123456789"),
+            validate_and_classify_input("https://x.com/user/status/123456789").unwrap(),
             InputKind::Twitter
         );
         assert_eq!(
-            classify_input("blinding lights the weeknd"),
+            validate_and_classify_input("blinding lights the weeknd").unwrap(),
             InputKind::SearchQuery
         );
+    }
+
+    #[test]
+    fn test_reject_lookalike_and_malicious_urls() {
+        assert!(
+            validate_and_classify_input("https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ")
+                .is_err()
+        );
+        assert!(validate_and_classify_input("https://notyoutube.com/watch?v=dQw4w9WgXcQ").is_err());
+        assert!(validate_and_classify_input("https://evil.com/?next=youtube.com").is_err());
+        assert!(validate_and_classify_input(
+            "https://user:pass@www.youtube.com/watch?v=dQw4w9WgXcQ"
+        )
+        .is_err());
+        assert!(validate_and_classify_input("file:///etc/passwd").is_err());
+        assert!(validate_and_classify_input("javascript:alert(1)").is_err());
+        assert!(validate_and_classify_input("http://127.0.0.1:8080/admin").is_err());
+        assert!(validate_and_classify_input("http://169.254.169.254/latest/meta-data").is_err());
     }
 
     #[test]
@@ -216,7 +314,12 @@ mod tests {
 
     #[test]
     fn test_sanitize_filename() {
-        assert_eq!(sanitize_filename("Hello/World:Test?*"), "Hello_World_Test__");
+        assert_eq!(
+            sanitize_filename("Hello/World:Test?*"),
+            "Hello_World_Test__"
+        );
         assert_eq!(sanitize_filename("..."), "media");
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul.txt"), "_nul.txt");
     }
 }

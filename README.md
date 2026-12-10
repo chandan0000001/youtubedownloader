@@ -1,12 +1,12 @@
-# HERMES // ytDownloader
+# ProTube
 
-> Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — built for **Arch Linux** (and any Linux/macOS system with `yt-dlp` + `ffmpeg`).
+> Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — cross-platform for **Linux** (Arch, Ubuntu, Fedora), **macOS**, and **Windows**.
 
 ```text
-  ▄███▄   ▄█▄   ▄███▄    HERMES // ytDownloader
-   ▀█████▄███▄█████▀     Terminal · Browser · Mobile
-     ▀███▀ █ ▀███▀       YouTube · Playlists · YT Music · IG · X
-       ▀  ▄█▄  ▀         `ytDownloader` (CLI)  |  `ytDownloader --port 5050` (Web/Phone)
+  ▄███▄   ▄█▄   ▄███▄    ProTube // Terminal · Browser · Mobile
+   ▀█████▄███▄█████▀     YouTube · Playlists · YT Music · IG · X
+     ▀███▀ █ ▀███▀       `protube` (CLI)  |  `protube --port 5050` (Web/Phone)
+       ▀  ▄█▄  ▀         Encrypted LAN HTTPS · Pairing Auth · RFC 9110 Range
 ```
 
 ---
@@ -14,12 +14,12 @@
 ## Motion Graphics & Live Previews
 
 ### End-to-End Architecture Flow
-![HERMES ytDownloader Workflow Motion Graphic](assets/workflow-motion.gif)
+![ProTube Workflow Motion Graphic](assets/workflow-motion.gif)
 
 ### Terminal Mode — Black `01` Binary ASCII + Byte Telemetry HUD
 ![Terminal Mode Demo](assets/terminal-demo.gif)
 
-### Browser & Mobile Mode — Colored ASCII Glyph Stage (`Medusa`, `Hermes`, `Butterfly`, `Rocket`)
+### Browser & Mobile Mode — Colored ASCII Glyph Stage (`Medusa`, `ProTube`, `Butterfly`, `Rocket`)
 ![Browser & Mobile Colored ASCII Demo](assets/browser-ascii.gif)
 
 ---
@@ -28,14 +28,14 @@
 
 | Category | Capabilities |
 | :--- | :--- |
-| **YouTube & Shorts** | `144p`–`2160p` (4K) MP4 (`Title [1080p].mp4` resolution-tagged outputs so qualities never overwrite each other) |
-| **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, concurrent queue into `~/Downloads/<Playlist Name>/` |
+| **YouTube & Shorts** | `144p`–`2160p` (4K) MP4 (`Title [1080p].mp4` collision-safe non-clobbering filenames) |
+| **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, concurrent batch queue into `~/Downloads/<Playlist Name>/` |
 | **YouTube Music & Search** | `music.youtube.com` links or plain-text song search (`ytsearch`), `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with embedded cover art |
-| **Instagram** | Reels, posts, photos, and multi-item carousels (fast public embed/GraphQL extractor + `yt-dlp` fallback) |
-| **X (Twitter)** | Original-quality videos, photos, and GIFs (`vxtwitter` / `fxtwitter` JSON API + `yt-dlp` fallback) |
-| **Terminal Mode (`ytDownloader`)** | Interactive prompts, black `01` animated ASCII field, live `Downloaded MB / Remaining MB / Total MB`, `Stage`, `Speed`, `ETA`, `Elapsed` |
-| **Browser & Mobile (`--port 5050`)** | Embedded React + Tailwind UI on `#000000` canvas, 4 animated colored ASCII scenes, HTTP `Range` streaming, optional `--lan` QR code & `--pin` |
-| **Dual Delivery (Phone ↔ Laptop)** | **Save to Laptop** (`~/Downloads`) for remote-controlling 4K/playlists, or **Download to Device** to stream directly to your phone's browser |
+| **Instagram & X (Twitter)** | Reels, posts, photos, GIFs, and multi-item carousels with SSRF-protected HTTP extraction + `yt-dlp` fallback |
+| **Terminal Mode (`protube`)** | Interactive prompts, black `01` animated ASCII field, live `Downloaded / Remaining / Total`, `Stage`, `Speed`, `ETA`, `Elapsed` |
+| **Secure LAN & Mobile (`--lan`)** | Mandatory 8-char cryptographic pairing codes, `HttpOnly; SameSite=Strict` session cookies, CSRF tokens, brute-force lockout, and auto-generated **LAN HTTPS** TLS certificates |
+| **Resumable Delivery (RFC 9110)** | Full `Range`, `If-Range`, `HEAD`, suffix ranges, >4 GB streaming, and lifecycle-aware temp cleanup that protects active/resumed transfers |
+| **Windows & Linux Native** | Process-group isolation on Unix (`SIGTERM` -> `SIGKILL`), Job Objects / tree kill on Windows, reserved-name path guards, and PowerShell/Bash installers |
 
 ---
 
@@ -43,43 +43,44 @@
 
 ```mermaid
 flowchart TD
-    Input["URL or Song Search Query"] --> Detect["detector.rs: Classify Input"]
-    Detect -->|YouTube / YT Music| YT["youtube.rs: yt-dlp + FFmpeg"]
-    Detect -->|Playlist ?list=| PL["playlist.rs: Flat Inspect + Batch Semaphore"]
-    Detect -->|Song Query| SR["search.rs: ytsearch8"]
-    Detect -->|Instagram| IG["instagram.rs: Embed/GraphQL -> yt-dlp"]
-    Detect -->|X / Twitter| TW["twitter.rs: vx/fxtwitter -> yt-dlp"]
+    Input["URL or Song Search Query"] --> Guard["detector.rs + net_guard.rs: Strict Host, SSRF & DNS Pinning"]
+    Guard -->|YouTube / YT Music| YT["youtube.rs: yt-dlp + FFmpeg"]
+    Guard -->|Playlist ?list=| PL["playlist.rs: Flat Inspect + Batch Semaphore"]
+    Guard -->|Song Query| SR["search.rs: ytsearch8"]
+    Guard -->|Instagram| IG["instagram.rs: Validated Embed/GraphQL -> yt-dlp"]
+    Guard -->|X / Twitter| TW["twitter.rs: Validated vx/fxtwitter -> yt-dlp"]
 
-    YT & PL & SR & IG & TW --> Queue["queue.rs: Tokio Worker Pool + Broadcast Events"]
+    YT & PL & SR & IG & TW --> Queue["queue.rs: Bounded Dynamic Scheduler + SlotGuard"]
 
-    Queue -->|Terminal Mode| CLI["cli.rs: 01 Black ASCII + MB Done/Left HUD -> ~/Downloads"]
-    Queue -->|Web / Phone Mode| Web["web.rs (Axum): SSE + HTTP Range -> Laptop or Phone"]
+    Queue -->|Terminal Mode| CLI["cli.rs: 01 Black ASCII + MB Done/Left HUD -> Downloads"]
+    Queue -->|Web / Phone Mode| Web["web.rs (Axum + Auth/TLS): SSE + RFC 9110 Range -> Laptop or Phone"]
 ```
 
 ```mermaid
 sequenceDiagram
-    participant User as Browser / Phone / Terminal
-    participant Core as mediahub-core (Rust)
-    participant Tools as yt-dlp + FFmpeg
+    participant Client as Browser / Phone
+    participant Auth as Auth Middleware + TLS
+    participant Sched as Bounded Dynamic Scheduler
+    participant Proc as Subprocess Tree (yt-dlp + FFmpeg)
 
-    User->>Core: Inspect URL or Search Query
-    Core->>Tools: --dump-single-json / --flat-playlist / API
-    Tools-->>User: Formats, Sizes, or Playlist Items
-    User->>Core: Enqueue Download (Save to Laptop or Device)
+    Client->>Auth: POST /api/auth/pair (8-char pairing code)
+    Auth-->>Client: Set-Cookie protube_session (HttpOnly, Secure, SameSite=Strict) + CSRF token
+    Client->>Auth: POST /api/jobs (Cookie + X-ProTube-Csrf + Same-Origin)
+    Auth->>Sched: Validate URL/SSRF & approved output_dir (RequestOrigin::Remote)
+    Sched->>Proc: Dispatch when active_count < max_concurrency (process group / Job Object)
     loop Real-time Progress
-        Tools-->>Core: DL_PROG bytes, total, speed, eta
-        Core-->>User: SSE Event / Terminal 01 HUD (Done MB / Left MB)
+        Proc-->>Sched: DL_PROG bytes, total, speed, eta (inactivity watchdog reset)
+        Sched-->>Client: SSE Event (Done MB / Left MB)
     end
-    Core-->>User: File saved to ~/Downloads or streamed via HTTP Range
+    Client->>Auth: GET /api/jobs/:id/file (Range: bytes=...)
+    Auth-->>Client: 206 Partial Content (TransferGuard protects file during stream)
 ```
 
 ---
 
 ## Installation (Clone & Auto-Download Dependencies)
 
-### Option 1: One-Command Install (Arch Linux & Automatic Dependency Setup)
-
-When someone clones the repository, `./install.sh` automatically checks/installs missing system dependencies (`yt-dlp`, `ffmpeg`, `rust`, `nodejs`, `npm`), downloads all frontend & Rust crate dependencies, compiles the UI + release binary, and installs `ytDownloader` into `~/.local/bin/`:
+### Linux & macOS (One-Command Install)
 
 ```bash
 git clone https://github.com/chandan0000001/youtubedownloader.git
@@ -88,43 +89,17 @@ chmod +x install.sh
 ./install.sh
 ```
 
-### Option 2: Manual Setup (Any Linux / macOS)
+### Windows (PowerShell)
 
-1. **Install system prerequisites:**
-   - **Arch Linux:**
-     ```bash
-     sudo pacman -S --needed rust nodejs npm yt-dlp ffmpeg git
-     ```
-   - **Ubuntu / Debian:**
-     ```bash
-     sudo apt update && sudo apt install -y curl git ffmpeg nodejs npm python3-pip
-     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-     python3 -m pip install -U yt-dlp
-     ```
-   - **macOS (Homebrew):**
-     ```bash
-     brew install rust node yt-dlp ffmpeg
-     ```
+```powershell
+git clone https://github.com/chandan0000001/youtubedownloader.git
+cd youtubedownloader
+.\install.ps1
+```
 
-2. **Install project dependencies & build:**
-   ```bash
-   git clone https://github.com/chandan0000001/youtubedownloader.git
-   cd youtubedownloader
+`install.sh` / `install.ps1` automatically checks/installs missing prerequisites (`yt-dlp`, `ffmpeg`, `rust`, `nodejs`/`npm`), builds the embedded frontend (`ui/dist`), compiles the release binary `protube` (plus a deprecated `hermes` transition alias), and installs it to `~/.local/bin/` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\` (Windows).
 
-   # 1. Install npm packages and build embedded frontend (ui/dist)
-   npm --prefix ui install
-   npm --prefix ui run build
-
-   # 2. Download Cargo crates and compile release binary
-   cargo build --release
-
-   # 3. Install globally to your user PATH
-   mkdir -p ~/.local/bin
-   cp target/release/ytDownloader ~/.local/bin/ytDownloader
-   chmod +x ~/.local/bin/ytDownloader
-   ```
-
-> Make sure `~/.local/bin` is in your `PATH`: `export PATH="$HOME/.local/bin:$PATH"`
+See **[Installation & Migration Guide](docs/INSTALLATION.md)** for manual steps and uninstall instructions (`./uninstall.sh` / `.\uninstall.ps1`).
 
 ---
 
@@ -132,32 +107,40 @@ chmod +x install.sh
 
 ### 1. Terminal Mode (Default)
 ```bash
-ytDownloader
+protube
 ```
 - Prompts for a YouTube, Playlist, YouTube Music, Instagram, X link, or song search query.
 - Displays the animated black **`01`** ASCII glyph field + live **`Downloaded | Remaining | Total`** byte telemetry, speed, ETA, and elapsed time.
-- You can also pass a link directly:
+- Direct invocation:
   ```bash
-  ytDownloader "https://youtu.be/sRWcJrMTtMI"
-  ytDownloader --playlist "https://www.youtube.com/playlist?list=..."
+  protube "https://youtu.be/sRWcJrMTtMI"
+  protube --playlist "https://www.youtube.com/playlist?list=..."
   ```
 
-### 2. Local Website Mode (`--port`)
+### 2. Local Browser Mode (`--port`)
 ```bash
-ytDownloader --port 5050
+protube --port 5050
 ```
-- Starts the embedded Axum web server at `http://127.0.0.1:5050` and opens your browser automatically (pass `--no-open` to skip opening).
+- Binds strictly to `127.0.0.1:5050` (loopback only) and opens your browser automatically (pass `--no-open` to skip).
 
-### 3. Mobile / Wi-Fi Remote Mode (`--lan --pin`)
+### 3. Secure Mobile / Wi-Fi LAN Mode (`--lan`)
 ```bash
-ytDownloader --port 5050 --lan --pin 1234
+protube --port 5050 --lan
 ```
-- Binds to `0.0.0.0:5050`, prints your LAN URL (`http://192.168.x.x:5050`), and renders a **QR code in your terminal** to scan from your phone.
-- From your phone browser, toggle between **Save to Laptop** and **Download to Device**.
+- Automatically enables **HTTPS** with a locally generated ECDSA P-256 certificate (printing the SHA-256 fingerprint in your terminal) or loads custom certs via `--tls-cert` and `--tls-key`.
+- Enforces **mandatory device pairing**: prints a short-lived 8-character cryptographic pairing code + QR code in the terminal.
+- Exchanges pairing codes for `HttpOnly; SameSite=Strict; Secure` session cookies and CSRF tokens (never placed in URL query strings).
+- If plain HTTP is explicitly required for compatibility on trusted LANs, pass `--allow-insecure-http` (or `PROTUBE_INSECURE_HTTP=1`).
+
+---
+
+## Legacy Hermes / ytDownloader Migration
+
+Existing installations under `~/.local/share/hermes/` or `~/.local/share/ytDownloader/` (and `%LOCALAPPDATA%\hermes` / `ytDownloader` on Windows) are **automatically and idempotently migrated** to `protube` on first launch—preserving saved settings and download history without ever overwriting an existing ProTube database.
 
 ---
 
 ## Documentation Hub
 
-- **[Installation & Dependency Guide](docs/INSTALLATION.md)** — Arch, Ubuntu, Fedora, macOS setup, cookie configuration (`Chrome`/`Brave`/`Firefox`/`cookies.txt`), and troubleshooting.
-- **[Architecture, API & Implementation Guide](docs/ARCHITECTURE_AND_USAGE.md)** — Crate breakdown, HTTP/SSE endpoints, playlist & social extraction pipelines, and how the ASCII animations work.
+- **[Installation, Dependencies & Migration Guide](docs/INSTALLATION.md)**
+- **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**

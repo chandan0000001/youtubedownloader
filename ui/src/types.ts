@@ -178,8 +178,18 @@ export interface HistoryEntry {
 
 export interface HealthInfo {
   ok: boolean;
+  app: string;
   ytdlp_ok: boolean;
   ffmpeg_ok: boolean;
-  pin_required: boolean;
+  auth_required: boolean;
+  tls_enabled: boolean;
+  lan_mode: boolean;
+}
+
+export interface AuthStatus {
+  auth_required: boolean;
+  authenticated: boolean;
+  csrf_token?: string | null;
+  tls_enabled: boolean;
   lan_mode: boolean;
 }

@@ -1,8 +1,11 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use tokio::process::Command;
+
+use crate::process::run_bounded_output;
 
 pub async fn check_ffmpeg_available() -> bool {
     Command::new("ffmpeg")
@@ -21,17 +24,15 @@ pub async fn run_ffmpeg(args: &[&str]) -> Result<String> {
         .arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .args(args);
 
-    let output = cmd.output().await.context("spawn ffmpeg")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("ffmpeg failed: {}", stderr.trim());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    let (stdout, _stderr) = run_bounded_output(cmd, Duration::from_secs(300), None, None)
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            anyhow::anyhow!("ffmpeg failed: {msg}")
+        })?;
+    Ok(stdout)
 }
 
 pub async fn embed_audio_metadata(
@@ -56,7 +57,8 @@ pub async fn embed_audio_metadata(
         input_file.to_string_lossy().to_string(),
     ];
 
-    let has_thumb = thumbnail_path.is_some_and(|p| p.exists()) && matches!(ext_lower.as_str(), "mp3" | "m4a");
+    let has_thumb =
+        thumbnail_path.is_some_and(|p| p.exists()) && matches!(ext_lower.as_str(), "mp3" | "m4a");
     if let Some(thumb) = thumbnail_path {
         if has_thumb {
             args.extend([
@@ -91,7 +93,10 @@ pub async fn embed_audio_metadata(
 
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     if run_ffmpeg(&arg_refs).await.is_ok() && tmp_out.exists() {
-        std::fs::rename(&tmp_out, input_file).ok();
+        if let Err(e) = std::fs::rename(&tmp_out, input_file) {
+            std::fs::remove_file(&tmp_out).ok();
+            bail!("failed to finalize tagged audio file: {e}");
+        }
     } else {
         std::fs::remove_file(&tmp_out).ok();
     }

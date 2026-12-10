@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export type AsciiScene = "medusa" | "hermes" | "butterfly" | "rocket";
+export type AsciiScene = "medusa" | "protube" | "butterfly" | "rocket";
 
 interface Props {
   scene: AsciiScene;
@@ -107,8 +107,8 @@ export function AsciiCanvas({
               hue = 210;
               light = 70;
             }
-          } else if (scene === "hermes") {
-            // Inspired by classical Hermes/Athena halftone & luminous ASCII statue pillars
+          } else if (scene === "protube") {
+            // Inspired by classical halftone & luminous ASCII wing pillars
             const pillar = Math.exp(-((nx * 2.6) ** 2)) * 0.45;
             const wingL = Math.exp(-(((nx + 0.42 + ny * 0.25) * 3.4) ** 2 + ((ny + 0.15) * 2.8) ** 2));
             const wingR = Math.exp(-(((nx - 0.42 - ny * 0.25) * 3.4) ** 2 + ((ny + 0.15) * 2.8) ** 2));
@@ -163,7 +163,7 @@ export function AsciiCanvas({
       const rightHud = isActive
         ? `ACTIVE · ${progressPercent.toFixed(0)}%${speedText ? ` · ${speedText}` : ""}`
         : "READY · GLYPH FIELD";
-      ctx.fillText(`HERMES // ${scene.toUpperCase()} · PULSE ${hz}`, 12, height - 18);
+      ctx.fillText(`PROTUBE // ${scene.toUpperCase()} · PULSE ${hz}`, 12, height - 18);
       const metrics = ctx.measureText(rightHud);
       ctx.fillText(rightHud, Math.max(12, width - metrics.width - 12), height - 18);
     };

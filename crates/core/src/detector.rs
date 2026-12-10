@@ -14,9 +14,6 @@ static YT_VIDEO_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-static YT_PLAYLIST_ID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)[?&]list=([a-zA-Z0-9_-]+)").expect("valid regex"));
-
 static URL_LIKE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:[a-z][a-z0-9+.-]*://|javascript:|data:|file:|vbscript:)")
         .expect("valid regex")
@@ -44,6 +41,42 @@ fn is_twitter_host(host: &str) -> bool {
         || is_exact_or_subdomain(host, "fixupx.com")
 }
 
+fn is_instagram_post_url(url: &Url) -> bool {
+    let Some(mut segments) = url.path_segments() else {
+        return false;
+    };
+    let Some(kind) = segments.next() else {
+        return false;
+    };
+    let Some(code) = segments.next() else {
+        return false;
+    };
+    matches!(kind, "reel" | "reels" | "p" | "tv")
+        && !code.is_empty()
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_twitter_status_url(url: &Url) -> bool {
+    let Some(mut segments) = url.path_segments() else {
+        return false;
+    };
+    let Some(user) = segments.next() else {
+        return false;
+    };
+    let Some(status) = segments.next() else {
+        return false;
+    };
+    let Some(id) = segments.next() else {
+        return false;
+    };
+    !user.is_empty()
+        && status == "status"
+        && !id.is_empty()
+        && id.chars().all(|c| c.is_ascii_digit())
+}
+
 pub fn looks_like_url(raw: &str) -> bool {
     URL_LIKE_RE.is_match(raw.trim())
 }
@@ -64,31 +97,38 @@ pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
     let host = normalize_host(parsed.host_str().unwrap_or(""));
 
     if is_instagram_host(&host) {
+        if !is_instagram_post_url(&parsed) {
+            bail!("Unsupported Instagram URL: expected a post, reel, or video URL");
+        }
         return Ok(InputKind::Instagram);
     }
     if is_twitter_host(&host) {
+        if !is_twitter_status_url(&parsed) {
+            bail!("Unsupported X/Twitter URL: expected a post URL containing /status/ followed by an ID");
+        }
         return Ok(InputKind::Twitter);
     }
     if is_youtube_host(&host) {
-        let has_list = parsed
-            .query_pairs()
-            .any(|(k, v)| k == "list" && !v.is_empty());
+        let has_list = extract_youtube_playlist_id(trimmed).is_some();
         let has_v = extract_youtube_video_id(trimmed).is_some();
 
-        if parsed.path().starts_with("/playlist") || (has_list && !has_v) {
+        if has_list && (parsed.path().starts_with("/playlist") || !has_v) {
             return Ok(InputKind::YoutubePlaylist);
         }
-        if host == "music.youtube.com" {
+        if has_v && host == "music.youtube.com" {
             return Ok(InputKind::YoutubeMusic);
         }
-        return Ok(InputKind::YoutubeVideo);
+        if has_v {
+            return Ok(InputKind::YoutubeVideo);
+        }
+        bail!("Unsupported YouTube URL: expected a video or playlist URL");
     }
 
     bail!("Unsupported domain '{host}': only YouTube, Instagram, and X/Twitter URLs are permitted");
 }
 
 pub fn has_playlist_param(raw: &str) -> bool {
-    YT_PLAYLIST_ID_RE.is_match(raw.trim())
+    extract_youtube_playlist_id(raw).is_some()
 }
 
 pub fn extract_youtube_video_id(raw: &str) -> Option<String> {
@@ -130,10 +170,13 @@ pub fn extract_youtube_playlist_id(raw: &str) -> Option<String> {
     if !is_youtube_host(&host) {
         return None;
     }
-    parsed
+    let id = parsed
         .query_pairs()
         .find(|(k, v)| k == "list" && !v.is_empty())
-        .map(|(_, v)| v.to_string())
+        .map(|(_, v)| v.to_string())?;
+    id.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        .then_some(id)
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -277,6 +320,11 @@ mod tests {
             InputKind::Twitter
         );
         assert!(validate_and_classify_input("blinding lights the weeknd").is_err());
+        assert!(validate_and_classify_input("https://youtube.com").is_err());
+        assert!(validate_and_classify_input("https://youtube.com/watch").is_err());
+        assert!(validate_and_classify_input("https://www.instagram.com").is_err());
+        assert!(validate_and_classify_input("https://x.com").is_err());
+        assert!(validate_and_classify_input("https://twitter.com/user").is_err());
     }
 
     #[test]

@@ -51,6 +51,7 @@ youtubedownloader/
 
 ### URL Validation & SSRF Protection (`detector.rs` + `net_guard.rs`)
 - Rejects non-`http`/`https` schemes, embedded URL credentials (`user:pass@`), lookalike hosts (`youtube.com.evil.com`), and unsupported domains.
+- Requires a YouTube video/playlist ID, an Instagram post/reel path, or an X/Twitter `/status/{id}` path; platform homepages and profile pages are rejected before metadata extraction.
 - Blocks loopback, RFC1918 private, link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), multicast, IPv4-mapped IPv6 (`::ffff:127.0.0.1`), and `.localhost`/`.local`/`.internal` hostnames.
 - Pins resolved public IP addresses for direct reqwest requests with `ClientBuilder::resolve_to_addrs` and validates every redirect hop manually (`Policy::none()`, max 5 hops). yt-dlp performs its own network requests after URL preflight validation; those subprocess requests are not DNS-pinned by `net_guard.rs`.
 - Runs yt-dlp with `--ignore-config` and `--no-exec`; the former `--proto` argument was not a supported yt-dlp option and has been removed.

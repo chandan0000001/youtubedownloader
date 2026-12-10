@@ -48,7 +48,7 @@ pub fn looks_like_url(raw: &str) -> bool {
     URL_LIKE_RE.is_match(raw.trim())
 }
 
-/// Strictly validate and classify user input into a supported platform kind or a plain search query.
+/// Strictly validate and classify a supported platform URL.
 /// Rejects unsupported protocols, embedded credentials, lookalike domains, and restricted network targets.
 pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
     let trimmed = raw.trim();
@@ -56,39 +56,35 @@ pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
         bail!("Input cannot be empty");
     }
 
-    if looks_like_url(trimmed) {
-        let parsed: Url = validate_http_url_syntax(trimmed)?;
-        let host = normalize_host(parsed.host_str().unwrap_or(""));
-
-        if is_instagram_host(&host) {
-            return Ok(InputKind::Instagram);
-        }
-        if is_twitter_host(&host) {
-            return Ok(InputKind::Twitter);
-        }
-        if is_youtube_host(&host) {
-            let has_list = parsed
-                .query_pairs()
-                .any(|(k, v)| k == "list" && !v.is_empty());
-            let has_v = extract_youtube_video_id(trimmed).is_some();
-
-            if parsed.path().starts_with("/playlist") || (has_list && !has_v) {
-                return Ok(InputKind::YoutubePlaylist);
-            }
-            if host == "music.youtube.com" {
-                return Ok(InputKind::YoutubeMusic);
-            }
-            return Ok(InputKind::YoutubeVideo);
-        }
-
-        bail!("Unsupported domain '{host}': only YouTube, Instagram, and X/Twitter URLs are permitted");
+    if !looks_like_url(trimmed) {
+        bail!("Enter a supported URL beginning with http:// or https://");
     }
 
-    Ok(InputKind::SearchQuery)
-}
+    let parsed: Url = validate_http_url_syntax(trimmed)?;
+    let host = normalize_host(parsed.host_str().unwrap_or(""));
 
-pub fn classify_input(raw: &str) -> InputKind {
-    validate_and_classify_input(raw).unwrap_or(InputKind::SearchQuery)
+    if is_instagram_host(&host) {
+        return Ok(InputKind::Instagram);
+    }
+    if is_twitter_host(&host) {
+        return Ok(InputKind::Twitter);
+    }
+    if is_youtube_host(&host) {
+        let has_list = parsed
+            .query_pairs()
+            .any(|(k, v)| k == "list" && !v.is_empty());
+        let has_v = extract_youtube_video_id(trimmed).is_some();
+
+        if parsed.path().starts_with("/playlist") || (has_list && !has_v) {
+            return Ok(InputKind::YoutubePlaylist);
+        }
+        if host == "music.youtube.com" {
+            return Ok(InputKind::YoutubeMusic);
+        }
+        return Ok(InputKind::YoutubeVideo);
+    }
+
+    bail!("Unsupported domain '{host}': only YouTube, Instagram, and X/Twitter URLs are permitted");
 }
 
 pub fn has_playlist_param(raw: &str) -> bool {
@@ -280,10 +276,7 @@ mod tests {
             validate_and_classify_input("https://x.com/user/status/123456789").unwrap(),
             InputKind::Twitter
         );
-        assert_eq!(
-            validate_and_classify_input("blinding lights the weeknd").unwrap(),
-            InputKind::SearchQuery
-        );
+        assert!(validate_and_classify_input("blinding lights the weeknd").is_err());
     }
 
     #[test]

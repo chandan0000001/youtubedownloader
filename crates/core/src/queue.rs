@@ -750,7 +750,7 @@ impl JobQueue {
                 )
                 .await
             }
-            InputKind::YoutubeVideo | InputKind::YoutubeMusic | InputKind::SearchQuery => {
+            InputKind::YoutubeVideo | InputKind::YoutubeMusic => {
                 let path = download_youtube_media(
                     &req.url,
                     req.title.as_deref(),

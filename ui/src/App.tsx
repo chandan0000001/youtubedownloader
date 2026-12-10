@@ -10,7 +10,7 @@ import {
   Lock,
   LogOut,
   Music,
-  Search,
+  Link2,
   Settings as SettingsIcon,
   ShieldCheck,
   Smartphone,
@@ -177,6 +177,7 @@ export default function App() {
     e?.preventDefault();
     const text = (overrideText ?? query).trim();
     if (!text) return;
+    setResult(null);
     setInspecting(true);
     setInspectError("");
     try {
@@ -387,10 +388,13 @@ export default function App() {
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="relative flex-1">
                   <input
-                    type="text"
+                    type="url"
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Paste YouTube, Playlist, YT Music, Instagram, X link — or type a song name..."
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setResult(null);
+                    }}
+                    placeholder="Paste a YouTube, playlist, Instagram, or X/Twitter URL..."
                     className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-zinc-950 border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-cyan-500"
                   />
                   <button
@@ -408,7 +412,7 @@ export default function App() {
                   disabled={inspecting || !query.trim()}
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-40 text-sm font-medium text-white transition shrink-0 cursor-pointer"
                 >
-                  <Search className="w-4 h-4" />
+                  <Link2 className="w-4 h-4" />
                   {inspecting ? "Inspecting..." : "Analyze"}
                 </button>
               </div>
@@ -594,6 +598,7 @@ export default function App() {
             {/* PLAYLIST RESULT */}
             {result?.kind === "playlist" && (
               <PlaylistPanel
+                key={result.id}
                 title={result.title}
                 channel={result.channel}
                 thumbnail={result.thumbnail}
@@ -675,87 +680,6 @@ export default function App() {
               </div>
             )}
 
-            {/* SEARCH RESULTS */}
-            {result?.kind === "search" && (
-              <div className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-4 space-y-3">
-                <h2 className="text-sm font-semibold text-zinc-200">
-                  Search results for "{result.query}"
-                </h2>
-                <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-zinc-950/70">
-                  {result.results.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        {item.thumbnail && (
-                          <img
-                            src={item.thumbnail}
-                            alt=""
-                            className="w-16 h-10 object-cover rounded-lg border border-white/10 shrink-0"
-                          />
-                        )}
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-white truncate">
-                            {item.title}
-                          </p>
-                          <p className="text-xs text-zinc-400 truncate">
-                            {item.channel || "YouTube"} · {item.duration_text}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            queueAndSwitch({
-                              url: item.url,
-                              title: item.title,
-                              source: "youtube_music",
-                              media_type: "audio",
-                              format: "mp3",
-                              quality: "320",
-                              delivery,
-                            })
-                          }
-                          className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white transition cursor-pointer"
-                        >
-                          MP3 320k
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            queueAndSwitch({
-                              url: item.url,
-                              title: item.title,
-                              source: "youtube_music",
-                              media_type: "audio",
-                              format: "m4a",
-                              quality: "320",
-                              delivery,
-                            })
-                          }
-                          className="px-2.5 py-1.5 text-xs rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition cursor-pointer"
-                        >
-                          M4A
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setQuery(item.url);
-                            handleInspect(undefined, item.url);
-                          }}
-                          className="px-2.5 py-1.5 text-xs rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition cursor-pointer"
-                        >
-                          Video
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
 

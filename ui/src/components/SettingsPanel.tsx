@@ -11,14 +11,18 @@ export function SettingsPanel({ settings, onSave }: Props) {
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSavedMsg("");
+    setSaveError("");
     try {
       await onSave(form);
       setSavedMsg("Settings saved.");
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Could not save settings.");
     } finally {
       setSaving(false);
     }
@@ -175,7 +179,9 @@ export function SettingsPanel({ settings, onSave }: Props) {
       </div>
 
       <div className="flex items-center justify-between pt-2 border-t border-white/10">
-        <span className="text-xs text-emerald-400">{savedMsg}</span>
+        <span className={`text-xs ${saveError ? "text-rose-400" : "text-emerald-400"}`}>
+          {saveError || savedMsg}
+        </span>
         <button
           type="submit"
           disabled={saving}

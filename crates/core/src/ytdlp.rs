@@ -57,7 +57,6 @@ pub async fn run_ytdlp_json(args: &[String]) -> Result<Value> {
     cmd.arg("--ignore-config")
         .arg("--no-warnings")
         .arg("--no-exec")
-        .args(["--proto", "-all,http,https"])
         .args(args);
 
     let (stdout, _stderr) = run_bounded_output(cmd, default_metadata_timeout(), None, None)
@@ -84,7 +83,6 @@ where
         .arg("--newline")
         .arg("--no-colors")
         .arg("--no-exec")
-        .args(["--proto", "-all,http,https"])
         .arg("--progress-template")
         .arg("download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s")
         .args(args);

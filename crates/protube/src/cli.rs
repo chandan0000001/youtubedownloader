@@ -51,7 +51,7 @@ pub async fn run_interactive(
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => Input::<String>::with_theme(&theme)
-                .with_prompt("URL / Song Search  ([s] Settings · [h] History · [q] Quit)")
+                .with_prompt("Supported URL  ([s] Settings · [h] History · [q] Quit)")
                 .interact_text()?,
         };
 
@@ -317,14 +317,10 @@ async fn run_history_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Resu
     Ok(())
 }
 
-fn preview_destination(
-    settings: &AppSettings,
-    source: InputKind,
-    media_type: DownloadMediaType,
-) -> String {
+fn preview_destination(settings: &AppSettings, source: InputKind) -> String {
     let base = Path::new(&settings.output_dir);
     if settings.organize_by_platform {
-        base.join(platform_subfolder_name(source, media_type))
+        base.join(platform_subfolder_name(source))
             .to_string_lossy()
             .to_string()
     } else {
@@ -413,10 +409,7 @@ fn build_request_from_prompt(
                     .default(def_res)
                     .interact()?;
                 let chosen = &video_formats[sel];
-                println!(
-                    "Destination: {}",
-                    preview_destination(settings, source, DownloadMediaType::Video)
-                );
+                println!("Destination: {}", preview_destination(settings, source));
                 Ok(Some(DownloadRequest {
                     url,
                     title: Some(title),
@@ -454,10 +447,7 @@ fn build_request_from_prompt(
                     .default(def_aud)
                     .interact()?;
                 let chosen = &audio_formats[sel];
-                println!(
-                    "Destination: {}",
-                    preview_destination(settings, source, DownloadMediaType::Audio)
-                );
+                println!("Destination: {}", preview_destination(settings, source));
                 Ok(Some(DownloadRequest {
                     url,
                     title: Some(title),
@@ -500,11 +490,7 @@ fn build_request_from_prompt(
                         "Save Folder",
                         format!(
                             "{}/{}",
-                            preview_destination(
-                                settings,
-                                InputKind::YoutubePlaylist,
-                                DownloadMediaType::Video
-                            ),
+                            preview_destination(settings, InputKind::YoutubePlaylist),
                             title
                         ),
                     ),
@@ -631,10 +617,7 @@ fn build_request_from_prompt(
                     ("Title", title.clone()),
                     ("Author", author.unwrap_or_else(|| "Public".into())),
                     ("Items", format!("{} media item(s)", items.len())),
-                    (
-                        "Save Folder",
-                        preview_destination(settings, source, DownloadMediaType::Original),
-                    ),
+                    ("Save Folder", preview_destination(settings, source)),
                 ],
             );
             let proceed = Confirm::with_theme(theme)
@@ -657,86 +640,6 @@ fn build_request_from_prompt(
                 delivery: DeliveryMode::SaveToPc,
                 output_dir: None,
             }))
-        }
-
-        InspectResult::Search {
-            results,
-            audio_formats,
-            ..
-        } => {
-            let labels: Vec<String> = results
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{} — {} [{}]",
-                        r.title,
-                        r.channel.as_deref().unwrap_or("YouTube"),
-                        r.duration_text
-                    )
-                })
-                .collect();
-            let sel = Select::with_theme(theme)
-                .with_prompt("Select a track")
-                .items(&labels)
-                .default(0)
-                .interact()?;
-            let track = &results[sel];
-
-            let mut mode_labels: Vec<String> =
-                audio_formats.iter().map(|a| a.label.clone()).collect();
-            mode_labels.push(format!("Video ({} MP4)", settings.default_video_quality));
-            let fmt_sel = Select::with_theme(theme)
-                .with_prompt("Select format")
-                .items(&mode_labels)
-                .default(0)
-                .interact()?;
-
-            if fmt_sel == mode_labels.len() - 1 {
-                println!(
-                    "Destination: {}",
-                    preview_destination(
-                        settings,
-                        InputKind::YoutubeVideo,
-                        DownloadMediaType::Video
-                    )
-                );
-                Ok(Some(DownloadRequest {
-                    url: track.url.clone(),
-                    title: Some(track.title.clone()),
-                    source: InputKind::YoutubeVideo,
-                    media_type: DownloadMediaType::Video,
-                    format: settings.default_video_quality.clone(),
-                    quality: None,
-                    playlist_indices: vec![],
-                    playlist_title: None,
-                    playlist_items: vec![],
-                    delivery: DeliveryMode::SaveToPc,
-                    output_dir: None,
-                }))
-            } else {
-                let af = &audio_formats[fmt_sel];
-                println!(
-                    "Destination: {}",
-                    preview_destination(
-                        settings,
-                        InputKind::YoutubeMusic,
-                        DownloadMediaType::Audio
-                    )
-                );
-                Ok(Some(DownloadRequest {
-                    url: track.url.clone(),
-                    title: Some(track.title.clone()),
-                    source: InputKind::YoutubeMusic,
-                    media_type: DownloadMediaType::Audio,
-                    format: af.format.clone(),
-                    quality: Some(af.bitrate.clone()),
-                    playlist_indices: vec![],
-                    playlist_title: None,
-                    playlist_items: vec![],
-                    delivery: DeliveryMode::SaveToPc,
-                    output_dir: None,
-                }))
-            }
         }
     }
 }

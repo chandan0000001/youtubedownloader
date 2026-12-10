@@ -4,12 +4,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024; // JSON metadata cap (8 MB)
+const MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
 
 pub fn default_metadata_timeout() -> Duration {
     let secs = std::env::var("PROTUBE_METADATA_TIMEOUT_SECS")
@@ -64,32 +65,81 @@ impl BoundedTailBuffer {
 
 /// Read lines up to `max_bytes` total without accumulating unbounded memory.
 async fn read_bounded_lines<R: AsyncRead + Unpin>(reader: R, max_bytes: usize) -> Result<String> {
-    let mut lines = BufReader::new(reader).lines();
-    let mut out = String::new();
+    let mut reader = reader;
+    let mut chunk = [0u8; 8192];
+    let mut captured = Vec::with_capacity(max_bytes.min(64 * 1024));
     let mut truncated = false;
-    while let Ok(Some(line)) = lines.next_line().await {
-        if out.len() + line.len() < max_bytes {
-            out.push_str(&line);
-            out.push('\n');
-        } else {
-            truncated = true;
+    loop {
+        let count = reader.read(&mut chunk).await?;
+        if count == 0 {
+            break;
         }
+        let available = max_bytes.saturating_sub(captured.len());
+        let keep = available.min(count);
+        captured.extend_from_slice(&chunk[..keep]);
+        truncated |= keep < count;
     }
     if truncated {
         tracing::debug!(
             "Subprocess output exceeded {max_bytes} byte cap; tail/extra lines discarded"
         );
     }
-    Ok(out)
+    Ok(String::from_utf8_lossy(&captured).into_owned())
 }
 
 async fn read_tail_lines<R: AsyncRead + Unpin>(reader: R, cap: usize) -> String {
-    let mut lines = BufReader::new(reader).lines();
-    let mut tail = BoundedTailBuffer::new(cap);
-    while let Ok(Some(line)) = lines.next_line().await {
-        tail.push_line(&line);
+    let mut reader = reader;
+    let mut chunk = [0u8; 8192];
+    let mut tail = VecDeque::with_capacity(cap.min(4096));
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                for byte in &chunk[..count] {
+                    if tail.len() >= cap {
+                        tail.pop_front();
+                    }
+                    if cap > 0 {
+                        tail.push_back(*byte);
+                    }
+                }
+            }
+        }
     }
-    tail.into_string_lossy()
+    String::from_utf8_lossy(&tail.into_iter().collect::<Vec<_>>()).into_owned()
+}
+
+/// Read and drain one line while retaining at most `max_bytes`, including when a
+/// subprocess emits a huge line without a newline.
+async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut captured = Vec::with_capacity(max_bytes.min(4096));
+    let mut saw_data = false;
+    loop {
+        let (consume, ended) = {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                return if saw_data {
+                    Ok(Some(String::from_utf8_lossy(&captured).into_owned()))
+                } else {
+                    Ok(None)
+                };
+            }
+            let line_end = available.iter().position(|b| *b == b'\n');
+            let consume = line_end.map_or(available.len(), |idx| idx + 1);
+            let content_len = line_end.unwrap_or(available.len());
+            let keep = content_len.min(max_bytes.saturating_sub(captured.len()));
+            captured.extend_from_slice(&available[..keep]);
+            (consume, line_end.is_some())
+        };
+        saw_data |= consume > 0;
+        reader.consume(consume);
+        if ended {
+            return Ok(Some(String::from_utf8_lossy(&captured).into_owned()));
+        }
+    }
 }
 
 pub fn configure_isolated_command(cmd: &mut Command) {
@@ -308,8 +358,8 @@ where
     let stdout = child.stdout.take().context("capture stdout")?;
     let stderr = child.stderr.take().context("capture stderr")?;
 
-    let mut out_lines = BufReader::new(stdout).lines();
-    let mut err_lines = BufReader::new(stderr).lines();
+    let mut out_reader = BufReader::new(stdout);
+    let mut err_reader = BufReader::new(stderr);
     let mut err_tail = BoundedTailBuffer::new(MAX_STDERR_BYTES);
 
     let mut out_closed = false;
@@ -335,7 +385,7 @@ where
                 terminate_process_tree(&mut child).await;
                 bail!("Download stalled (no subprocess activity for {}s)", inactivity_timeout.as_secs());
             }
-            line = out_lines.next_line(), if !out_closed => {
+            line = read_capped_line(&mut out_reader, MAX_STREAM_LINE_BYTES), if !out_closed => {
                 match line {
                     Ok(Some(text)) => {
                         deadline.as_mut().reset(tokio::time::Instant::now() + inactivity_timeout);
@@ -348,7 +398,7 @@ where
                     }
                 }
             }
-            eline = err_lines.next_line(), if !err_closed => {
+            eline = read_capped_line(&mut err_reader, MAX_STREAM_LINE_BYTES), if !err_closed => {
                 match eline {
                     Ok(Some(text)) => {
                         deadline.as_mut().reset(tokio::time::Instant::now() + inactivity_timeout);

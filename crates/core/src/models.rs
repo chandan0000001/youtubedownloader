@@ -8,7 +8,6 @@ pub enum InputKind {
     YoutubeMusic,
     Instagram,
     Twitter,
-    SearchQuery,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,18 +65,6 @@ pub struct SocialMediaItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchResultItem {
-    pub index: usize,
-    pub id: String,
-    pub title: String,
-    pub url: String,
-    pub channel: Option<String>,
-    pub duration_seconds: Option<u64>,
-    pub duration_text: String,
-    pub thumbnail: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InspectResult {
     Video {
@@ -110,11 +97,6 @@ pub enum InspectResult {
         author: Option<String>,
         thumbnail: Option<String>,
         items: Vec<SocialMediaItem>,
-    },
-    Search {
-        query: String,
-        results: Vec<SearchResultItem>,
-        audio_formats: Vec<AudioFormatOption>,
     },
 }
 

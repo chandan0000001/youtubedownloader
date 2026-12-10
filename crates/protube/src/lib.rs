@@ -51,7 +51,7 @@ struct CliArgs {
     #[arg(long, default_value_t = false)]
     no_open: bool,
 
-    /// Optional URL or search query to process directly in terminal mode
+    /// Optional supported platform URL to process directly in terminal mode
     input: Option<String>,
 
     /// Treat a URL with ?list= as a full playlist in terminal mode

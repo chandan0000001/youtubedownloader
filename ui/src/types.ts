@@ -3,8 +3,7 @@ export type InputKind =
   | "youtube_playlist"
   | "youtube_music"
   | "instagram"
-  | "twitter"
-  | "search_query";
+  | "twitter";
 
 export type DownloadMediaType = "video" | "audio" | "original";
 export type DeliveryMode = "save_to_pc" | "send_to_device";
@@ -43,17 +42,6 @@ export interface SocialMediaItem {
   thumbnail?: string | null;
 }
 
-export interface SearchResultItem {
-  index: number;
-  id: string;
-  title: string;
-  url: string;
-  channel?: string | null;
-  duration_seconds?: number | null;
-  duration_text: string;
-  thumbnail?: string | null;
-}
-
 export type InspectResult =
   | {
       kind: "video";
@@ -88,12 +76,6 @@ export type InspectResult =
       author?: string | null;
       thumbnail?: string | null;
       items: SocialMediaItem[];
-    }
-  | {
-      kind: "search";
-      query: string;
-      results: SearchResultItem[];
-      audio_formats: AudioFormatOption[];
     };
 
 export interface DownloadRequest {

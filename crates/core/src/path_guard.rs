@@ -161,18 +161,11 @@ pub fn ensure_directory_ready(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn platform_subfolder_name(source: InputKind, media_type: DownloadMediaType) -> &'static str {
+pub fn platform_subfolder_name(source: InputKind) -> &'static str {
     match source {
         InputKind::Instagram => "Instagram",
         InputKind::Twitter => "X",
         InputKind::YoutubeMusic => "Music",
-        InputKind::SearchQuery => {
-            if media_type == DownloadMediaType::Audio {
-                "Music"
-            } else {
-                "YouTube"
-            }
-        }
         InputKind::YoutubeVideo | InputKind::YoutubePlaylist => "YouTube",
     }
 }
@@ -182,7 +175,7 @@ pub fn platform_subfolder_name(source: InputKind, media_type: DownloadMediaType)
 pub fn resolve_platform_download_dir(
     base_dir: &Path,
     source: InputKind,
-    media_type: DownloadMediaType,
+    _media_type: DownloadMediaType,
     organize_by_platform: bool,
 ) -> Result<PathBuf> {
     ensure_directory_ready(base_dir)?;
@@ -197,7 +190,7 @@ pub fn resolve_platform_download_dir(
         return Ok(base_canon);
     }
 
-    let sub = platform_subfolder_name(source, media_type);
+    let sub = platform_subfolder_name(source);
     let target = base_canon.join(sub);
     check_no_escape_symlinks(&base_canon, &target)?;
     ensure_directory_ready(&target)?;

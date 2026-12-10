@@ -12,7 +12,7 @@ youtubedownloader/
 │   ├── core/ (`protube-core`)
 │   │   └── src/
 │   │       ├── detector.rs     # Strict URL parsing, exact/bounded host matching, filename sanitization
-│   │       ├── net_guard.rs    # SSRF IP/hostname checks, DNS pinning, validated redirect hops
+│   │       ├── net_guard.rs    # SSRF IP/hostname checks and pinned reqwest redirect hops
 │   │       ├── path_guard.rs   # Remote vs local output_dir isolation, symlink escape & reserved-name guards
 │   │       ├── paths.rs        # ProTube data, config, and cache directory resolution
 │   │       ├── process.rs      # Process-group (Unix) & Job Object (Windows) lifecycle + bounded stdio
@@ -20,10 +20,9 @@ youtubedownloader/
 │   │       ├── cleanup.rs      # TransferGuard refcounted lifecycle cleanup + storage cap eviction
 │   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + atomic collision-safe naming
 │   │       ├── playlist.rs     # Flat playlist inspection & concurrent batch downloader
-│   │       ├── search.rs       # ytsearch lookup
 │   │       ├── instagram.rs    # Validated embed/GraphQL JSON + yt-dlp fallback
 │   │       ├── twitter.rs      # Validated vxtwitter/fxtwitter JSON + yt-dlp fallback
-│   │       ├── ytdlp.rs        # yt-dlp runner (--proto -all,http,https, --no-exec, DL_PROG telemetry)
+│   │       ├── ytdlp.rs        # yt-dlp runner (--ignore-config, --no-exec, DL_PROG telemetry)
 │   │       ├── ffmpeg.rs       # Bounded FFmpeg execution & cover-art tagging
 │   │       └── store.rs        # SQLite settings & persistent history
 │   └── protube/ (`protube`)
@@ -45,16 +44,16 @@ youtubedownloader/
 - **Mandatory LAN auth:** Whenever `--lan` is active or a peer IP is non-loopback (determined from the TCP `PeerAddr` socket, never proxy headers), centralized `auth_middleware` protects all `/api/*` endpoints except `/api/health`, `/api/auth/status`, and `/api/auth/pair`.
 - **Loopback convenience:** Default `protube --port 5050` binds strictly to `127.0.0.1` and operates seamlessly for localhost requests without pairing.
 - **Short-lived pairing exchange:** `protube --port 5050 --lan` generates an 8-character cryptographic pairing code (5-minute TTL, single-use rotation) and exchanges it via `POST /api/auth/pair` for a 256-bit random session token (`HttpOnly; SameSite=Strict; Secure` cookie) + CSRF token (`X-ProTube-Csrf`).
-- **Brute-force protection:** Constant-time comparison on SHA-256 digests (`subtle::ConstantTimeEq`), per-IP failure window lockout (5 failures -> 5-minute lockout), and global failure rate limits (`429 Too Many Requests` + `Retry-After`).
+- **Brute-force protection:** Constant-time comparison on SHA-256 digests (`subtle::ConstantTimeEq`) and per-IP failure window lockout (5 failures -> 5-minute lockout).
 - **Zero credentials in URLs or logs:** URL query parameters carrying `pin`, `token`, `session`, `auth`, or `code` are explicitly rejected (`400 Bad Request`). SSE (`/api/events`) and file downloads (`/api/jobs/:id/file`) authenticate via the `HttpOnly` cookie.
-- **Origin & CSRF validation:** Mutating requests require matching same-site `Origin` + `X-ProTube-Csrf` header.
+- **Origin & CSRF validation:** API requests accept only `localhost` or IP-literal Host values; mutating authenticated requests require matching same-site `Origin` + `X-ProTube-Csrf` header.
 - **LAN HTTPS by default:** `--lan` serves over `tokio-rustls` using a locally generated ECDSA P-256 certificate (or `--tls-cert` / `--tls-key`). Plain HTTP on LAN requires explicit `--allow-insecure-http`.
 
 ### URL Validation & SSRF Protection (`detector.rs` + `net_guard.rs`)
 - Rejects non-`http`/`https` schemes, embedded URL credentials (`user:pass@`), lookalike hosts (`youtube.com.evil.com`), and unsupported domains.
 - Blocks loopback, RFC1918 private, link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), multicast, IPv4-mapped IPv6 (`::ffff:127.0.0.1`), and `.localhost`/`.local`/`.internal` hostnames.
-- Pins resolved public IP addresses with `reqwest::ClientBuilder::resolve_to_addrs` and validates every redirect hop manually (`Policy::none()`, max 5 hops) to prevent DNS rebinding.
-- Restricts `yt-dlp` subprocesses with `--proto -all,http,https` and `--no-exec`.
+- Pins resolved public IP addresses for direct reqwest requests with `ClientBuilder::resolve_to_addrs` and validates every redirect hop manually (`Policy::none()`, max 5 hops). yt-dlp performs its own network requests after URL preflight validation; those subprocess requests are not DNS-pinned by `net_guard.rs`.
+- Runs yt-dlp with `--ignore-config` and `--no-exec`; the former `--proto` argument was not a supported yt-dlp option and has been removed.
 
 ### Output Directory Security (`path_guard.rs`)
 - Remote clients cannot specify arbitrary absolute `output_dir` paths or change host paths via settings unless `--allow-remote-settings` is explicitly enabled.

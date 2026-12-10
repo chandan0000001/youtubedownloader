@@ -9,7 +9,6 @@ pub mod paths;
 pub mod playlist;
 pub mod process;
 pub mod queue;
-pub mod search;
 pub mod store;
 pub mod twitter;
 pub mod youtube;
@@ -29,7 +28,6 @@ use models::{
 use path_guard::RequestOrigin;
 use playlist::inspect_playlist;
 use queue::JobQueue;
-use search::search_youtube;
 use store::Store;
 use twitter::inspect_twitter;
 use youtube::inspect_youtube_video;
@@ -109,7 +107,6 @@ impl ProTubeEngine {
             }
             InputKind::Instagram => inspect_instagram(trimmed, &settings).await,
             InputKind::Twitter => inspect_twitter(trimmed, &settings).await,
-            InputKind::SearchQuery => search_youtube(trimmed, 8, &settings).await,
         }
     }
 

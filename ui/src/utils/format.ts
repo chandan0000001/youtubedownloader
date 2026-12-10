@@ -24,8 +24,6 @@ export function sourceLabel(source: InputKind | string): string {
       return "Instagram";
     case "twitter":
       return "X / Twitter";
-    case "search_query":
-      return "Music Search";
     default:
       return String(source);
   }

@@ -135,7 +135,6 @@ impl AuthManager {
         let now = Instant::now();
         let ip = client_ip.to_canonical();
 
-        // Prune global failures outside window
         while let Some(&front) = g.global_failures.front() {
             if now.duration_since(front) > FAIL_WINDOW {
                 g.global_failures.pop_front();
@@ -143,13 +142,13 @@ impl AuthManager {
                 break;
             }
         }
-        if g.global_failures.len() >= MAX_GLOBAL_FAILS_WINDOW {
-            return Err((
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many authentication attempts globally. Wait before retrying.".into(),
-                Some(60),
-            ));
-        }
+        g.ip_failures.retain(|_, rec| {
+            rec.locked_until.is_some_and(|until| now < until)
+                || rec
+                    .failed_times
+                    .iter()
+                    .any(|failed_at| now.duration_since(*failed_at) <= FAIL_WINDOW)
+        });
 
         // Check per-IP lockout
         if let Some(rec) = g.ip_failures.get_mut(&ip) {
@@ -182,6 +181,13 @@ impl AuthManager {
         }
 
         if !constant_time_eq_hashed(&g.pairing.code, submitted_code.trim()) {
+            if g.global_failures.len() >= MAX_GLOBAL_FAILS_WINDOW {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many invalid pairing attempts globally. Wait before retrying.".into(),
+                    Some(60),
+                ));
+            }
             g.global_failures.push_back(now);
             let rec = g.ip_failures.entry(ip).or_default();
             rec.failed_times.push_back(now);
@@ -384,6 +390,26 @@ pub fn validate_origin_same_site(headers: &HeaderMap, tls_enabled: bool) -> bool
     origin.eq_ignore_ascii_case(&expected)
 }
 
+/// Reject arbitrary DNS Host values on this loopback/LAN service. In particular,
+/// Origin-vs-Host matching alone is not sufficient against browser DNS rebinding.
+pub fn validate_local_host(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Ok(authority) = raw.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok()
+}
+
 #[derive(Clone)]
 pub struct AuthMiddlewareState {
     pub auth: AuthManager,
@@ -407,6 +433,14 @@ pub async fn auth_middleware(
             Json(serde_json::json!({
                 "error": "Passing credentials in URL query parameters is not permitted."
             })),
+        )
+            .into_response();
+    }
+
+    if !validate_local_host(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Unrecognized Host header." })),
         )
             .into_response();
     }

@@ -240,6 +240,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     let mut req = Request::builder()
         .method(Method::HEAD)
         .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
         .body(Body::empty())
         .unwrap();
     req.extensions_mut().insert(local_peer);
@@ -258,6 +259,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     // 2. Partial byte range bytes=0-9
     let mut req = Request::builder()
         .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
         .header(header::RANGE, "bytes=0-9")
         .body(Body::empty())
         .unwrap();
@@ -274,6 +276,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     // 3. Suffix range bytes=-6
     let mut req = Request::builder()
         .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
         .header(header::RANGE, "bytes=-6")
         .body(Body::empty())
         .unwrap();
@@ -290,6 +293,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     // 4. Unsatisfiable range -> 416 Range Not Satisfiable
     let mut req = Request::builder()
         .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
         .header(header::RANGE, "bytes=999-")
         .body(Body::empty())
         .unwrap();
@@ -304,6 +308,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     // 5. If-Range mismatch -> returns full 200 OK; matching -> 206 Partial Content
     let mut req = Request::builder()
         .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
         .header(header::RANGE, "bytes=0-4")
         .header(header::IF_RANGE, "\"stale-etag\"")
         .body(Body::empty())
@@ -314,6 +319,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
 
     let mut req = Request::builder()
         .uri("/api/jobs/rjob1/file")
+        .header(header::HOST, "127.0.0.1")
         .header(header::RANGE, "bytes=0-4")
         .header(header::IF_RANGE, &etag)
         .body(Body::empty())

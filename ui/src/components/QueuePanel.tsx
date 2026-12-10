@@ -12,7 +12,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
   if (jobs.length === 0) {
     return (
       <div className="rounded-2xl border border-white/10 bg-black/75 backdrop-blur-md p-10 text-center text-zinc-400 text-sm">
-        No downloads in queue yet. Paste a link or search for a song to get started.
+        No downloads in queue yet. Paste a supported media URL to get started.
       </div>
     );
   }

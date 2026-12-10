@@ -30,7 +30,7 @@
 | :--- | :--- |
 | **YouTube & Shorts** | `144p`–`2160p` (4K) MP4 (`Title [1080p].mp4` collision-safe non-clobbering filenames) |
 | **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, concurrent batch queue into `~/Downloads/<Playlist Name>/` |
-| **YouTube Music & Search** | `music.youtube.com` links or plain-text song search (`ytsearch`), `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with embedded cover art |
+| **YouTube Music** | `music.youtube.com` links, `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with embedded cover art |
 | **Instagram & X (Twitter)** | Reels, posts, photos, GIFs, and multi-item carousels with SSRF-protected HTTP extraction + `yt-dlp` fallback |
 | **Terminal Mode (`protube`)** | Interactive boxed CLI UI, `[s]` Settings & `[h]` History menus, black `01` ASCII animation, live `Downloaded / Remaining / Total`, `Stage`, `Speed`, `ETA`, `Elapsed` |
 | **Organized Storage (`ProDownloader`)** | Saves to `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders; toggleable in Settings) |
@@ -44,14 +44,13 @@
 
 ```mermaid
 flowchart TD
-    Input["URL or Song Search Query"] --> Guard["detector.rs + net_guard.rs: Strict Host, SSRF & DNS Pinning"]
+    Input["Supported Media URL"] --> Guard["detector.rs + net_guard.rs: Strict Host, SSRF & DNS Pinning"]
     Guard -->|YouTube / YT Music| YT["youtube.rs: yt-dlp + FFmpeg"]
     Guard -->|Playlist ?list=| PL["playlist.rs: Flat Inspect + Batch Semaphore"]
-    Guard -->|Song Query| SR["search.rs: ytsearch8"]
     Guard -->|Instagram| IG["instagram.rs: Validated Embed/GraphQL -> yt-dlp"]
     Guard -->|X / Twitter| TW["twitter.rs: Validated vx/fxtwitter -> yt-dlp"]
 
-    YT & PL & SR & IG & TW --> Queue["queue.rs: Bounded Dynamic Scheduler + SlotGuard"]
+    YT & PL & IG & TW --> Queue["queue.rs: Bounded Dynamic Scheduler + SlotGuard"]
 
     Queue -->|Terminal Mode| CLI["cli.rs: 01 Black ASCII + MB Done/Left HUD -> Downloads"]
     Queue -->|Web / Phone Mode| Web["web.rs (Axum + Auth/TLS): SSE + RFC 9110 Range -> Laptop or Phone"]
@@ -114,7 +113,7 @@ See **[Installation & Configuration Guide](docs/INSTALLATION.md)** for manual st
 ```bash
 protube
 ```
-- Prompts for a YouTube, Playlist, YouTube Music, Instagram, X link, or song search query — or type `s` for Settings, `h` for History, `q` to quit (or launch settings directly via `protube --settings`).
+- Prompts for a supported YouTube, Playlist, YouTube Music, Instagram, or X URL — or type `s` for Settings, `h` for History, `q` to quit (or launch settings directly via `protube --settings`).
 - Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (automatically recreating folders if deleted).
 - Displays the animated black **`01`** ASCII glyph field + live **`Downloaded | Remaining | Total`** byte telemetry, speed, ETA, and elapsed time.
 - Direct invocation:

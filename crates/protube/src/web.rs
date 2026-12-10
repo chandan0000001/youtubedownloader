@@ -22,6 +22,7 @@ use protube_core::ProTubeEngine;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncSeekExt;
+use tokio::sync::OnceCell;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
@@ -87,6 +88,8 @@ pub struct ServerOptions {
     pub tls_key: Option<PathBuf>,
     pub allow_remote_settings: bool,
 }
+
+static DEPENDENCY_HEALTH: OnceCell<(bool, bool)> = OnceCell::const_new();
 
 pub fn build_app_router(state: WebState) -> Router {
     let mw_state = AuthMiddlewareState {
@@ -254,7 +257,9 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
-    let (ytdlp_ok, ffmpeg_ok) = tokio::join!(check_ytdlp_available(), check_ffmpeg_available());
+    let (ytdlp_ok, ffmpeg_ok) = *DEPENDENCY_HEALTH
+        .get_or_init(|| async { tokio::join!(check_ytdlp_available(), check_ffmpeg_available()) })
+        .await;
     Json(HealthResp {
         ok: true,
         app: "ProTube",
@@ -443,6 +448,12 @@ async fn serve_job_file_inner(
     let Some(job) = state.engine.get_job(&id).await else {
         return err_resp(StatusCode::NOT_FOUND, "Job not found");
     };
+    if job.delivery != protube_core::models::DeliveryMode::SendToDevice {
+        return err_resp(
+            StatusCode::NOT_FOUND,
+            "This job is not available for device delivery",
+        );
+    }
     let Some(first) = job.files.first() else {
         return err_resp(StatusCode::NOT_FOUND, "No file available for this job");
     };

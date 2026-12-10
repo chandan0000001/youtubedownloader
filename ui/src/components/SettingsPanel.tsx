@@ -214,7 +214,7 @@ export function SettingsPanel({
           <span>
             ProTube{" "}
             <strong className="text-zinc-200">
-              v{health?.version || "0.1.1"}
+              v{health?.version || "0.1.2"}
             </strong>
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`

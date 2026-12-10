@@ -87,8 +87,13 @@ Browser headings use a compact Latin subset of Bricolage Grotesque. The terminal
 
 ---
 
-## 4. Releases, Auto-Updater & Version Metadata (`v0.1.1`)
-- **Single source of truth:** Workspace version lives in root `Cargo.toml` (`protube --version` outputs `protube 0.1.1`; `protube --build-info` prints version, embedded 12-char `PROTUBE_GIT_SHA`, and target asset).
+## 4. Releases, Auto-Updater & Version Metadata (`v0.1.2`)
+- **Single source of truth:** Workspace version lives in root `Cargo.toml` (`protube --version` outputs `protube 0.1.2`; `protube --build-info` prints version, embedded 12-char `PROTUBE_GIT_SHA`, and target asset).
 - **Published release gating:** `updater.rs` verifies non-draft GitHub Releases containing compatible platform binaries, `SHA256SUMS.txt`, and (when present) `release-manifest.json`, preventing downgrade prompts and ignoring in-progress uncompiled commits.
 - **LAN security isolation:** `/api/update/apply` and `/api/update/skip` reject all remote/LAN peers (`403 Forbidden`) and active downloads (`409 Conflict`).
 - **Recoverable CircleCI publishing:** Rolling `latest` stages `__staging_<sha>_*` replacement assets while keeping last-known-good assets live, verifying uploaded sizes before swapping names; versioned `v*` releases fail before overwriting existing tags.
+
+### Documented Security & Resource Limitations
+- **Temporary Storage Quota (`cleanup.rs`, `queue.rs`):** Atomic admission reservations, host free-disk reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400ms active directory polling terminate jobs that exceed storage limits, rather than enforcing kernel-level per-process block quotas (`setrlimit`/cgroups). Fast subprocess bursts can cause bounded overshoot between scan/termination intervals.
+- **External Subprocess Network Controls (`net_guard.rs`, `ytdlp.rs`, `ffmpeg.rs`):** ProTube routes `yt-dlp` through a loopback `SsrfConnectProxy` (`--proxy`, overriding `HTTP_PROXY`/`http_proxy`/`HTTPS_PROXY`/`https_proxy`/`ALL_PROXY`/`all_proxy` and clearing `NO_PROXY`/`no_proxy`) and restricts standalone `ffmpeg` tagging via `-protocol_whitelist file,pipe`. Complete OS-level network namespace isolation is not claimed: non-HTTP protocols, explicit `PROTUBE_DISABLE_YTDLP_PROXY=1`, or external helper binaries ignoring proxy settings operate outside `SsrfConnectProxy`.
+- **Filesystem TOCTOU (`path_guard.rs`):** Ancestors and targets are verified via handle/reparse checks in Rust before spawning tools, while external binaries (`yt-dlp`, `ffmpeg`) still open string paths rather than inherited directory file descriptors.

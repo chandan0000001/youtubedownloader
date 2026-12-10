@@ -27,9 +27,14 @@ async fn maybe_attach_ssrf_proxy(cmd: &mut Command, args: &[String]) -> Option<S
         Ok(proxy) => {
             let url = proxy.proxy_url();
             cmd.arg("--proxy").arg(&url);
-            cmd.env("HTTP_PROXY", &url);
-            cmd.env("HTTPS_PROXY", &url);
-            cmd.env("ALL_PROXY", &url);
+            cmd.env("HTTP_PROXY", &url)
+                .env("HTTPS_PROXY", &url)
+                .env("ALL_PROXY", &url)
+                .env("http_proxy", &url)
+                .env("https_proxy", &url)
+                .env("all_proxy", &url)
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy");
             Some(proxy)
         }
         Err(err) => {

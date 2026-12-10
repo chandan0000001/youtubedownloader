@@ -1,7 +1,15 @@
-name: Release & Auto-Update Builds
+# Primary release CI/CD runs on CircleCI (.circleci/config.yml + .circleci/continue_config.yml).
+# Automatic GitHub Actions release publishing is disabled because GitHub Actions runners are not relied on (billing restrictions).
+# Guaranteed end fallback if CI/releases are unavailable:
+#   git clone https://github.com/chandan0000001/youtubedownloader.git && ./install.sh (or .\install.ps1)
+name: Release & Auto-Update Builds (Manual Fallback)
 
 on:
   workflow_dispatch:
+
+concurrency:
+  group: protube-fallback-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -111,8 +119,12 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
             TITLE="ProTube ${TAG}"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "ERROR: Refusing to overwrite existing versioned release $TAG." >&2
+              exit 1
+            fi
           fi
-          NOTES="Automated ProTube build from commit \`${{ github.sha }}\`.\n\nUpdate existing installations with \`protube update\`."
+          NOTES="Manual fallback ProTube build from commit \`${{ github.sha }}\`.\n\nUpdate existing installations with \`protube update\`."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}"

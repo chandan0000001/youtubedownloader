@@ -128,20 +128,32 @@ protube --port 5050 --lan
 
 ### 4. Updating ProTube to the Latest Version
 
-> **Temporary Note on Prebuilt GitHub Releases:** Automated binary releases via GitHub Actions are temporarily paused while GitHub billing/runner access is resolved (we will fix and re-enable auto-releases soon). In the meantime, you can update to the newest version immediately via Git using `git init` or `protube update`.
+> **CI/CD & Release Fallback Policy:** Automated release builds (`latest` and `v*`) run via **CircleCI** (`.circleci/config.yml` and `.circleci/continue_config.yml`). Automatic GitHub Actions triggers are disabled because GitHub Actions runner billing is not relied on (retained only as a manual `workflow_dispatch` reference). **If prebuilt releases or CI runners are ever unavailable, the guaranteed end fallback is cloning directly from GitHub (`git clone`) and building from source.**
 
 #### Option A: Automatic Built-In Updater
 ```bash
 # Check if a newer commit is available on GitHub
 protube --check-update
 
-# Automatically update (uses prebuilt release when live, or auto-syncs git source via `git init` / fetch + rebuilds)
+# Automatically update (uses prebuilt release when live, or syncs git source & rebuilds)
 protube update
 ```
 In interactive terminal mode (`protube`), startup also checks GitHub and notifies you if a newer version is available — type `u` at the prompt to update.
 
-#### Option B: Manual Update via `git init` (Works Anywhere)
-Run these commands from an empty folder to initialize Git, pull the latest `main` code, and install the updated binary:
+#### Option B: End Fallback — `git clone` from GitHub (Always Works)
+If prebuilt binaries or CI/GitHub Actions are unavailable, clone directly from GitHub and run the installer for your OS:
+
+```bash
+git clone https://github.com/chandan0000001/youtubedownloader.git
+cd youtubedownloader
+```
+* **Linux / macOS:** `./install.sh`
+* **Windows (PowerShell):** `.\install.ps1`
+
+*(If you already have an existing cloned `youtubedownloader` folder, run `git pull --ff-only origin main` inside it and re-run `./install.sh` or `.\install.ps1`.)*
+
+#### Option C: Update Without Cloning Fresh (`git init`)
+From any empty folder, initialize Git, fetch `main`, and install:
 
 ```bash
 mkdir protube-update && cd protube-update
@@ -150,12 +162,7 @@ git remote add origin https://github.com/chandan0000001/youtubedownloader.git
 git fetch origin main
 git checkout -f -B main origin/main
 ```
-
-Then run the installer for your OS:
-* **Linux / macOS:** `./install.sh`
-* **Windows (PowerShell):** `.\install.ps1`
-
-*(If you already have an existing cloned `youtubedownloader` folder, simply run `git pull --ff-only origin main` inside it and re-run `./install.sh` or `.\install.ps1`.)*
+Then run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows PowerShell).
 
 ---
 

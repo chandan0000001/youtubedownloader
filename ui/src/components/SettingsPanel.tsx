@@ -224,20 +224,30 @@ export function SettingsPanel({
             <span className="ml-2 text-zinc-500">· {updateInfo.status_message}</span>
           )}
         </div>
-        {onCheckUpdate && (
-          <button
-            type="button"
-            disabled={checkingUpdate}
-            onClick={() => {
-              setCheckingUpdate(true);
-              onCheckUpdate().finally(() => setCheckingUpdate(false));
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition cursor-pointer disabled:opacity-50"
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="https://t.me/coder_chandan"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-            {checkingUpdate ? "Checking..." : "Check for Updates"}
-          </button>
-        )}
+            Contact Developer (@coder_chandan)
+          </a>
+          {onCheckUpdate && (
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => {
+                setCheckingUpdate(true);
+                onCheckUpdate().finally(() => setCheckingUpdate(false));
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              {checkingUpdate ? "Checking..." : "Check for Updates"}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex items-center justify-between pt-2 border-t border-white/10">

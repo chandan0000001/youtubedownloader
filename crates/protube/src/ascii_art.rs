@@ -364,10 +364,23 @@ pub fn print_protube_banner(settings: &AppSettings) {
         style("Browser").color256(183)
     );
     println!(
-        "  {} Settings   {} History   {} Quit",
+        "  {} Settings   {} History   {} Contact   {} Quit",
         style("[s]").color256(216).bold(),
         style("[h]").color256(216).bold(),
+        style("[c]").color256(216).bold(),
         style("[q]").color256(216).bold()
+    );
+}
+
+pub fn print_contact_developer() {
+    println!();
+    print_info_card(
+        "Contact Developer",
+        &[
+            ("Telegram", "@coder_chandan".to_string()),
+            ("Direct URL", "https://t.me/coder_chandan".to_string()),
+            ("App", format!("ProTube v{}", env!("CARGO_PKG_VERSION"))),
+        ],
     );
 }
 

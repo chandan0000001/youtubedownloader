@@ -107,11 +107,13 @@ export async function revokeAllSessions(): Promise<void> {
 
 export async function inspectInput(
   input: string,
-  forcePlaylist: boolean
+  forcePlaylist: boolean,
+  signal?: AbortSignal
 ): Promise<InspectResult> {
   return httpJson<InspectResult>("/api/inspect", {
     method: "POST",
     body: JSON.stringify({ input, force_playlist: forcePlaylist }),
+    signal,
   });
 }
 

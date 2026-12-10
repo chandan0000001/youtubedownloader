@@ -162,8 +162,7 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
     let scheme = if tls_enabled { "https" } else { "http" };
     let local_url = format!("{scheme}://127.0.0.1:{}", opts.port);
 
-    println!("\n\x1b[40;97m  ▄███▄   ▄█▄   ▄███▄    ProTube // Website & Mobile Mode     \x1b[0m");
-    println!("\x1b[40;90m   ▀█████▄███▄█████▀     Secure Terminal · Browser · LAN      \x1b[0m\n");
+    crate::ascii_art::print_studio_header("Browser studio");
     println!("Local URL: {local_url}");
 
     if opts.lan_mode {

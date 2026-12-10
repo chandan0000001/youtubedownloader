@@ -7,7 +7,7 @@ youtubedownloader/
 ├── Cargo.toml                  # Cargo workspace (crates/core, crates/protube)
 ├── install.sh / uninstall.sh   # Linux & macOS installer/uninstaller
 ├── install.ps1 / uninstall.ps1 # Windows PowerShell installer/uninstaller
-├── assets/                     # Motion graphics (workflow-motion.gif, terminal-demo.gif, browser-ascii.gif)
+├── assets/                     # Studio screenshot and earlier workflow demos
 ├── crates/
 │   ├── core/ (`protube-core`)
 │   │   └── src/
@@ -32,9 +32,15 @@ youtubedownloader/
 │           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
 │           ├── web.rs          # Axum HTTP/HTTPS router, SSE stream, and Range file delivery
 │           ├── cli.rs          # Interactive terminal UI + MultiProgress byte telemetry HUD
-│           └── ascii_art.rs    # ProTube terminal banner + black 01 binary glyph animation
+│           └── ascii_art.rs    # Pixel wordmark, studio cat, and cassette reel frames
 └── ui/                         # React + TypeScript + Vite + Tailwind browser/mobile UI
 ```
+
+### Studio artwork and type
+
+The two illustrated scenes use four-frame WebP sprite sheets derived from *Vtuber Loading* by RIOT MUSIC and *Confused Think About It* by Pudgy Penguins. The remaining scenes are original text drawings. The browser loads the selected sheet, steps through its frames with CSS, and pauses motion when the stage is offscreen or the tab is hidden. The illustrations, text scenes and display font are served by the local ProTube binary.
+
+Browser headings use a compact Latin subset of Bricolage Grotesque. The terminal draws its wordmark with block characters and uses the terminal’s configured typeface for prompts and paths. [Font license](../ui/public/fonts/Bricolage-OFL.txt)
 
 ---
 

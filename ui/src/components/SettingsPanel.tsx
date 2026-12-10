@@ -31,7 +31,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
   return (
     <form
       onSubmit={handleSubmit}
-      className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-5 space-y-5"
+      className="studio-panel p-5 space-y-5"
     >
       <div>
         <h2 className="text-base font-semibold text-white">Download Preferences</h2>
@@ -50,7 +50,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
             value={form.output_dir}
             onChange={(e) => setForm({ ...form, output_dir: e.target.value })}
             placeholder="~/Downloads/ProDownloader"
-            className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-cyan-500"
+            className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-lilac-500"
           />
         </div>
 
@@ -61,7 +61,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
             onChange={(e) =>
               setForm({ ...form, organize_by_platform: e.target.checked })
             }
-            className="rounded border-white/20 bg-zinc-950 text-cyan-500"
+            className="rounded border-white/20 bg-zinc-950 text-lilac-500"
           />
           Organize into platform folders (YouTube / Music / Instagram / X)
         </label>
@@ -74,7 +74,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
             <select
               value={form.cookie_source}
               onChange={(e) => setForm({ ...form, cookie_source: e.target.value })}
-              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-cyan-500"
+              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-lilac-500"
             >
               <option value="none">None</option>
               <option value="chrome">Chrome Browser</option>
@@ -100,7 +100,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
                   max_concurrent_jobs: Math.max(1, Math.min(6, Number(e.target.value) || 1)),
                 })
               }
-              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-cyan-500"
+              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-lilac-500"
             />
           </div>
         </div>
@@ -115,7 +115,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
               value={form.cookie_file_path}
               onChange={(e) => setForm({ ...form, cookie_file_path: e.target.value })}
               placeholder="/home/chandan/cookies.txt"
-              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-cyan-500"
+              className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-lilac-500"
             />
           </div>
         )}
@@ -172,7 +172,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
             type="checkbox"
             checked={form.embed_thumbnail}
             onChange={(e) => setForm({ ...form, embed_thumbnail: e.target.checked })}
-            className="rounded border-white/20 bg-zinc-950 text-cyan-500"
+            className="rounded border-white/20 bg-zinc-950 text-lilac-500"
           />
           Embed cover art thumbnail in MP3/M4A files
         </label>
@@ -185,7 +185,7 @@ export function SettingsPanel({ settings, onSave }: Props) {
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white transition cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-xl bg-lilac-600 hover:bg-lilac-500 text-white transition cursor-pointer"
         >
           <Save className="w-4 h-4" />
           {saving ? "Saving..." : "Save Settings"}

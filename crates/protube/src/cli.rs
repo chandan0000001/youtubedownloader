@@ -1,8 +1,8 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use dialoguer::console::{style, Style};
 use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Select};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use protube_core::detector::{has_playlist_param, parse_index_selection};
@@ -17,7 +17,7 @@ use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 
 use crate::ascii_art::{
-    format_bytes_human, format_elapsed, print_info_card, print_protube_banner, render_binary_frame,
+    format_bytes_human, format_elapsed, print_info_card, print_protube_banner, TAPE_FRAMES,
 };
 
 pub async fn run_interactive(
@@ -26,7 +26,14 @@ pub async fn run_interactive(
     force_playlist_flag: bool,
     open_settings_first: bool,
 ) -> Result<()> {
-    let theme = ColorfulTheme::default();
+    let accent = Style::new().for_stderr().color256(183);
+    let theme = ColorfulTheme {
+        prompt_style: accent.clone().bold(),
+        prompt_prefix: style("›".into()).for_stderr().color256(216).bold(),
+        active_item_style: accent.clone(),
+        values_style: accent,
+        ..ColorfulTheme::default()
+    };
     let ytdlp_ok = check_ytdlp_available().await;
     let ffmpeg_ok = check_ffmpeg_available().await;
     let mut settings = engine.get_settings()?;
@@ -51,7 +58,7 @@ pub async fn run_interactive(
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Supported URL  ([s] Settings · [h] History · [q] Quit)")
+                .with_prompt("Media URL  [s / h / q]")
                 .interact_text()?,
         };
 
@@ -89,11 +96,11 @@ pub async fn run_interactive(
         let spinner = ProgressBar::new_spinner();
         spinner.set_style(
             ProgressStyle::default_spinner()
-                .template("{spinner:.cyan} \x1b[40;97m {msg} \x1b[0m")
+                .template("{spinner:.magenta} {msg}")
                 .unwrap(),
         );
-        spinner.enable_steady_tick(Duration::from_millis(80));
-        spinner.set_message("01 INSPECTING MEDIA STREAM...");
+        spinner.enable_steady_tick(Duration::from_millis(160));
+        spinner.set_message("Inspecting media link…");
 
         let inspect_res = engine.inspect(trimmed, force_playlist).await;
         spinner.finish_and_clear();
@@ -658,21 +665,23 @@ fn format_telemetry_lines(job: &JobRecord, elapsed_secs: u64) -> (String, String
         .map(format_bytes_human)
         .unwrap_or_else(|| "--".into());
 
-    let line1 =
-        format!("\x1b[40;97m  Downloaded: {dl}  |  Remaining: {left}  |  Total: {total}  \x1b[0m");
+    let line1 = format!("  Downloaded {dl}  ·  Remaining {left}  ·  Total {total}");
 
-    let stage = job.stream_phase.as_deref().unwrap_or("Downloading");
+    let stage = job.stream_phase.as_deref().unwrap_or(match job.status {
+        JobStatus::Queued => "Queued",
+        JobStatus::Muxing => "Muxing",
+        JobStatus::Packaging => "Packaging",
+        _ => "Downloading",
+    });
     let speed = job.speed.as_deref().unwrap_or("--");
     let eta = job.eta.as_deref().unwrap_or("--");
     let elapsed = format_elapsed(elapsed_secs);
     let playlist_part = match (job.item_current, job.item_total) {
-        (Some(c), Some(t)) => format!("  |  Item: {c}/{t}"),
+        (Some(c), Some(t)) => format!("  ·  Item {c}/{t}"),
         _ => String::new(),
     };
 
-    let line2 = format!(
-        "\x1b[40;90m  Stage: {stage}{playlist_part}  |  Speed: {speed}  |  ETA: {eta}  |  Elapsed: {elapsed}  \x1b[0m"
-    );
+    let line2 = format!("  {stage}{playlist_part}  ·  {speed}  ·  ETA {eta}  ·  Elapsed {elapsed}");
     (line1, line2)
 }
 
@@ -683,109 +692,91 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
 
     let mp = MultiProgress::new();
     let plain_style = ProgressStyle::with_template("{msg}").unwrap();
-    let mut ascii_bars = Vec::with_capacity(7);
-    for _ in 0..7 {
-        let b = mp.add(ProgressBar::new(1));
-        b.set_style(plain_style.clone());
-        ascii_bars.push(b);
-    }
-
     let pb = mp.add(ProgressBar::new(100));
     pb.set_style(
-        ProgressStyle::default_bar()
-            .template("\x1b[40;97m [{bar:38.white/black}] {percent:>3}% \x1b[0m {msg}")
-            .unwrap()
-            .progress_chars("█▓░"),
+        ProgressStyle::with_template(
+            "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}",
+        )?
+        .progress_chars("━╸─"),
     );
+    pb.set_prefix(TAPE_FRAMES[0]);
 
     let info_bar_1 = mp.add(ProgressBar::new(1));
     info_bar_1.set_style(plain_style.clone());
     let info_bar_2 = mp.add(ProgressBar::new(1));
     info_bar_2.set_style(plain_style);
 
-    let latest_job = Arc::new(Mutex::new(job));
+    let mut latest = job;
     let start = Instant::now();
-
-    let anim_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let anim_flag = anim_stop.clone();
-    let latest_for_anim = latest_job.clone();
-    let ascii_bars_anim = ascii_bars.clone();
-    let info_1_anim = info_bar_1.clone();
-    let info_2_anim = info_bar_2.clone();
-
-    let anim_task = tokio::spawn(async move {
-        let mut tick: u64 = 0;
-        let mut interval = tokio::time::interval(Duration::from_millis(90));
-        while !anim_flag.load(std::sync::atomic::Ordering::Relaxed) {
-            interval.tick().await;
-            let snapshot = latest_for_anim.lock().ok().map(|g| g.clone());
-            if let Some(j) = snapshot {
-                let stage = j.stream_phase.as_deref().unwrap_or("PROTUBE 01");
-                let frame = render_binary_frame(tick, j.progress_percent, stage);
-                for (bar, line) in ascii_bars_anim.iter().zip(frame) {
-                    bar.set_message(line);
-                }
-                let (l1, l2) = format_telemetry_lines(&j, start.elapsed().as_secs());
-                info_1_anim.set_message(l1);
-                info_2_anim.set_message(l2);
-            }
-            tick = tick.wrapping_add(1);
-        }
-    });
+    let mut tick = tokio::time::interval(Duration::from_millis(350));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut frame = 0;
+    let mut last_second = None;
+    let visible = !mp.is_hidden();
 
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 engine.cancel_job(&job_id).await;
                 engine.trigger_shutdown();
-                anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                anim_task.await.ok();
                 mp.clear().ok();
                 println!("Cancelled and shutting down.\n");
                 break;
             }
+            _ = tick.tick(), if visible => {
+                if latest.status == JobStatus::Downloading {
+                    frame = (frame + 1) % TAPE_FRAMES.len();
+                    pb.set_prefix(TAPE_FRAMES[frame]);
+                }
+                let elapsed = start.elapsed().as_secs();
+                if last_second != Some(elapsed) {
+                    let (bytes, timing) = format_telemetry_lines(&latest, elapsed);
+                    info_bar_1.set_message(bytes);
+                    info_bar_2.set_message(timing);
+                    last_second = Some(elapsed);
+                }
+            }
             msg = rx.recv() => {
-                let Ok(ev) = msg else { break };
-                if ev.job.id != job_id {
-                    continue;
+                latest = match msg {
+                    Ok(event) if event.job.id == job_id => event.job,
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        engine.get_job(&job_id).await.ok_or_else(|| anyhow::anyhow!("Job disappeared from queue"))?
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        anyhow::bail!("Job updates stopped before the transfer finished")
+                    }
+                };
+                if visible {
+                    pb.set_position(latest.progress_percent.round().clamp(0.0, 100.0) as u64);
+                    pb.set_message(latest.message.clone().unwrap_or_default());
                 }
-                if let Ok(mut guard) = latest_job.lock() {
-                    *guard = ev.job.clone();
-                }
-                pb.set_position(ev.job.progress_percent.round().clamp(0.0, 100.0) as u64);
-                pb.set_message(ev.job.message.clone().unwrap_or_default());
 
-                match ev.job.status {
+                match latest.status {
                     JobStatus::Completed => {
-                        anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        anim_task.await.ok();
                         mp.clear().ok();
-                        let total_sz: u64 = ev.job.files.iter().map(|f| f.size_bytes).sum();
+                        let total_sz: u64 = latest.files.iter().map(|f| f.size_bytes).sum();
                         println!(
-                            "\n\x1b[40;97m  ✓ Done in {} · {} saved ({} file(s))  \x1b[0m",
+                            "\n  ✓ Done in {} · {} saved ({} file(s))",
                             format_elapsed(start.elapsed().as_secs()),
                             format_bytes_human(total_sz),
-                            ev.job.files.len()
+                            latest.files.len()
                         );
-                        for f in &ev.job.files {
-                            println!("    \x1b[36m->\x1b[0m {} \x1b[90m({})\x1b[0m", f.path, format_bytes_human(f.size_bytes));
+                        for f in &latest.files {
+                            println!("    → {} ({})", f.path, format_bytes_human(f.size_bytes));
                         }
                         println!();
                         break;
                     }
                     JobStatus::Failed => {
-                        anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        anim_task.await.ok();
                         mp.clear().ok();
                         eprintln!(
                             "\x1b[31mDownload failed:\x1b[0m {}\n",
-                            ev.job.error.unwrap_or_else(|| "Unknown error".into())
+                            latest.error.unwrap_or_else(|| "Unknown error".into())
                         );
                         break;
                     }
                     JobStatus::Cancelled => {
-                        anim_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        anim_task.await.ok();
                         mp.clear().ok();
                         println!("Cancelled.\n");
                         break;

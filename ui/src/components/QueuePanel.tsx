@@ -11,7 +11,7 @@ interface Props {
 export function QueuePanel({ jobs, onCancel }: Props) {
   if (jobs.length === 0) {
     return (
-      <div className="rounded-2xl border border-white/10 bg-black/75 backdrop-blur-md p-10 text-center text-zinc-400 text-sm">
+      <div className="studio-panel p-10 text-center text-zinc-400 text-sm">
         No downloads in queue yet. Paste a supported media URL to get started.
       </div>
     );
@@ -34,7 +34,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
         return (
           <div
             key={job.id}
-            className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-4 space-y-2.5"
+            className="studio-panel p-4 space-y-2.5"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
@@ -42,7 +42,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
                   <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-zinc-200">
                     {sourceLabel(job.source)}
                   </span>
-                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 uppercase">
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-lilac-500/15 text-lilac-300 uppercase">
                     {job.format}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-zinc-300">
@@ -103,7 +103,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
                       ? "bg-rose-500"
                       : job.status === "completed"
                       ? "bg-emerald-500"
-                      : "bg-gradient-to-r from-cyan-400 via-indigo-400 to-fuchsia-400"
+                      : "bg-gradient-to-r from-lilac-400 via-indigo-400 to-fuchsia-400"
                   }`}
                   style={{ width: `${Math.min(100, Math.max(0, job.progress_percent))}%` }}
                 />
@@ -124,7 +124,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
               {(dlText || remText || totText) && (
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-zinc-400">
                   {dlText && <span>Done: <strong className="text-zinc-200">{dlText}</strong></span>}
-                  {remText && <span>Remaining: <strong className="text-cyan-300">{remText}</strong></span>}
+                  {remText && <span>Remaining: <strong className="text-lilac-300">{remText}</strong></span>}
                   {totText && <span>Total: <strong className="text-zinc-200">{totText}</strong></span>}
                 </div>
               )}

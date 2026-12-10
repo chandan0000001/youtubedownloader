@@ -14,7 +14,8 @@ import {
   Settings as SettingsIcon,
   ShieldCheck,
   Smartphone,
-  Sparkles,
+  Disc3,
+  ArrowUpRight,
   Trash2,
 } from "lucide-react";
 import {
@@ -33,7 +34,7 @@ import {
   subscribeJobEvents,
   UnauthorizedError,
 } from "./api/transport";
-import { AsciiCanvas, type AsciiScene } from "./components/AsciiCanvas";
+import { StudioScreen } from "./components/StudioScreen";
 import { PlaylistPanel } from "./components/PlaylistPanel";
 import { ProTubeLogo } from "./components/ProTubeLogo";
 import { QueuePanel } from "./components/QueuePanel";
@@ -51,17 +52,10 @@ import { formatBytes, sourceLabel } from "./utils/format";
 
 type TabKey = "download" | "queue" | "history" | "settings";
 
-const SCENES: { id: AsciiScene; label: string }[] = [
-  { id: "medusa", label: "Medusa" },
-  { id: "protube", label: "ProTube" },
-  { id: "butterfly", label: "Butterfly" },
-  { id: "rocket", label: "Rocket" },
-];
-
 export default function App() {
   const [tab, setTab] = useState<TabKey>("download");
-  const [scene, setScene] = useState<AsciiScene>("medusa");
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [pairingLocked, setPairingLocked] = useState(false);
   const [pairingCodeInput, setPairingCodeInput] = useState("");
@@ -121,7 +115,8 @@ export default function App() {
       })
       .catch(() => {
         loadProtectedData();
-      });
+      })
+      .finally(() => setSessionChecked(true));
   }, []);
 
   useEffect(() => {
@@ -176,7 +171,7 @@ export default function App() {
   const handleInspect = async (e?: React.FormEvent, overrideText?: string) => {
     e?.preventDefault();
     const text = (overrideText ?? query).trim();
-    if (!text) return;
+    if (!text || inspecting) return;
     setResult(null);
     setInspecting(true);
     setInspectError("");
@@ -205,7 +200,7 @@ export default function App() {
         handleInspect(undefined, text);
       }
     } catch {
-      // Clipboard API may require permission in browser
+      setInspectError("Paste the URL directly into the media link field. The browser could not read your clipboard.");
     }
   };
 
@@ -225,27 +220,28 @@ export default function App() {
 
   if (pairingLocked) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-black">
+      <div className="min-h-screen flex items-center justify-center p-4">
         <form
           onSubmit={handlePair}
-          className="w-full max-w-sm rounded-2xl border border-white/15 bg-black p-6 space-y-4 shadow-[0_0_40px_rgba(56,189,248,0.12)]"
+          className="studio-panel w-full max-w-sm p-6 space-y-4"
         >
-          <div className="flex items-center gap-2.5 text-cyan-400">
+          <div className="flex items-center gap-2.5 text-lilac-400">
             <Lock className="w-5 h-5" />
             <h1 className="text-lg font-semibold text-white">
               ProTube Device Pairing
             </h1>
           </div>
           <p className="text-xs text-zinc-400">
-            Enter the short-lived pairing code printed in your ProTube host terminal to start an encrypted session.
+            Enter the short-lived pairing code printed in your ProTube host terminal to connect this device.
           </p>
           <input
             type="text"
             value={pairingCodeInput}
             onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
+            aria-label="Pairing code"
             placeholder="8-character pairing code"
             autoFocus
-            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-white/15 font-mono tracking-widest text-white focus:outline-none focus:border-cyan-500"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-white/15 font-mono tracking-widest text-white focus:outline-none focus:border-lilac-500"
           />
           {pairingError && (
             <p className="text-xs text-rose-400">{pairingError}</p>
@@ -253,7 +249,7 @@ export default function App() {
           <button
             type="submit"
             disabled={pairingBusy || !pairingCodeInput.trim()}
-            className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-sm font-medium text-white transition cursor-pointer"
+            className="w-full py-2.5 rounded-xl bg-lilac-600 hover:bg-lilac-500 disabled:opacity-40 text-sm font-medium text-white transition cursor-pointer"
           >
             {pairingBusy ? "Pairing..." : "Pair Device"}
           </button>
@@ -263,55 +259,69 @@ export default function App() {
   }
 
   const hasListParam = query.includes("list=");
+  const sessionLabel = health
+    ? health.lan_mode
+      ? "LAN session"
+      : "Local session"
+    : sessionChecked
+      ? "Session unavailable"
+      : "Connecting";
+  let studioStatus = "Ready for a link";
+  if (inspecting) {
+    studioStatus = "Inspecting link";
+  } else if (primaryActive) {
+    studioStatus = [
+      primaryActive.status,
+      `${Math.round(primaryActive.progress_percent)}%`,
+      primaryActive.speed,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
 
   return (
-    <div className="min-h-screen bg-black text-zinc-100">
-      <div className="max-w-4xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-4">
-        {/* Header with ProTube Animated ASCII Logo + Navigation */}
-        <header className="flex flex-wrap items-center justify-between gap-3">
+    <main className="studio-app">
+      <div className="studio-shell">
+        <header className="studio-header">
           <ProTubeLogo />
-
-          <div className="flex items-center gap-2">
-            <nav className="flex items-center gap-1 rounded-xl bg-zinc-950 p-1 border border-white/10 overflow-x-auto">
-              {(
-                [
-                  { id: "download", label: "Download", icon: Sparkles },
-                  {
-                    id: "queue",
-                    label:
-                      activeJobs.length > 0
-                        ? `Queue (${activeJobs.length})`
-                        : "Queue",
-                    icon: ListChecks,
-                  },
-                  { id: "history", label: "History", icon: History },
-                  { id: "settings", label: "Settings", icon: SettingsIcon },
-                ] as const
-              ).map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition whitespace-nowrap cursor-pointer ${
-                    tab === id
-                      ? "bg-gradient-to-r from-cyan-600 to-indigo-600 text-white"
-                      : "text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {label}
-                </button>
-              ))}
-            </nav>
-
+          <nav aria-label="Workspace">
+            {(
+              [
+                { id: "download", label: "Download", icon: Download },
+                {
+                  id: "queue",
+                  label: activeJobs.length
+                    ? `Queue (${activeJobs.length})`
+                    : "Queue",
+                  icon: ListChecks,
+                },
+                { id: "history", label: "History", icon: History },
+                { id: "settings", label: "Settings", icon: SettingsIcon },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                aria-current={tab === id ? "page" : undefined}
+                onClick={() => setTab(id)}
+              >
+                <Icon size={15} />
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="session-status">
+            <span data-connected={Boolean(health)}>
+              <i />
+              {sessionLabel}
+            </span>
             {authStatus?.auth_required && (
               <button
-                type="button"
                 onClick={handleLogout}
-                title="Lock / Logout this paired session"
-                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-950 border border-white/10 text-xs text-zinc-400 hover:text-rose-300 hover:border-rose-500/30 transition cursor-pointer"
+                aria-label="Log out"
+                title="Log out"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut size={16} />
               </button>
             )}
           </div>
@@ -333,32 +343,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Animated Colored ASCII Glyph Stage */}
-        <div className="relative h-44 sm:h-52 rounded-2xl border border-white/10 bg-black overflow-hidden shadow-[0_0_50px_rgba(56,189,248,0.08)]">
-          <AsciiCanvas
-            scene={scene}
-            isActive={inspecting || activeJobs.length > 0}
-            progressPercent={primaryActive?.progress_percent ?? 0}
-            speedText={primaryActive?.speed}
-          />
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg bg-black/75 backdrop-blur border border-white/10 p-1">
-            {SCENES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setScene(s.id)}
-                className={`px-2 py-0.5 rounded text-[10px] font-mono transition cursor-pointer ${
-                  scene === s.id
-                    ? "bg-white/15 text-cyan-300"
-                    : "text-zinc-500 hover:text-zinc-200"
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
+        {tab === "download" && <StudioScreen status={studioStatus} />}
         {/* System warning if missing yt-dlp / ffmpeg */}
         {health && (!health.ytdlp_ok || !health.ffmpeg_ok) && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
@@ -381,105 +366,125 @@ export default function App() {
         {/* DOWNLOADER TAB */}
         {tab === "download" && (
           <div className="space-y-4">
-            <form
-              onSubmit={(e) => handleInspect(e)}
-              className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-4 space-y-3"
-            >
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1">
+            <form onSubmit={(e) => handleInspect(e)} className="capture-panel">
+              <label className="field-heading" htmlFor="media-url">
+                <Link2 size={20} /> Media link
+              </label>
+              <div className="link-row">
+                <div className="link-field">
                   <input
+                    id="media-url"
                     type="url"
                     value={query}
                     onChange={(e) => {
                       setQuery(e.target.value);
+                      setInspectError("");
                       setResult(null);
                     }}
-                    placeholder="Paste a YouTube, playlist, Instagram, or X/Twitter URL..."
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-zinc-950 border border-white/10 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-cyan-500"
+                    placeholder="Paste a video, post, or playlist URL"
                   />
                   <button
                     type="button"
+                    disabled={inspecting}
                     onClick={handlePaste}
                     title="Paste from clipboard"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-cyan-300 p-1 cursor-pointer"
+                    aria-label="Paste from clipboard"
                   >
-                    <ClipboardPaste className="w-4 h-4" />
+                    <ClipboardPaste size={17} />
                   </button>
                 </div>
-
                 <button
+                  className="analyze-button"
                   type="submit"
                   disabled={inspecting || !query.trim()}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-40 text-sm font-medium text-white transition shrink-0 cursor-pointer"
                 >
-                  <Link2 className="w-4 h-4" />
-                  {inspecting ? "Inspecting..." : "Analyze"}
+                  {inspecting ? "Analyzing…" : "Analyze link"}
+                  <ArrowUpRight size={18} />
                 </button>
               </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-3">
-                  {hasListParam && (
-                    <label className="inline-flex items-center gap-1.5 text-zinc-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={forcePlaylist}
-                        onChange={(e) => setForcePlaylist(e.target.checked)}
-                        className="rounded border-white/20 bg-zinc-950 text-cyan-500"
-                      />
-                      Inspect full playlist
-                    </label>
-                  )}
-                  <span className="text-zinc-500">
-                    Saves to:{" "}
-                    <code className="text-zinc-300">
-                      {delivery === "send_to_device"
-                        ? "This Device (Browser)"
-                        : settings
-                        ? settings.organize_by_platform
-                          ? `${settings.output_dir}/<Platform>`
-                          : settings.output_dir
-                        : "~/Downloads/ProDownloader/<Platform>"}
-                    </code>
-                  </span>
-                </div>
-
-                <div className="inline-flex items-center rounded-lg bg-zinc-950 p-0.5 border border-white/10">
+              {hasListParam && (
+                <label className="playlist-option">
+                  <input
+                    type="checkbox"
+                    checked={forcePlaylist}
+                    onChange={(e) => setForcePlaylist(e.target.checked)}
+                  />{" "}
+                  Inspect full playlist
+                </label>
+              )}
+              <div className="destination-row">
+                <div
+                  className="delivery-options"
+                  role="group"
+                  aria-label="Download destination"
+                >
                   <button
                     type="button"
+                    aria-pressed={delivery === "save_to_pc"}
                     onClick={() => setDelivery("save_to_pc")}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition cursor-pointer ${
-                      delivery === "save_to_pc"
-                        ? "bg-cyan-600 text-white"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
                   >
-                    <Laptop className="w-3.5 h-3.5" /> Save to Laptop
+                    <Laptop size={15} />
+                    Save to laptop
                   </button>
                   <button
                     type="button"
+                    aria-pressed={delivery === "send_to_device"}
                     onClick={() => setDelivery("send_to_device")}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition cursor-pointer ${
-                      delivery === "send_to_device"
-                        ? "bg-emerald-600 text-white"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
                   >
-                    <Smartphone className="w-3.5 h-3.5" /> Download to Device
+                    <Smartphone size={15} />
+                    This device
                   </button>
                 </div>
+                <span className="save-path">
+                  {delivery === "send_to_device"
+                    ? "Save through this browser"
+                    : settings
+                      ? settings.output_dir +
+                        (settings.organize_by_platform ? "/<Platform>" : "")
+                      : "Host downloads folder"}
+                </span>
               </div>
-
               {inspectError && (
-                <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+                <p
+                  role="alert"
+                  className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2"
+                >
                   {inspectError}
                 </p>
               )}
             </form>
 
+            {!result && (
+              <section className="recent-panel">
+                <div className="recent-heading">
+                  <h2>Recent downloads</h2>
+                  <button onClick={() => setTab("history")}>
+                    View history <ArrowUpRight size={14} />
+                  </button>
+                </div>
+                {history.length ? (
+                  <ul>
+                    {history.slice(0, 3).map((h) => (
+                      <li key={h.id}>
+                        <Disc3 size={19} />
+                        <span>{h.title}</span>
+                        <small>
+                          {sourceLabel(h.source)} · {h.format}
+                        </small>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p>
+                    <Disc3 size={19} /> Completed downloads will appear here.
+                  </p>
+                )}
+              </section>
+            )}
+
             {/* VIDEO RESULT */}
             {result?.kind === "video" && (
-              <div className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-4 sm:p-5 space-y-4">
+              <div className="studio-panel p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row gap-4">
                   {result.thumbnail && (
                     <img
@@ -489,7 +494,7 @@ export default function App() {
                     />
                   )}
                   <div className="flex-1 min-w-0 space-y-1.5">
-                    <span className="inline-block text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                    <span className="inline-block text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-lilac-500/15 text-lilac-300 border border-lilac-500/30">
                       {sourceLabel(result.source)} · {result.duration_text}
                     </span>
                     <h2 className="text-base sm:text-lg font-semibold text-white">
@@ -507,7 +512,7 @@ export default function App() {
                     onClick={() => setMediaTab("video")}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer ${
                       mediaTab === "video"
-                        ? "bg-cyan-600 text-white"
+                        ? "bg-lilac-600 text-white"
                         : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
                     }`}
                   >
@@ -518,7 +523,7 @@ export default function App() {
                     onClick={() => setMediaTab("audio")}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer ${
                       mediaTab === "audio"
-                        ? "bg-cyan-600 text-white"
+                        ? "bg-lilac-600 text-white"
                         : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
                     }`}
                   >
@@ -542,7 +547,7 @@ export default function App() {
                             delivery,
                           })
                         }
-                        className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-cyan-500 hover:bg-zinc-900 transition text-left cursor-pointer"
+                        className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-lilac-500 hover:bg-zinc-900 transition text-left cursor-pointer"
                       >
                         <div className="flex items-center justify-between w-full">
                           <span className="text-sm font-semibold text-white">
@@ -578,7 +583,7 @@ export default function App() {
                             delivery,
                           })
                         }
-                        className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-cyan-500 hover:bg-zinc-900 transition text-left cursor-pointer"
+                        className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-lilac-500 hover:bg-zinc-900 transition text-left cursor-pointer"
                       >
                         <span className="text-sm font-semibold text-white">
                           {af.label}
@@ -626,7 +631,7 @@ export default function App() {
 
             {/* SOCIAL RESULT (INSTAGRAM / X) */}
             {result?.kind === "social" && (
-              <div className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-4 sm:p-5 space-y-4">
+              <div className="studio-panel p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row gap-4">
                   {result.thumbnail && (
                     <img
@@ -672,7 +677,7 @@ export default function App() {
                       delivery,
                     })
                   }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-sm font-medium text-white transition cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-lilac-600 hover:bg-lilac-500 text-sm font-medium text-white transition cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   Download Original Quality
@@ -682,6 +687,8 @@ export default function App() {
 
           </div>
         )}
+
+        {tab !== "download" && <h1 className="workspace-title">{{queue: "Download queue", history: "History", settings: "Settings"}[tab]}</h1>}
 
         {/* QUEUE TAB */}
         {tab === "queue" && (
@@ -695,10 +702,10 @@ export default function App() {
 
         {/* HISTORY TAB */}
         {tab === "history" && (
-          <div className="rounded-2xl border border-white/10 bg-black/80 backdrop-blur-md p-4 space-y-3">
+          <div className="studio-panel p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-white">
-                Download History ({history.length})
+                {history.length} completed
               </h2>
               {history.length > 0 && (
                 <button
@@ -747,6 +754,6 @@ export default function App() {
           />
         )}
       </div>
-    </div>
+    </main>
   );
 }

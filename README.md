@@ -2,27 +2,13 @@
 
 > Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — cross-platform for **Linux** (Arch, Ubuntu, Fedora), **macOS**, and **Windows**.
 
-```text
-  ▄███▄   ▄█▄   ▄███▄    ProTube // Terminal · Browser · Mobile
-   ▀█████▄███▄█████▀     YouTube · Playlists · YT Music · IG · X
-     ▀███▀ █ ▀███▀       `protube` (CLI)  |  `protube --port 5050` (Web/Phone)
-       ▀  ▄█▄  ▀         Encrypted LAN HTTPS · Pairing Auth · RFC 9110 Range
-```
+## Download studio
 
----
+Run `protube` for the terminal or `protube --port 5050` for the browser. Both show download progress and use the same queue and settings.
 
-## Motion Graphics & Live Previews
+![ProTube browser download studio with the Night shift artwork](assets/download-studio.webp)
 
-### End-to-End Architecture Flow
-![ProTube Workflow Motion Graphic](assets/workflow-motion.gif)
-
-### Terminal Mode — Black `01` Binary ASCII + Byte Telemetry HUD
-![Terminal Mode Demo](assets/terminal-demo.gif)
-
-### Browser & Mobile Mode — Colored ASCII Glyph Stage (`Medusa`, `ProTube`, `Butterfly`, `Rocket`)
-![Browser & Mobile Colored ASCII Demo](assets/browser-ascii.gif)
-
----
+Use the arrows below the browser artwork to switch between two illustrated loops and three ASCII characters. The pause control stops the current scene. The studio also respects the device’s reduced-motion setting.
 
 ## Key Features
 
@@ -32,7 +18,7 @@
 | **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, concurrent batch queue into `~/Downloads/<Playlist Name>/` |
 | **YouTube Music** | `music.youtube.com` links, `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with embedded cover art |
 | **Instagram & X (Twitter)** | Reels, posts, photos, GIFs, and multi-item carousels with SSRF-protected HTTP extraction + `yt-dlp` fallback |
-| **Terminal Mode (`protube`)** | Interactive boxed CLI UI, `[s]` Settings & `[h]` History menus, black `01` ASCII animation, live `Downloaded / Remaining / Total`, `Stage`, `Speed`, `ETA`, `Elapsed` |
+| **Terminal Mode (`protube`)** | Pixel lettering, `[s]` Settings and `[h]` History shortcuts, animated cassette reels during downloads, live `Downloaded / Remaining / Total`, `Stage`, `Speed`, `ETA`, `Elapsed` |
 | **Organized Storage (`ProDownloader`)** | Saves to `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders; toggleable in Settings) |
 | **Secure LAN & Mobile (`--lan`)** | Mandatory 8-char cryptographic pairing codes, `HttpOnly; SameSite=Strict` session cookies, CSRF tokens, brute-force lockout, and auto-generated **LAN HTTPS** TLS certificates |
 | **Resumable Delivery (RFC 9110)** | Full `Range`, `If-Range`, `HEAD`, suffix ranges, >4 GB streaming, and lifecycle-aware temp cleanup that protects active/resumed transfers |
@@ -41,6 +27,8 @@
 ---
 
 ## How It Works (Architecture)
+
+![ProTube workflow](assets/workflow-motion.gif)
 
 ```mermaid
 flowchart TD
@@ -52,7 +40,7 @@ flowchart TD
 
     YT & PL & IG & TW --> Queue["queue.rs: Bounded Dynamic Scheduler + SlotGuard"]
 
-    Queue -->|Terminal Mode| CLI["cli.rs: 01 Black ASCII + MB Done/Left HUD -> Downloads"]
+    Queue -->|Terminal Mode| CLI["cli.rs: Cassette reels + transfer progress -> Downloads"]
     Queue -->|Web / Phone Mode| Web["web.rs (Axum + Auth/TLS): SSE + RFC 9110 Range -> Laptop or Phone"]
 ```
 
@@ -115,7 +103,7 @@ protube
 ```
 - Prompts for a supported YouTube, Playlist, YouTube Music, Instagram, or X URL — or type `s` for Settings, `h` for History, `q` to quit (or launch settings directly via `protube --settings`).
 - Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (automatically recreating folders if deleted).
-- Displays the animated black **`01`** ASCII glyph field + live **`Downloaded | Remaining | Total`** byte telemetry, speed, ETA, and elapsed time.
+- Shows a moving cassette during downloads with downloaded, remaining, and total bytes, speed, ETA, and elapsed time.
 - Direct invocation:
   ```bash
   protube "https://youtu.be/sRWcJrMTtMI"

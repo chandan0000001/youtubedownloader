@@ -337,7 +337,7 @@ pub fn print_protube_banner(settings: &AppSettings) {
     println!(
         "  {}  {}",
         style("Save to").color256(183),
-        settings.output_dir
+        protube_core::paths::display_path(&settings.output_dir)
     );
     let layout = if settings.organize_by_platform {
         "platform folders"
@@ -425,6 +425,7 @@ pub fn print_info_card(badge: &str, lines: &[(&str, String)]) {
         style(badge).color256(183).bold()
     );
     for (label, value) in lines {
+        let value = protube_core::paths::display_path(value);
         println!(
             "    {}  {value}",
             style(format!("{label:<11}")).color256(183)

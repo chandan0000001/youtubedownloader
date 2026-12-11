@@ -1,3 +1,4 @@
+import { displayPath } from "../utils/format";
 import type {
   ApplyUpdateResp,
   AppSettings,
@@ -52,7 +53,7 @@ async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
       const txt = await resp.text().catch(() => "");
       if (txt) msg = txt;
     }
-    throw new Error(msg);
+    throw new Error(displayPath(msg));
   }
   return resp.json() as Promise<T>;
 }

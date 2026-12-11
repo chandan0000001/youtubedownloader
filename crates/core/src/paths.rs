@@ -48,3 +48,24 @@ pub fn protube_cache_dir() -> PathBuf {
 pub fn protube_temp_dir() -> PathBuf {
     protube_cache_dir().join("tmp")
 }
+
+/// Presentation only. Filesystem operations must keep using their original paths.
+pub fn display_path(value: &str) -> String {
+    value.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "")
+}
+
+#[cfg(test)]
+mod display_tests {
+    #[test]
+    fn extended_paths_are_only_changed_for_display() {
+        assert_eq!(
+            super::display_path(r"\\?\C:\Users\a\file.mp4"),
+            r"C:\Users\a\file.mp4"
+        );
+        assert_eq!(
+            super::display_path(r"\\?\UNC\server\share\file"),
+            r"\\server\share\file"
+        );
+        assert_eq!(super::display_path("/tmp/file"), "/tmp/file");
+    }
+}

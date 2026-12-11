@@ -58,3 +58,7 @@ export function confidenceLabel(c?: string | null): string {
       return "Conservative (Unknown)";
   }
 }
+
+export function displayPath(value: string): string {
+  return value.split("\\\\?\\UNC\\").join("\\\\").split("\\\\?\\").join("");
+}

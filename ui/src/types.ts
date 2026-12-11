@@ -262,6 +262,7 @@ export interface HistoryEntry {
 }
 
 export interface HealthInfo {
+  dependencies?: { name: string; ready: boolean; detail: string; feature: string }[];
   ok: boolean;
   app: string;
   version?: string;

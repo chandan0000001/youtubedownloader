@@ -144,13 +144,13 @@ pub fn manual_update_commands() -> Vec<String> {
         vec![
             "protube update --manual".to_string(),
             format!("git clone {REPO_HTTPS_URL}"),
-            "cd youtubedownloader && .\\install.ps1".to_string(),
+            "cd youtubedownloader && .\\build.ps1".to_string(),
         ]
     } else {
         vec![
             "protube update --manual".to_string(),
             format!("git clone {REPO_HTTPS_URL}"),
-            "cd youtubedownloader && ./install.sh".to_string(),
+            "cd youtubedownloader && ./build.sh".to_string(),
         ]
     }
 }
@@ -1142,9 +1142,9 @@ pub fn print_manual_update_instructions() {
     println!("    git clone {REPO_HTTPS_URL}");
     println!("    cd youtubedownloader");
     if cfg!(windows) {
-        println!("    .\\install.ps1\n");
+        println!("    .\\build.ps1\n");
     } else {
-        println!("    ./install.sh\n");
+        println!("    ./build.sh\n");
     }
 }
 
@@ -1417,9 +1417,9 @@ pub async fn run_manual_source_update(
             println!("Update manually in that directory using:");
             println!("  git pull --ff-only origin main");
             if cfg!(windows) {
-                println!("  .\\install.ps1\n");
+                println!("  .\\build.ps1\n");
             } else {
-                println!("  ./install.sh\n");
+                println!("  ./build.sh\n");
             }
             return Ok(());
         }

@@ -1,5 +1,6 @@
 pub mod chunked;
 pub mod cleanup;
+pub mod dependencies;
 pub mod detector;
 pub mod estimator;
 pub mod ffmpeg;

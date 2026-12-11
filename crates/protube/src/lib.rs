@@ -86,11 +86,45 @@ struct CliArgs {
     /// Print application version, embedded build commit SHA, and platform release target
     #[arg(long, default_value_t = false)]
     build_info: bool,
+
+    /// Diagnose local runtime dependencies without network access
+    #[arg(long)]
+    doctor: bool,
+
+    /// Output dependency diagnostics as JSON
+    #[arg(long, requires = "doctor")]
+    json: bool,
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
     let args = CliArgs::parse();
 
+    if args.doctor || args.input.as_deref() == Some("doctor") {
+        let status = protube_core::dependencies::check().await;
+        let ready = status.iter().all(|d| d.ready);
+        if args.json {
+            println!("{}", serde_json::to_string(&status)?);
+        } else {
+            for d in &status {
+                println!(
+                    "[{}] {} ({})  {}",
+                    if d.ready {
+                        "OK"
+                    } else {
+                        "MISSING / INCOMPATIBLE"
+                    },
+                    d.name,
+                    d.feature,
+                    d.detail
+                );
+            }
+            println!("Run the ProTube installation assistant to repair missing requirements.");
+        }
+        if !ready {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.build_info {
         println!(
             "ProTube v{} ({})",

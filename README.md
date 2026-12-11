@@ -54,34 +54,17 @@ For deep module maps, sequence diagrams, Linux vs. Windows sandbox guarantees, a
 
 ---
 
-## Installation (Clone & Auto-Download Dependencies)
+## Installation
 
-> **Standalone Binary vs. Building From Source:**
-> - **Running a compiled `protube` / `protube.exe` binary:** Self-contained (embedded UI + bundled SQLite + bundled TLS). Only `yt-dlp` and `ffmpeg` are needed at runtime — **no Rust, Node.js, or C++ compiler required**.
-> - **Building from source (`git clone`):** Requires Rust, Node.js, and a C/C++ linker (`gcc` + `cmake` on Linux; **Visual Studio C++ Build Tools + CMake** on Windows). Both `install.sh` and `install.ps1` check and install missing prerequisites automatically.
+Precompiled binaries are published for Linux x86_64 and Windows x86_64. Download and inspect the installation assistant, then run it as your normal user. The assistant verifies release integrity and checks local runtime requirements.
 
-### Linux & macOS (One-Command Install)
+Linux users run `bash install.sh --version v0.1.4`. Windows users run `.\install.ps1 -Version v0.1.4`. These commands require the v0.1.4 release to have been published. Auto Setup installs missing requirements after consent. Manual Setup displays commands and offers a recheck.
 
-```bash
-git clone https://github.com/chandan0000001/youtubedownloader.git
-cd youtubedownloader
-chmod +x install.sh
-./install.sh
-```
+See the [installation guide](docs/INSTALLATION.md) for copy-paste download commands, package-manager requirements, unsupported architectures, PATH handling and dependency diagnostics.
 
-### Windows (PowerShell)
+Developers compile from a checkout using `bash build.sh` or `.\build.ps1`. Binary users need yt-dlp, FFmpeg/FFprobe and local Deno/EJS for full YouTube support. Compiler toolchains are needed for source builds.
 
-```powershell
-git clone https://github.com/chandan0000001/youtubedownloader.git
-cd youtubedownloader
-.\install.ps1
-```
-
-`install.sh` / `install.ps1` automatically checks/installs missing prerequisites (`yt-dlp`, `ffmpeg`, `rust`, `nodejs`/`npm`), builds `ui/dist`, compiles `protube`, and installs it to `~/.local/bin/` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\` (Windows).
-
-See **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)** for manual Arch/Ubuntu/Fedora/Windows steps, environment variables (`PROTUBE_*`), and uninstall instructions (`./uninstall.sh` / `.\uninstall.ps1`).
-
----
+Remove the application with `bash uninstall.sh` or `.\uninstall.ps1`. Shared dependencies, downloaded media, settings, history and cookies are preserved.
 
 ## Usage
 
@@ -149,10 +132,10 @@ In interactive terminal mode (`protube`), background startup discovery checks pu
 git clone https://github.com/chandan0000001/youtubedownloader.git
 cd youtubedownloader
 ```
-* **Linux / macOS:** `./install.sh`
-* **Windows (PowerShell):** `.\install.ps1`
+* **Source checkout on Linux/macOS:** `./build.sh`
+* **Source checkout on Windows:** `.\build.ps1`
 
-*(Inside an existing checkout, run `git pull --ff-only origin main` and re-run `./install.sh` or `.\install.ps1`.)*
+*(Inside an existing checkout, run `git pull --ff-only origin main` and re-run `./build.sh` or `.\build.ps1`.)*
 
 #### Option C: Update Without Cloning Fresh (`git init`)
 ```bash
@@ -162,7 +145,7 @@ git remote add origin https://github.com/chandan0000001/youtubedownloader.git
 git fetch origin main
 git checkout -f -B main origin/main
 ```
-Then run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows PowerShell).
+Then run `./build.sh` (Linux/source) or `.\build.ps1` (Windows PowerShell).
 
 ---
 

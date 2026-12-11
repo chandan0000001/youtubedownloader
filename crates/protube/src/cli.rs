@@ -174,7 +174,10 @@ pub async fn run_interactive(
         let prep = match prep_res {
             Ok(res) => res,
             Err(err) => {
-                eprintln!("\x1b[31mError:\x1b[0m {err}\n");
+                eprintln!(
+                    "\x1b[31mError:\x1b[0m {}\n",
+                    protube_core::paths::display_path(&err.to_string())
+                );
                 continue;
             }
         };
@@ -199,7 +202,10 @@ pub async fn run_interactive(
                 }
             }
             if let Err(err) = execute_and_watch(&engine, req).await {
-                eprintln!("\x1b[31mError:\x1b[0m {err}\n");
+                eprintln!(
+                    "\x1b[31mError:\x1b[0m {}\n",
+                    protube_core::paths::display_path(&err.to_string())
+                );
             }
             maybe_prompt_pending_update(
                 &engine,
@@ -353,7 +359,10 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
         };
 
         let items = vec![
-            format!("1. Download Root Folder   : {}", s.output_dir),
+            format!(
+                "1. Download Root Folder   : {}",
+                protube_core::paths::display_path(&s.output_dir)
+            ),
             format!("2. Platform Subfolders    : {}", org_str),
             format!("3. Max Concurrent Jobs    : {}", s.max_concurrent_jobs),
             format!("4. Default Video Quality  : {}", s.default_video_quality),
@@ -388,7 +397,7 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
             0 => {
                 let new_dir: String = Input::with_theme(theme)
                     .with_prompt("Enter download root folder path")
-                    .default(s.output_dir.clone())
+                    .default(protube_core::paths::display_path(&s.output_dir))
                     .interact_text()?;
                 let default_root = default_downloads_dir();
                 match resolve_output_dir(&default_root, Some(new_dir.trim()), RequestOrigin::Local)
@@ -488,7 +497,7 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 if s.cookie_source == "file" {
                     let path: String = Input::with_theme(theme)
                         .with_prompt("Path to cookies.txt")
-                        .default(s.cookie_file_path.clone())
+                        .default(protube_core::paths::display_path(&s.cookie_file_path))
                         .interact_text()?;
                     s.cookie_file_path = path.trim().to_string();
                 }
@@ -749,7 +758,10 @@ fn build_request_from_prompt(
                     .default(def_res)
                     .interact()?;
                 let chosen = &video_formats[sel];
-                println!("Destination: {}", preview_destination(settings, source));
+                println!(
+                    "Destination: {}",
+                    protube_core::paths::display_path(&preview_destination(settings, source))
+                );
                 Ok(Some(DownloadRequest {
                     url,
                     title: Some(title),
@@ -789,7 +801,10 @@ fn build_request_from_prompt(
                     .default(def_aud)
                     .interact()?;
                 let chosen = &audio_formats[sel];
-                println!("Destination: {}", preview_destination(settings, source));
+                println!(
+                    "Destination: {}",
+                    protube_core::paths::display_path(&preview_destination(settings, source))
+                );
                 Ok(Some(DownloadRequest {
                     url,
                     title: Some(title),
@@ -1137,14 +1152,14 @@ fn print_storage_preflight_card(p: &StoragePreflight) {
         "STORAGE PREFLIGHT",
         &[
             (
-                "Media Size",
+                "Est. media",
                 format!(
                     "{} ({conf})",
                     format_bytes_human(p.estimate.estimated_media_bytes)
                 ),
             ),
             (
-                "Peak Required",
+                "Est. peak",
                 format!(
                     "{} · {fs_label}",
                     format_bytes_human(p.estimate.peak_staging_bytes)
@@ -1350,7 +1365,14 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
                     )
                 {
-                    pb.set_position(latest.progress_percent.round().clamp(0.0, 100.0) as u64);
+                    let indeterminate = matches!(latest.status, JobStatus::Muxing | JobStatus::Packaging)
+                        || latest.total_bytes.is_none();
+                    pb.set_style(ProgressStyle::with_template(if indeterminate {
+                        "  {prefix:.magenta}  {wide_msg}"
+                    } else {
+                        "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}"
+                    })?.progress_chars("━╸─"));
+                    pb.set_position(latest.progress_percent.floor().clamp(0.0, 99.0) as u64);
                     pb.set_message(truncate_single_line(
                         &latest.message.clone().unwrap_or_default(),
                         48,
@@ -1374,7 +1396,7 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                             latest.files.len()
                         );
                         for f in &latest.files {
-                            println!("    → {} ({})", f.path, format_bytes_human(f.size_bytes));
+                            println!("    → {} ({})", protube_core::paths::display_path(&f.path), format_bytes_human(f.size_bytes));
                         }
                         println!();
                         break;
@@ -1386,7 +1408,7 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         mp.clear().ok();
                         eprintln!(
                             "\x1b[31mDownload failed:\x1b[0m {}\n",
-                            latest.error.unwrap_or_else(|| "Unknown error".into())
+                            protube_core::paths::display_path(&latest.error.unwrap_or_else(|| "Unknown error".into()))
                         );
                         break;
                     }

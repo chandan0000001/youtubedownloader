@@ -10,7 +10,7 @@
 youtubedownloader/
 ├── Cargo.toml                  # Cargo workspace (crates/core, crates/protube)
 ├── CHANGELOG.md                # Release history parsed by CI release packaging
-├── install.sh / uninstall.sh   # Linux & macOS installer/uninstaller
+├── install.sh / uninstall.sh   # Linux binary installer / Unix uninstaller
 ├── install.ps1 / uninstall.ps1 # Windows PowerShell installer/uninstaller
 ├── assets/                     # Studio artwork and workflow motion assets
 ├── crates/
@@ -153,3 +153,12 @@ sequenceDiagram
 - **Temporary Storage Quotas (`cleanup.rs`, `storage_coord.rs`, `queue.rs`):** Capacity enforcement uses cross-process SQLite leases, host disk-reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400 ms staging-directory polling to cancel over-budget downloads, rather than OS kernel block quotas (`cgroups` / `setrlimit`). Fast subprocess bursts can overshoot temporarily between scans before termination completes.
 - **Subprocess Network Isolation (`sandbox.rs`, `net_guard.rs`, `ytdlp.rs`):** Strong OS network namespace isolation (`StrictOs`) applies to Linux hosts with unprivileged user namespaces and Landlock ABI. On Windows (`ProxyCompatibility`) or when running under `BestEffort` compatibility fallback or `PROTUBE_DISABLE_YTDLP_PROXY=1`, external subprocesses are not kernel-confined to the proxy and can bypass application proxy variables.
 - **Filesystem TOCTOU (`path_guard.rs`):** Ancestor chains, targets, symlinks, and Windows reparse points are checked in Rust prior to tool execution, but external tools (`yt-dlp`, `ffmpeg`) open string paths rather than inherited directory file descriptors.
+
+
+## v0.1.4 installation and progress
+
+The end-user installation assistants verify a compatible release binary before invoking its local `--doctor --json` diagnostics. Explicit `build.sh` and `build.ps1` scripts retain source compilation. Installation and uninstallation preserve shared dependencies and user data.
+
+Streaming subprocess callbacks receive stdout and stderr. Download progress is forced for redirected subprocess output. Processing stages without reliable totals are displayed without percentages, and successful publication determines completed status. Private staging retains existing ownership, lock and storage coordination. Windows adds the Hidden attribute to application staging without clearing existing attributes.
+
+See [installation and release-candidate validation](INSTALLATION.md) for platform status, current dependency minima, package-manager limitations and native Windows verification gates.

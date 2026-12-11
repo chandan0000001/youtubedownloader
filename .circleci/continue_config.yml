@@ -150,9 +150,9 @@ jobs:
     resource_class: small
     steps:
       - run:
-          name: Skip application tests and release builds for documentation-only change
+          name: Skip application work for documentation or independent website changes
           command: |
-            echo "Documentation-only change detected for commit ${CIRCLE_SHA1}."
+            echo "Documentation/website-only change detected for commit ${CIRCLE_SHA1}."
             echo "Skipping test suite, Linux/Windows release builds, and GitHub Release publishing."
 
   duplicate-commit-skip:

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+playwright-report/
+test-results/
+.env*
+!.env.example
+
+*.tsbuildinfo
+
+# Local QA logs can contain machine-specific metadata; keep curated screenshots/reports.
+qa/*.json
+qa/FILES_CREATED.txt
+qa/git-status.txt

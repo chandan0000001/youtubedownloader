@@ -1,0 +1,277 @@
+import { test, expect } from "@playwright/test";
+import { fallback } from "../../src/release";
+import { showcaseMedia } from "../../src/showcase-media";
+import { readFile } from "node:fs/promises";
+
+// Normal regressions use decoded HLS fixtures, without external services.
+// PROTUBE_LIVE_MUX=1 runs playback checks against the owner's upload.
+const liveMux = process.env.PROTUBE_LIVE_MUX === "1";
+test.beforeEach(async ({ page }) => {
+  if (!liveMux) {
+    await page.route("https://**.mux.com/**", async (route) => {
+      const url = new URL(route.request().url());
+      const name = url.pathname.endsWith(".bin")
+        ? url.pathname.split("/").pop()!
+        : "fixture.m3u8";
+      if (!["fixture.m3u8", "segment00.bin", "segment01.bin"].includes(name)) {
+        await route.abort();
+        return;
+      }
+      await route.fulfill({
+        body: await readFile(
+          new URL(`../fixtures/hls/${name}`, import.meta.url),
+        ),
+        contentType: name.endsWith("m3u8")
+          ? "application/vnd.apple.mpegurl"
+          : "video/mp2t",
+        headers: { "Access-Control-Allow-Origin": "*" },
+      });
+    });
+  }
+  await page.route("https://api.github.com/**", (route) =>
+    route.fulfill({ json: [{ ...fallback, tag_name: fallback.version }] }),
+  );
+});
+test("showcase loads on view, plays muted, pauses offscreen and resumes", async ({
+  page,
+}) => {
+  test.setTimeout(30000);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const mediaRequests: string[] = [];
+  const errors: string[] = [];
+  const playbackChunks: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  page.on("request", (request) => {
+    if (/\/assets\/hls-/.test(request.url()))
+      playbackChunks.push(request.url());
+    if (new URL(request.url()).hostname.endsWith(".mux.com"))
+      mediaRequests.push(request.url());
+  });
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await expect(video).not.toHaveAttribute("src");
+  expect(mediaRequests).toEqual([]);
+  expect(playbackChunks).toEqual([]);
+  await video.scrollIntoViewIfNeeded();
+  await expect
+    .poll(
+      () =>
+        video.evaluate(
+          (element: HTMLVideoElement) =>
+            !element.paused && element.currentTime > 0,
+        ),
+      { timeout: 15000 },
+    )
+    .toBeTruthy();
+  await expect(video).toHaveJSProperty("muted", true);
+  await expect(video).toHaveJSProperty("controls", false);
+  await expect(page.locator(".showcase-section button")).toHaveCount(0);
+  await expect(video).toHaveJSProperty("playsInline", true);
+  expect(mediaRequests).toContain(showcaseMedia.stream);
+  await expect
+    .poll(() =>
+      video.evaluate((element: HTMLVideoElement) => element.videoWidth),
+    )
+    .toBeGreaterThan(300);
+  await expect(video).toHaveAttribute(
+    "src",
+    /^(blob:|https:\/\/stream\.mux\.com\/)/,
+  );
+  await expect(page.locator(".showcase-player")).not.toHaveAttribute(
+    "tabindex",
+  );
+  await expect(page.locator(".showcase-player iframe")).toHaveCount(0);
+  if (liveMux) {
+    await expect
+      .poll(() =>
+        video.evaluate((element: HTMLVideoElement) => element.duration),
+      )
+      .toBeGreaterThan(119);
+    await expect
+      .poll(() =>
+        video.evaluate((element: HTMLVideoElement) => element.duration),
+      )
+      .toBeLessThan(121);
+    await page
+      .locator(".showcase-section")
+      .screenshot({ path: `qa/mux-${page.viewportSize()!.width}.png` });
+  }
+  await page.locator(".showcase-player").click();
+  await expect(video).toHaveJSProperty("paused", false);
+  const position = await video.evaluate(
+    (element: HTMLVideoElement) => element.currentTime,
+  );
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(video).toHaveJSProperty("paused", true);
+  await video.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      video.evaluate(
+        (element: HTMLVideoElement, previousPosition: number) =>
+          !element.paused && element.currentTime >= previousPosition,
+        position,
+      ),
+    )
+    .toBeTruthy();
+  expect(errors).toEqual([]);
+  // Controlled visibility event exercises hidden-tab handling without platform-dependent headless tab behavior.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(video).toHaveJSProperty("paused", true);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect
+    .poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused))
+    .toBeTruthy();
+});
+test("reduced motion and save-data stay static and video clicks do nothing", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "connection", {
+      configurable: true,
+      value: { saveData: true },
+    });
+  });
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await video.scrollIntoViewIfNeeded();
+  await page.locator(".showcase-player").click();
+  await expect(video).not.toHaveAttribute("src");
+  await expect(video).toHaveJSProperty("paused", true);
+  await expect(page.locator(".showcase-player")).not.toHaveAttribute(
+    "role",
+    "button",
+  );
+});
+test("blocked autoplay leaves a noninteractive poster without player chrome", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    HTMLMediaElement.prototype.play = async () => {
+      throw new DOMException("Autoplay blocked", "NotAllowedError");
+    };
+  });
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await video.scrollIntoViewIfNeeded();
+  await expect(page.locator("#showcase-playback-help")).toContainText(
+    "blocked by your browser",
+  );
+  await page.locator(".showcase-player").click();
+  await expect(video).toHaveJSProperty("paused", true);
+  await expect(video).toHaveJSProperty("controls", false);
+  await expect(page.locator(".showcase-section button")).toHaveCount(0);
+});
+
+test("unavailable stream fails safely without controls or local video fallback", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("https://**.mux.com/**", (route) =>
+    route.fulfill({
+      status: 404,
+      body: "Not found",
+      headers: { "Access-Control-Allow-Origin": "*" },
+    }),
+  );
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await video.scrollIntoViewIfNeeded();
+  await expect(page.locator("#showcase-playback-help")).toContainText(
+    "could not load",
+    { timeout: 15000 },
+  );
+  await expect(video).toHaveJSProperty("paused", true);
+  await expect(video).toHaveJSProperty("controls", false);
+  await expect(page.locator(".showcase-section button")).toHaveCount(0);
+});
+
+test("leaving the homepage destroys playback and viewport observers", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await video.scrollIntoViewIfNeeded();
+  await expect
+    .poll(
+      () =>
+        video.evaluate(
+          (element: HTMLVideoElement) =>
+            !element.paused && element.currentTime > 0,
+        ),
+      { timeout: 15000 },
+    )
+    .toBeTruthy();
+  const element = await video.elementHandle();
+  // Navigate through React Router to exercise effect cleanup without unloading the document.
+  await page.evaluate(() => {
+    document
+      .querySelector<HTMLAnchorElement>('header a[href="/download"]')
+      ?.click();
+  });
+  await expect(page).toHaveURL(/download$/);
+  expect(
+    await element!.evaluate((video: HTMLVideoElement) => ({
+      paused: video.paused,
+      source: video.getAttribute("src"),
+    })),
+  ).toEqual({ paused: true, source: null });
+});
+
+test("showcase prepares a small buffer nearby without playing or loading on initial view", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready);
+  const video = page.locator(".showcase-player video");
+  await expect(video).not.toHaveAttribute("src");
+  await page.evaluate(() => {
+    const video = document.querySelector("video")!;
+    const distance = video.getBoundingClientRect().top - innerHeight;
+    window.scrollTo(0, Math.max(1, scrollY + distance - 30));
+  });
+  await expect
+    .poll(
+      () => video.evaluate((element: HTMLVideoElement) => element.readyState),
+      { timeout: 15000 },
+    )
+    .toBeGreaterThanOrEqual(2);
+  expect(
+    await video.evaluate(
+      (element: HTMLVideoElement) => element.getBoundingClientRect().top,
+    ),
+  ).toBeGreaterThan(await page.evaluate(() => innerHeight));
+  await expect(video).toHaveJSProperty("paused", true);
+  await expect(video).toHaveJSProperty("currentTime", 0);
+  await video.scrollIntoViewIfNeeded();
+  const start = Date.now();
+  await expect
+    .poll(
+      () =>
+        video.evaluate(
+          (element: HTMLVideoElement) =>
+            !element.paused && element.currentTime > 0,
+        ),
+      { timeout: 1500 },
+    )
+    .toBeTruthy();
+  if (liveMux)
+    console.log(
+      `Mux prepared-start latency (${page.viewportSize()!.width}px): ${Date.now() - start}ms`,
+    );
+});

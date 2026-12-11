@@ -160,6 +160,41 @@ class RoutePipelineTests(unittest.TestCase):
         ):
             self.assertFalse(rp.is_doc_only_path(code_file), f"{code_file} must never be classified docs-only")
 
+    def test_website_paths_are_excluded_from_application_routing(self) -> None:
+        website_files = [
+            "website/package.json", "website/package-lock.json", "website/src/App.tsx",
+            "website/public/media/protube-showcase-1080p.mp4", "website/vercel.json",
+            "website/tests/e2e/site.spec.ts", "website/README.md",
+        ]
+        for branch in ("main", "feature/website"):
+            for files in (website_files, website_files + ["docs/INSTALLATION.md"]):
+                params, reason = rp.compute_routing(branch, "", "abcd" * 10, False, False, files)
+                self.assert_single_mode(params, "run_docs_only")
+                self.assertIn("website", reason)
+        for path in website_files:
+            self.assertTrue(rp.is_website_path(path))
+        for path in ("ui/src/App.tsx", "website-other/src/App.tsx", "website/../Cargo.toml", "crates/website/lib.rs"):
+            self.assertFalse(rp.is_website_path(path))
+        self.assertTrue(rp.is_website_path(r"website\src\App.tsx"))
+
+    def test_website_exclusion_preserves_mixed_and_explicit_application_validation(self) -> None:
+        for app_path in ("Cargo.toml", "crates/core/src/queue.rs", "ui/src/App.tsx", "install.sh"):
+            params, _ = rp.compute_routing("main", "", "abcd" * 10, False, False, ["website/src/App.tsx", app_path])
+            self.assert_single_mode(params, "run_ci_and_release")
+        params, _ = rp.compute_routing("feature/site", "", "abcd" * 10, False, False, ["website/src/App.tsx", "install.ps1"])
+        self.assert_single_mode(params, "run_windows_compat")
+        for branch in ("main", "feature/site"):
+            params, _ = rp.compute_routing(branch, "", "abcd" * 10, True, False, ["website/src/App.tsx"])
+            self.assert_single_mode(params, "run_validate_only")
+            params, _ = rp.compute_routing(branch, "", "abcd" * 10, False, True, ["website/src/App.tsx"])
+            self.assert_single_mode(params, "run_windows_compat")
+        forced, _ = rp.compute_routing("main", "", "abcd" * 10, False, False, ["website/src/App.tsx"], force_release=True)
+        self.assert_single_mode(forced, "run_ci_and_release")
+        tagged, _ = rp.compute_routing("", "v0.1.5", "abcd" * 10, False, False, ["website/src/App.tsx"])
+        self.assert_single_mode(tagged, "run_ci_and_release")
+        infra, _ = rp.compute_routing("main", "", "abcd" * 10, False, False, ["website/src/App.tsx", ".circleci/scripts/route_pipeline.py"])
+        self.assert_single_mode(infra, "run_lightweight_ci")
+
     def test_07_manual_validation_only_preserves_full_build_without_publish(self) -> None:
         for branch, tag, files in (
             ("feature/x", "", ["README.md"]),

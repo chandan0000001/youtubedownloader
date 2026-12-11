@@ -1,0 +1,451 @@
+import { useLocation, Link } from "react-router-dom";
+import { ArrowRight, Bug, Github, Send, ShieldCheck } from "lucide-react";
+import { Meta } from "../components/Meta";
+import { Command } from "../components/Command";
+import { External } from "../App";
+import { REPO, TELEGRAM } from "../config";
+import type { Release } from "../release";
+const changes = [
+  [
+    "0.1.5",
+    "One assistant. A clearer setup.",
+    [
+      "Unified native dependency setup with Auto, Manual, Recheck, Skip and Quit.",
+      "Real dependency states, Windows PATH refresh, setup locking and browser dependency management.",
+      "First-launch and update integration, plus release dependency metadata.",
+    ],
+  ],
+  [
+    "0.1.4",
+    "A more considered terminal experience.",
+    [
+      "Progress events from stdout and stderr, indeterminate conversion stages and final publication reporting.",
+      "Friendly Windows path display, Hidden staging and verified binary installers.",
+      "Asynchronous update discovery and clickable developer contact.",
+    ],
+  ],
+  [
+    "0.1.3",
+    "Storage and sandbox foundations.",
+    [
+      "Cross-process atomic reservations, private staging and adaptive storage monitoring.",
+      "Linux namespaces, Landlock and AF_UNIX proxy bridging where supported.",
+      "Windows ProxyCompatibility reporting and disk-full resilience.",
+    ],
+  ],
+  [
+    "0.1.2",
+    "Tighter boundaries.",
+    [
+      "Filesystem containment, bounded metadata and URL/source validation.",
+      "SSRF proxy, chunk range verification and transfer-aware retention.",
+      "Browser inspection cancellation for stale requests.",
+    ],
+  ],
+  [
+    "0.1.1",
+    "Color and release discovery.",
+    [
+      "RGB terminal palettes and plain-text fallbacks.",
+      "Verified staged updates with rollback and skip persistence.",
+    ],
+  ],
+  [
+    "0.1.0",
+    "The first ProTube release.",
+    [
+      "Rust, Tokio, Axum and React application architecture.",
+      "Linux/Windows release packaging, LAN pairing and TLS.",
+    ],
+  ],
+] as const;
+export default function Info({
+  release,
+  notFound = false,
+}: {
+  release?: Release;
+  notFound?: boolean;
+}) {
+  const path = useLocation().pathname;
+  const name = path.slice(1);
+  const titles: Record<string, string> = {
+    changelog: "Every release, in the open.",
+    security: "Understand the boundaries.",
+    privacy: "Privacy, with clear boundaries.",
+    terms: "Responsible use starts here.",
+    contact: "A direct line to the developer.",
+  };
+  if (notFound)
+    return (
+      <div className="container error-page">
+        <Meta
+          title="Page not found"
+          description="Find ProTube downloads and documentation."
+          noindex
+        />
+        <h1 tabIndex={-1}>This path ends here.</h1>
+        <p>Your next download doesn’t have to.</p>
+        <Link className="button primary" to="/">
+          Back to ProTube <ArrowRight size={17} />
+        </Link>
+      </div>
+    );
+  return (
+    <div className="container info-page">
+      <Meta
+        title={name[0].toUpperCase() + name.slice(1)}
+        description={titles[name]}
+      />
+      <div className="page-intro">
+        <h1 tabIndex={-1}>{titles[name]}</h1>
+      </div>
+      {name === "changelog" && (
+        <>
+          <p className="article-intro">
+            Version history from the repository changelog. Release files are
+            published on GitHub.
+          </p>
+          {changes.map(([version, title, entries]) => (
+            <section className="changelog-entry" key={version}>
+              <div>
+                <span className="version-tag">v{version}</span>
+                <p>
+                  {version === "0.1.0"
+                    ? "December 9, 2026"
+                    : ["0.1.1", "0.1.2"].includes(version)
+                      ? "December 10, 2026"
+                      : "December 11, 2026"}
+                </p>
+                {version === "0.1.5" && (
+                  <span className="tiny-label">CURRENT GUIDE BASELINE</span>
+                )}
+              </div>
+              <div>
+                <h2>{title}</h2>
+                <ul>
+                  {entries.map((t) => (
+                    <li key={t}>{t}</li>
+                  ))}
+                </ul>
+                <External
+                  href={REPO + "/releases/tag/v" + version}
+                  className="text-link"
+                >
+                  Release on GitHub ↗
+                </External>
+              </div>
+            </section>
+          ))}
+          {release && (
+            <External href={release.html_url} className="button secondary">
+              View published {release.version} assets <Github size={17} />
+            </External>
+          )}
+        </>
+      )}
+      {name === "security" && (
+        <div className="prose security-prose">
+          <p className="article-intro">
+            ProTube combines host-level controls, validated requests, private
+            staging, and explicit resource checks. The effective protections
+            depend on the operating system and available capabilities.
+          </p>
+          <div className="notice">
+            <ShieldCheck size={22} />
+            <p>
+              Linux StrictOs and Windows ProxyCompatibility provide different
+              boundaries. Diagnostics report the available tier. Review these
+              limits before trusting a host or enabling LAN access.
+            </p>
+          </div>
+          <section>
+            <h2>Linux subprocess isolation</h2>
+            <p>
+              On supported Linux hosts, StrictOs uses unprivileged user and
+              network namespaces, Landlock filesystem restrictions, and an
+              AF_UNIX SSRF bridge for yt-dlp. Local FFmpeg processing runs in an
+              airgapped namespace. Availability depends on host kernel
+              capabilities and policy.
+            </p>
+          </section>
+          <section>
+            <h2>Windows process controls</h2>
+            <p>
+              Windows Job Objects manage process trees, cancellation and
+              teardown. The SSRF proxy constrains supported proxied traffic.
+              ProxyCompatibility does not provide the same OS-enforced network
+              boundary as Linux namespaces. External programs that bypass proxy
+              configuration remain a limitation.
+            </p>
+          </section>
+          <section>
+            <h2>Validated destinations and file placement</h2>
+            <p>
+              URL guards reject restricted protocols, private destinations,
+              embedded credentials and unsupported media URLs. Direct HTTP
+              redirects are validated, and outbound proxied requests use SSRF
+              checks.
+            </p>
+            <p>
+              Private per-job staging and symlink/reparse-point validation guard
+              output boundaries. Final files use collision-safe publication.
+              External subprocesses still open string paths; Rust validation
+              does not eliminate every filesystem race in an external
+              executable.
+            </p>
+          </section>
+          <section>
+            <h2>Storage management</h2>
+            <p>
+              SQLite leases and reservations coordinate independent instances.
+              Active-job monitoring checks materialized storage and host free
+              space. These are soft quotas. Fast subprocess writes can exceed a
+              threshold between observation and termination.
+            </p>
+          </section>
+          <section>
+            <h2>LAN authentication</h2>
+            <p>
+              LAN mode defaults to HTTPS, short-lived one-time pairing codes,
+              secure session cookies, CSRF checks and brute-force limits. Verify
+              the host’s printed certificate fingerprint. Remote clients cannot
+              invoke dependency installation.
+            </p>
+          </section>
+          <section>
+            <h2>Release verification</h2>
+            <p>
+              Installers and the updater compare binary SHA-256, manifest size
+              and identity, version, and embedded commit metadata. A previous
+              executable is preserved until verification succeeds. Integrity
+              metadata is served from the same GitHub release and is not an
+              independent publisher signature.
+            </p>
+          </section>
+          <section>
+            <h2>Report a concern privately</h2>
+            <p>
+              Contact the maintainer before posting sensitive reproduction
+              details. Share sanitized diagnostics and avoid credentials,
+              session cookies or private URLs.
+            </p>
+            <External className="button secondary" href={TELEGRAM}>
+              <Send size={17} />
+              Contact the Developer
+            </External>
+          </section>
+        </div>
+      )}
+      {name === "privacy" && (
+        <div className="prose">
+          <div className="notice">
+            <strong>
+              Policy draft · owner approval required before public deployment
+            </strong>
+            <p>
+              The final hosting provider, deployment domain, operator details
+              and applicable retention practices must be confirmed by the owner.
+            </p>
+          </div>
+          <section>
+            <h2>This website</h2>
+            <p>
+              This is a static product and documentation website. It has no
+              account system, application database, advertising, analytics or
+              tracking scripts. It does not accept media URLs or perform
+              third-party media downloads.
+            </p>
+            <p>
+              Your hosting provider may process IP addresses, request
+              timestamps, user-agent information, access logs and operational
+              security data. Its collection and retention policies depend on the
+              chosen provider and deployment configuration.
+            </p>
+          </section>
+          <section>
+            <h2>GitHub and external requests</h2>
+            <p>
+              The browser makes a bounded request to GitHub’s public release
+              API. Downloads and integrity files are linked directly to GitHub.
+              GitHub receives the usual connection and request information.
+              External links, including Telegram, are governed by their
+              respective services.
+            </p>
+          </section>
+          <section>
+            <h2>Video preview delivery</h2>
+            <p>
+              The homepage showcase streams from Mux when it enters view. Mux
+              and its delivery providers receive connection information such as
+              your IP address and media requests. A small buffer loads as you
+              scroll toward the preview. Playback is muted, and adaptive segment
+              loading stops after it leaves view or the tab is hidden. Native
+              HLS buffering is managed by the browser. Reduced-motion and
+              data-saving preferences keep a local poster instead. No Mux
+              analytics SDK is included. Provider access logs follow{" "}
+              <a
+                href="https://www.mux.com/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Mux’s privacy policy
+              </a>
+              .
+            </p>
+          </section>
+          <section>
+            <h2>Browser storage</h2>
+            <p>
+              Local storage holds the theme preference and public release
+              metadata with a one-hour cache lifetime. No user identifier is
+              created. Browser-provided operating-system information is used
+              locally to suggest a download platform. It is not stored as a
+              profile or sent to an analytics service.
+            </p>
+            <p>
+              Clear this site’s browser storage to remove preferences and cached
+              metadata. Denying local storage does not prevent use of the
+              website.
+            </p>
+          </section>
+          <section>
+            <h2>The local application</h2>
+            <p>
+              The locally installed ProTube application stores settings,
+              download history, update state and storage-coordination data on
+              the host. yt-dlp and other media requests contact the platforms
+              and services necessary for extraction and delivery. Optional
+              cookie use can expose authenticated access to the relevant local
+              downloader process.
+            </p>
+            <p>
+              LAN clients connect to the host you start. The host manages
+              pairing and session state. Uninstall preserves application data
+              and downloaded media by default; inspect the configured host
+              directories before choosing separate manual deletion.
+            </p>
+          </section>
+          <section>
+            <h2>Retention and contact</h2>
+            <p>
+              Theme preferences remain until changed or cleared. Release cache
+              entries are reused for up to an hour. Hosting access-log retention
+              requires owner/provider confirmation. Local application retention
+              follows its host configuration.
+            </p>
+            <External className="text-link" href={TELEGRAM}>
+              Contact the Developer ↗
+            </External>
+          </section>
+        </div>
+      )}
+      {name === "terms" && (
+        <div className="prose">
+          <div className="notice">
+            <strong>
+              Terms draft · owner approval required before public deployment
+            </strong>
+            <p>
+              Operator details, jurisdiction and a project-wide license notice
+              require confirmation.
+            </p>
+          </div>
+          <section>
+            <h2>Use of ProTube</h2>
+            <p>
+              ProTube is a locally operated media downloading tool. You control
+              the host, URLs, output selections and permissions. This website
+              provides installation information and links to releases.
+            </p>
+          </section>
+          <section>
+            <h2>Permissions and platform rules</h2>
+            <p>
+              You are responsible for obtaining permission to download and use
+              content, complying with applicable copyright law, and respecting
+              platform terms. Do not use ProTube to access content you are not
+              authorized to obtain.
+            </p>
+          </section>
+          <section>
+            <h2>Third-party services</h2>
+            <p>
+              ProTube is not affiliated with YouTube, Instagram, X or their
+              owners. Names and trademarks identify supported services. Platform
+              changes can affect extraction, availability, formats and
+              compatibility.
+            </p>
+          </section>
+          <section>
+            <h2>License and distribution</h2>
+            <p>
+              No repository-wide software license file was identified in the
+              reviewed v0.1.5 source. The maintainer must clarify the applicable
+              license before public website deployment. Source availability
+              alone does not establish a right to redistribute or relicense the
+              software. Third-party components retain their own licenses.
+            </p>
+          </section>
+          <section>
+            <h2>Availability and support</h2>
+            <p>
+              Review release notes, platform limitations and integrity files
+              before installation. Support is provided through the project’s
+              issue tracker and developer contact. These draft terms do not
+              introduce a paid service or a compatibility guarantee.
+            </p>
+            <Link className="text-link" to="/contact">
+              Contact and support <ArrowRight size={16} />
+            </Link>
+          </section>
+        </div>
+      )}
+      {name === "contact" && (
+        <>
+          <p className="article-intro">
+            A question, a rough edge, or an idea for ProTube? Reach the
+            maintainer or open a useful issue.
+          </p>
+          <div className="contact-grid">
+            <External className="contact-card" href={TELEGRAM}>
+              <Send size={28} />
+              <h2>Contact the Developer</h2>
+              <p>Telegram · @coder_chandan</p>
+              <span className="text-link">
+                Open Telegram <ArrowRight size={17} />
+              </span>
+            </External>
+            <External className="contact-card" href={REPO + "/issues"}>
+              <Bug size={28} />
+              <h2>Report an issue</h2>
+              <p>Track a bug or propose an improvement.</p>
+              <span className="text-link">
+                GitHub issues <ArrowRight size={17} />
+              </span>
+            </External>
+          </div>
+          <div className="prose">
+            <h2>A good report starts with context.</h2>
+            <p>
+              Include your ProTube version, operating system, build information,
+              dependency diagnostics, reproduction steps and relevant sanitized
+              error messages.
+            </p>
+            <Command
+              code={"protube --version\nprotube --build-info\nprotube --doctor"}
+            />
+            <p>
+              Remove passwords, authentication cookies, tokens, pairing codes,
+              private URLs and personal paths before sharing output publicly.
+            </p>
+            <div className="inline-links">
+              <External href={REPO}>Repository ↗</External>
+              <External href={REPO + "/releases"}>All releases ↗</External>
+              <Link to="/docs/troubleshooting">Troubleshooting →</Link>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

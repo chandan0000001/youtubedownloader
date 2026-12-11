@@ -2,7 +2,7 @@
 """CircleCI dynamic pipeline router for ProTube.
 
 Routes every pipeline into one of six mutually exclusive workflows covering four execution modes:
-- Mode D (run_docs_only): Documentation/license-only changes skip builds, tests, and publishing.
+- Mode D (run_docs_only): Documentation/license/independent website changes skip application work.
 - Duplicate guard (run_duplicate_skip): Skips redundant feature-branch/PR runs for an already-validated SHA.
 - Mode A (run_lightweight_ci): Feature branches & PRs run lightweight lint/fmt/clippy/tests/UI checks only.
 - Mode A+ Windows (run_windows_compat): Feature branches touching Windows-sensitive files or with
@@ -41,6 +41,16 @@ def is_doc_only_path(path: str) -> bool:
     return name in {"license", "license.txt", "copying", ".gitattributes"} or name.startswith("license-")
 
 
+def is_website_path(path: str) -> bool:
+    """The standalone product site cannot affect the Rust application or embedded ui/."""
+    parts = path.strip().replace("\\", "/").split("/")
+    return len(parts) > 1 and parts[0] == "website" and all(part not in {"", ".", ".."} for part in parts)
+
+
+def is_app_skip_path(path: str) -> bool:
+    return is_doc_only_path(path) or is_website_path(path)
+
+
 def is_infra_only_path(path: str) -> bool:
     """Paths that only govern CI/CD workflows and cannot affect compiled app binaries."""
     norm = path.strip().replace("\\", "/")
@@ -51,7 +61,7 @@ def is_infra_only_path(path: str) -> bool:
 
 
 def is_non_app_release_path(path: str) -> bool:
-    return is_doc_only_path(path) or is_infra_only_path(path)
+    return is_app_skip_path(path) or is_infra_only_path(path)
 
 
 WINDOWS_SENSITIVE_PATHS = {
@@ -329,9 +339,9 @@ def compute_routing(
             return route_params_dict("run_ci_and_release"), (
                 "Explicit force_release=true requested on main; running full production build and release."
             )
-        if not validate_windows and changed_files and all(is_doc_only_path(p) for p in changed_files):
+        if not validate_windows and changed_files and all(is_app_skip_path(p) for p in changed_files):
             return route_params_dict("run_docs_only"), (
-                f"Documentation-only change on main ({len(changed_files)} file(s)): {', '.join(changed_files[:8])}"
+                f"Documentation/website-only change on main ({len(changed_files)} file(s)): {', '.join(changed_files[:8])}"
             )
         if changed_files and all(is_non_app_release_path(p) for p in changed_files):
             if validate_windows:
@@ -349,9 +359,9 @@ def compute_routing(
         return route_params_dict("run_ci_and_release"), reason
 
     # 4. Feature branches & Pull Requests
-    if not validate_windows and changed_files and all(is_doc_only_path(p) for p in changed_files):
+    if not validate_windows and changed_files and all(is_app_skip_path(p) for p in changed_files):
         return route_params_dict("run_docs_only"), (
-            f"Documentation-only change ({len(changed_files)} file(s)): {', '.join(changed_files[:8])}"
+            f"Documentation/website-only change ({len(changed_files)} file(s)): {', '.join(changed_files[:8])}"
         )
 
     needs_windows = validate_windows or bool(
@@ -417,7 +427,7 @@ def main() -> int:
         else:
             changed_files = detect_changed_files(circle_branch, compare_url)
             if circle_branch != "main" and not (
-                not validate_windows and changed_files and all(is_doc_only_path(p) for p in changed_files)
+                not validate_windows and changed_files and all(is_app_skip_path(p) for p in changed_files)
             ):
                 needs_windows = validate_windows or bool(
                     changed_files and any(is_windows_sensitive_path(p) for p in changed_files)

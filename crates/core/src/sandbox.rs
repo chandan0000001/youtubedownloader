@@ -419,6 +419,7 @@ mod linux {
             _ => None,
         };
 
+        let strict = spec.mode == IsolationMode::Strict;
         let orig_uid = unsafe { libc::geteuid() };
         let orig_gid = unsafe { libc::getegid() };
 
@@ -437,10 +438,15 @@ mod linux {
                         bring_up_loopback_iface()?;
                         spawn_loopback_to_unix_bridge(sock_cstr)?;
                     }
+                } else if strict {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Strict isolation refused without user+net namespace",
+                    ));
                 }
 
                 if let Some(ver) = abi {
-                    apply_landlock(ver, &ll_entries);
+                    apply_landlock(ver, &ll_entries, strict)?;
                 }
 
                 Ok(())
@@ -770,7 +776,7 @@ mod linux {
         u_fd
     }
 
-    fn apply_landlock(abi: i32, entries: &[CStrEntry]) {
+    fn apply_landlock(abi: i32, entries: &[CStrEntry], strict: bool) -> std::io::Result<()> {
         let handled = max_handled_access_for_abi(abi);
         let attr = LandlockRulesetAttr {
             handled_access_fs: handled,
@@ -784,18 +790,26 @@ mod linux {
             )
         } as i32;
         if ruleset_fd < 0 {
-            return;
+            if strict {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(());
         }
 
         for entry in entries {
             add_path_rule_raw(ruleset_fd, entry, handled, entry.rw);
         }
 
-        unsafe {
+        let rc = unsafe {
             libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-            let _ = libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32);
+            let r = libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32);
             libc::close(ruleset_fd);
+            r
+        };
+        if rc != 0 && strict {
+            return Err(std::io::Error::last_os_error());
         }
+        Ok(())
     }
 }
 

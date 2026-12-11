@@ -1206,15 +1206,21 @@ impl JobQueue {
             safe_delete_staging_dir(staging_dir)
         };
 
-        if cleanup_verified {
-            self.storage.release_reservation(job_id);
+        let ledger_err = if cleanup_verified {
+            self.storage.try_release_reservation(job_id).err()
         } else {
             let rem = directory_disk_usage(staging_dir);
-            self.storage.mark_cleanup_pending(job_id, rem);
-        }
+            self.storage.try_mark_cleanup_pending(job_id, rem).err()
+        };
 
-        let user_msg =
+        let mut user_msg =
             format_disk_full_user_error(cleanup_verified, pre_bytes, Some(&err.to_string()));
+        if let Some(db_err) = ledger_err {
+            tracing::warn!(
+                "Disk-full staging cleanup succeeded for {job_id}, but SQLite ledger update failed ({db_err}); next startup reconciliation will finish ledger cleanup."
+            );
+            user_msg.push_str("\nNote: SQLite ledger update was deferred while disk/database remained unwritable.");
+        }
         self.update_job(job_id, |j| {
             j.status = JobStatus::Failed;
             j.error = Some(user_msg.clone());

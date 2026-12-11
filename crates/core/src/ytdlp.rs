@@ -18,15 +18,23 @@ async fn maybe_attach_ssrf_proxy(
     cmd: &mut Command,
     args: &[String],
     use_unix_netns: bool,
-) -> Option<SsrfConnectProxy> {
-    if std::env::var("PROTUBE_DISABLE_YTDLP_PROXY").ok().as_deref() == Some("1") {
-        return None;
+    mode: IsolationMode,
+) -> Result<Option<SsrfConnectProxy>> {
+    let disable_env = std::env::var("PROTUBE_DISABLE_YTDLP_PROXY").ok().as_deref() == Some("1");
+    if disable_env {
+        if mode == IsolationMode::Strict {
+            bail!("Strict isolation refuses PROTUBE_DISABLE_YTDLP_PROXY bypass.");
+        }
+        return Ok(None);
     }
     let has_user_proxy = args
         .iter()
         .any(|a| a == "--proxy" || a.starts_with("--proxy="));
     if has_user_proxy {
-        return None;
+        if mode == IsolationMode::Strict {
+            bail!("Strict isolation refuses external --proxy override on yt-dlp.");
+        }
+        return Ok(None);
     }
     let started = if use_unix_netns {
         SsrfConnectProxy::start_with_unix_bridge().await
@@ -35,6 +43,10 @@ async fn maybe_attach_ssrf_proxy(
     };
     match started {
         Ok(proxy) => {
+            if use_unix_netns && proxy.unix_socket_path().is_none() && mode == IsolationMode::Strict
+            {
+                bail!("Strict isolation requires AF_UNIX SSRF proxy socket bridge, which was unavailable.");
+            }
             let url = if use_unix_netns && proxy.unix_socket_path().is_some() {
                 "http://127.0.0.1:18080".to_string()
             } else {
@@ -49,11 +61,14 @@ async fn maybe_attach_ssrf_proxy(
                 .env("all_proxy", &url)
                 .env_remove("NO_PROXY")
                 .env_remove("no_proxy");
-            Some(proxy)
+            Ok(Some(proxy))
         }
         Err(err) => {
+            if mode == IsolationMode::Strict {
+                bail!("Strict isolation requires SSRF proxy bridge, which failed to start: {err}");
+            }
             tracing::warn!("Could not start SSRF guard proxy for yt-dlp: {err}");
-            None
+            Ok(None)
         }
     }
 }
@@ -63,12 +78,17 @@ fn build_ytdlp_sandbox_spec(
     proxy: Option<&SsrfConnectProxy>,
     mode: IsolationMode,
     readonly_paths: Vec<PathBuf>,
-) -> Option<SubprocessSandboxSpec> {
-    let sock_path = proxy
-        .and_then(|p| p.unix_socket_path())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| work_dir.join(".unused_bridge.sock"));
-    Some(SubprocessSandboxSpec {
+) -> Result<SubprocessSandboxSpec> {
+    let sock_path = match proxy.and_then(|p| p.unix_socket_path()) {
+        Some(p) => p.to_path_buf(),
+        None => {
+            if mode == IsolationMode::Strict {
+                bail!("Strict isolation requires a bound SSRF AF_UNIX bridge socket before spawn.");
+            }
+            work_dir.join(".unused_bridge.sock")
+        }
+    };
+    Ok(SubprocessSandboxSpec {
         profile: SandboxProfile::NetworkProxyOnly {
             unix_bridge_path: sock_path,
         },
@@ -145,12 +165,13 @@ pub async fn run_ytdlp_json_sandboxed(
     cmd.arg("--ignore-config")
         .arg("--no-warnings")
         .arg("--no-exec");
-    let proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args, caps.user_netns_supported).await;
+    let proxy_guard =
+        maybe_attach_ssrf_proxy(&mut cmd, args, caps.user_netns_supported, mode).await?;
     cmd.args(args);
 
-    let spec = build_ytdlp_sandbox_spec(&scratch_dir, proxy_guard.as_ref(), mode, readonly_paths);
+    let spec = build_ytdlp_sandbox_spec(&scratch_dir, proxy_guard.as_ref(), mode, readonly_paths)?;
     let (stdout, _stderr) =
-        run_bounded_output_sandboxed(cmd, default_metadata_timeout(), None, None, spec.as_ref())
+        run_bounded_output_sandboxed(cmd, default_metadata_timeout(), None, None, Some(&spec))
             .await
             .map_err(|e| anyhow::anyhow!("yt-dlp error: {e}"))?;
 
@@ -202,17 +223,14 @@ where
         .arg("--newline")
         .arg("--no-colors")
         .arg("--no-exec");
-    let proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args, caps.user_netns_supported).await;
+    let proxy_guard =
+        maybe_attach_ssrf_proxy(&mut cmd, args, caps.user_netns_supported, mode).await?;
     cmd.arg("--progress-template")
         .arg("download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s|%(progress.fragment_index)s|%(progress.fragment_count)s")
         .args(args);
 
-    let spec = build_ytdlp_sandbox_spec(work_dir, proxy_guard.as_ref(), mode, readonly_paths);
-    let tier = if let Some(ref sp) = spec {
-        crate::sandbox::enforce_policy_preflight(sp.mode, true)?
-    } else {
-        IsolationTier::ProxyCompatibility
-    };
+    let spec = build_ytdlp_sandbox_spec(work_dir, proxy_guard.as_ref(), mode, readonly_paths)?;
+    let tier = crate::sandbox::enforce_policy_preflight(spec.mode, true)?;
 
     let mut current_phase = if is_audio_extract {
         "Audio Track".to_string()
@@ -227,7 +245,7 @@ where
         default_inactivity_timeout(),
         cancel_rx,
         shutdown_rx,
-        spec.as_ref(),
+        Some(&spec),
         |text| {
             if text.contains("does not pass filter") || text.contains("Rejected") {
                 rejected_live_or_upcoming = true;

@@ -403,3 +403,178 @@ except Exception as e:
 
     std::fs::remove_dir_all(&stage).ok();
 }
+
+#[tokio::test]
+async fn test_strict_isolation_never_downgrades_on_proxy_override_or_bypass() {
+    use protube_core::models::IsolationMode;
+    use protube_core::ytdlp::run_ytdlp_download_sandboxed;
+
+    let tmp = std::env::temp_dir().join(format!("protube_strict_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (_ctx, crx) = watch::channel(false);
+    let (_stx, srx) = watch::channel(false);
+
+    // Passing external --proxy in Strict mode must fail closed instead of bypassing SSRF proxy
+    let err_proxy = run_ytdlp_download_sandboxed(
+        &["--proxy".into(), "http://127.0.0.1:9999".into()],
+        &tmp,
+        IsolationMode::Strict,
+        vec![],
+        crx.clone(),
+        srx.clone(),
+        |_| {},
+    )
+    .await;
+    assert!(err_proxy.is_err());
+
+    // Setting PROTUBE_DISABLE_YTDLP_PROXY=1 in Strict mode must also fail closed
+    std::env::set_var("PROTUBE_DISABLE_YTDLP_PROXY", "1");
+    let err_env = run_ytdlp_download_sandboxed(
+        &["--version".into()],
+        &tmp,
+        IsolationMode::Strict,
+        vec![],
+        crx,
+        srx,
+        |_| {},
+    )
+    .await;
+    std::env::remove_var("PROTUBE_DISABLE_YTDLP_PROXY");
+    assert!(err_env.is_err());
+
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+#[test]
+fn test_cleanup_succeeds_even_when_sqlite_db_is_unwritable_under_disk_full() {
+    let tmp = std::env::temp_dir().join(format!("protube_rodb_{}", uuid::Uuid::new_v4()));
+    let downloads = tmp.join("downloads");
+    let completed = downloads.join("Completed.mp4");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::write(&completed, b"good-completed-sibling").unwrap();
+
+    let db_path = tmp.join("db.sqlite");
+    let store = Store::open(&db_path).unwrap();
+    let cleanup = CleanupManager::new(Some(tmp.join("temp")));
+    let coord = StorageCoordinator::new(
+        store.clone(),
+        cleanup.instance_id().to_string(),
+        cleanup.instance_root().to_path_buf(),
+        cleanup.lock_path().to_path_buf(),
+    );
+
+    let stage = ensure_private_staging_dir(&cleanup.instance_root().join("job_faildb")).unwrap();
+    std::fs::write(stage.join("partial_75pct.part"), vec![0xCDu8; 8192]).unwrap();
+    let vol = protube_core::estimator::inspect_volume(&stage);
+
+    coord
+        .admit_job(&AdmitJobParams {
+            job_id: "job_faildb".into(),
+            delivery: DeliveryMode::SaveToPc,
+            staging_dir: stage.clone(),
+            estimate: make_fake_estimate(4096, &vol.volume_id),
+            staging_vol: vol.clone(),
+            dest_vol: vol,
+            min_free_reserve_bytes: 0,
+            temp_quota_max_bytes: 0,
+        })
+        .unwrap();
+
+    // Simulate unwritable/full SQLite DB (`SQLITE_READONLY` via query_only pragma)
+    store
+        .with_connection(|conn| {
+            conn.execute_batch("PRAGMA query_only = ON;")?;
+            Ok(())
+        })
+        .unwrap();
+
+    // 1. Delete incomplete staging artifacts FIRST (must succeed cleanly even if DB write fails)
+    std::fs::remove_dir_all(&stage).unwrap();
+    assert!(!stage.exists());
+
+    // 2. Attempt SQLite reservation update — handles unwritable DB cleanly via Result instead of panicking
+    let db_res = coord.try_release_reservation("job_faildb");
+    assert!(
+        db_res.is_err(),
+        "Unwritable DB must return Err from try_release_reservation rather than panicking"
+    );
+
+    // 3. Sibling completed download remains completely intact
+    assert_eq!(
+        std::fs::read(&completed).unwrap(),
+        b"good-completed-sibling"
+    );
+
+    // Restore DB writable state so reconciliation & temp dir removal succeed cleanly
+    store
+        .with_connection(|conn| {
+            conn.execute_batch("PRAGMA query_only = OFF;")?;
+            Ok(())
+        })
+        .unwrap();
+    coord.release_reservation("job_faildb");
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_watchdog_sampling_overhead_and_controlled_overflow_overshoot() {
+    let tmp = std::env::temp_dir().join(format!("protube_wd_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let store = Store::open(&tmp.join("db.sqlite")).unwrap();
+    let cleanup = CleanupManager::with_limits(
+        Some(tmp.join("temp")),
+        Duration::from_secs(60),
+        2 * 1024 * 1024,
+    );
+    let coord = StorageCoordinator::new(
+        store,
+        cleanup.instance_id().to_string(),
+        cleanup.instance_root().to_path_buf(),
+        cleanup.lock_path().to_path_buf(),
+    );
+
+    let stage = cleanup.create_job_dir("wd_job1").unwrap();
+    let vol = protube_core::estimator::inspect_volume(&stage);
+    coord
+        .admit_job(&AdmitJobParams {
+            job_id: "wd_job1".into(),
+            delivery: DeliveryMode::SendToDevice,
+            staging_dir: stage.clone(),
+            estimate: make_fake_estimate(1024 * 1024, &vol.volume_id),
+            staging_vol: vol.clone(),
+            dest_vol: vol,
+            min_free_reserve_bytes: 0,
+            temp_quota_max_bytes: 2 * 1024 * 1024,
+        })
+        .unwrap();
+
+    // Benchmark 20 watchdog checks & test overflow stop at ~1.5 MiB (75% of 2 MiB cap) -> abort by 2 MiB
+    let t0 = std::time::Instant::now();
+    for i in 0..20 {
+        let part = stage.join(format!("chunk_{i}.part"));
+        std::fs::write(&part, vec![0x55u8; 64 * 1024]).unwrap();
+        let used = protube_core::cleanup::directory_disk_usage(&stage);
+        coord
+            .report_usage_and_expand("wd_job1", used, &stage, 0, 2 * 1024 * 1024, true)
+            .unwrap();
+    }
+    let elapsed_20 = t0.elapsed();
+    // 20 SQLite updates + staging scans must remain fast (< 500ms total)
+    assert!(
+        elapsed_20 < Duration::from_millis(500),
+        "Watchdog sampling overhead too high: {elapsed_20:?}"
+    );
+
+    // Pushing past 2 MiB cap (~75% -> 100% overflow) triggers immediate Err
+    std::fs::write(stage.join("overflow.part"), vec![0x99u8; 1024 * 1024]).unwrap();
+    let used = protube_core::cleanup::directory_disk_usage(&stage);
+    let overflow_res =
+        coord.report_usage_and_expand("wd_job1", used, &stage, 0, 2 * 1024 * 1024, true);
+    assert!(overflow_res.is_err());
+
+    cleanup.mark_failed("wd_job1");
+    cleanup.remove_job_now("wd_job1");
+    coord.release_reservation("wd_job1");
+    assert!(!stage.exists());
+    std::fs::remove_dir_all(&tmp).ok();
+}

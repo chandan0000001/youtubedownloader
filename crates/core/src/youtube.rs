@@ -14,7 +14,7 @@ use crate::models::{
 };
 use crate::net_guard::resolve_and_validate_url;
 use crate::path_guard::ensure_directory_ready;
-use crate::ytdlp::{apply_cookie_args, run_ytdlp_json, YtDlpProgress};
+use crate::ytdlp::{apply_cookie_args, YtDlpProgress};
 
 const STANDARD_TIERS: &[(u32, &str)] = &[
     (144, "144p"),
@@ -87,7 +87,12 @@ pub async fn inspect_youtube_video(
     apply_cookie_args(&mut args, settings);
     args.push(canonical.clone());
 
-    let info = run_ytdlp_json(&args).await?;
+    let info = crate::ytdlp::run_ytdlp_json_sandboxed(
+        &args,
+        settings.isolation_mode,
+        crate::ytdlp::cookie_readonly_paths(settings),
+    )
+    .await?;
     check_live_or_premiere_allowed(&info)?;
     let id = info["id"].as_str().unwrap_or("video").to_string();
     let title = info["title"]

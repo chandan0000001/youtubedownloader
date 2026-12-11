@@ -13,7 +13,7 @@ use crate::models::{
 use crate::net_guard::resolve_and_validate_url;
 use crate::path_guard::resolve_contained_subdir;
 use crate::youtube::default_audio_options;
-use crate::ytdlp::{apply_cookie_args, run_ytdlp_json};
+use crate::ytdlp::apply_cookie_args;
 
 pub async fn inspect_playlist(url: &str, settings: &AppSettings) -> Result<InspectResult> {
     let _ = validate_and_classify_input(url)?;
@@ -27,7 +27,12 @@ pub async fn inspect_playlist(url: &str, settings: &AppSettings) -> Result<Inspe
     apply_cookie_args(&mut args, settings);
     args.push(url.trim().to_string());
 
-    let info = run_ytdlp_json(&args).await?;
+    let info = crate::ytdlp::run_ytdlp_json_sandboxed(
+        &args,
+        settings.isolation_mode,
+        crate::ytdlp::cookie_readonly_paths(settings),
+    )
+    .await?;
     let id = info["id"].as_str().unwrap_or("playlist").to_string();
     let title = info["title"]
         .as_str()

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   ClipboardPaste,
   Download,
   Film,
   History,
   Laptop,
   ListChecks,
+  Loader2,
   Lock,
   LogOut,
   Music,
@@ -53,6 +55,7 @@ import type {
   HistoryEntry,
   InspectResult,
   JobRecord,
+  PrepareStep,
   StoragePreflight,
   UpdateCheckInfo,
 } from "./types";
@@ -78,6 +81,7 @@ export default function App() {
   const [inspectError, setInspectError] = useState("");
   const [result, setResult] = useState<InspectResult | null>(null);
   const [preflight, setPreflight] = useState<StoragePreflight | null>(null);
+  const [prepareSteps, setPrepareSteps] = useState<PrepareStep[]>([]);
   const [inspectedQuery, setInspectedQuery] = useState("");
   const [mediaTab, setMediaTab] = useState<"video" | "audio">("video");
   const inspectCoordinatorRef = useRef(new InspectCoordinator());
@@ -228,6 +232,12 @@ export default function App() {
 
     setResult(null);
     setPreflight(null);
+    setPrepareSteps([
+      { id: "url", label: "Analyzing media URL", status: "in_progress" },
+      { id: "meta", label: "Fetching media information", status: "in_progress" },
+      { id: "disk", label: "Checking available storage & sibling reservations", status: "in_progress" },
+      { id: "estimate", label: "Calculating peak processing requirements", status: "pending" },
+    ]);
     setInspectedQuery("");
     setInspecting(true);
     setInspectError("");
@@ -244,12 +254,14 @@ export default function App() {
       }
       setResult(prep.inspect);
       setPreflight(prep.preflight);
+      setPrepareSteps(prep.steps || []);
       setInspectedQuery(text);
       if (prep.inspect.kind === "video") {
         setMediaTab(prep.inspect.source === "youtube_music" ? "audio" : "video");
       }
     } catch (err) {
       if (isAbortError(err)) {
+        setPrepareSteps([]);
         return;
       }
       if (
@@ -261,6 +273,11 @@ export default function App() {
       ) {
         return;
       }
+      setPrepareSteps((prev) =>
+        prev.map((s) =>
+          s.status === "in_progress" ? { ...s, status: "failed" } : s
+        )
+      );
       if (err instanceof UnauthorizedError) {
         setPairingLocked(true);
       } else {
@@ -601,6 +618,7 @@ export default function App() {
                       setInspecting(false);
                       setResult(null);
                       setPreflight(null);
+                      setPrepareSteps([]);
                       setInspectedQuery("");
                     }}
                     placeholder="Paste a video, post, or playlist URL"
@@ -637,6 +655,7 @@ export default function App() {
                       setInspecting(false);
                       setResult(null);
                       setPreflight(null);
+                      setPrepareSteps([]);
                       setInspectedQuery("");
                     }}
                   />{" "}
@@ -683,19 +702,32 @@ export default function App() {
                   {inspectError}
                 </p>
               )}
-              {inspecting && (
+              {(inspecting || (prepareSteps.length > 0 && !inspectError && !result)) && (
                 <div
                   aria-live="polite"
                   className="rounded-xl border border-white/10 bg-zinc-950/90 px-3.5 py-2.5 text-xs text-zinc-300 space-y-1.5"
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="inline-block w-2 h-2 rounded-full bg-lilac-400 animate-pulse" />
-                    Analyzing media URL &amp; fetching stream formats…
-                  </div>
-                  <div className="flex items-center gap-2 text-zinc-400">
-                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    Checking available storage &amp; active reservations in parallel…
-                  </div>
+                  {prepareSteps.map((step) => (
+                    <div key={step.id} className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2">
+                        {step.status === "in_progress" ? (
+                          <Loader2 className="w-3.5 h-3.5 text-lilac-400 animate-spin shrink-0" />
+                        ) : step.status === "done" ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : step.status === "failed" ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        ) : (
+                          <span className="inline-block w-3.5 h-3.5 rounded-full border border-zinc-600 shrink-0" />
+                        )}
+                        <span className={step.status === "pending" ? "text-zinc-500" : "text-zinc-200"}>
+                          {step.label}
+                        </span>
+                      </span>
+                      {step.detail && (
+                        <span className="text-[11px] text-zinc-400">{step.detail}</span>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </form>

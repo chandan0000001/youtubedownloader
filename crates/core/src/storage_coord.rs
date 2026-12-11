@@ -891,10 +891,28 @@ impl StorageCoordinator {
                 );
             }
 
+            if enforce_temp_quota && temp_quota_max > 0 {
+                let temp_other = query_temp_committed_bytes(&tx, Some(job_id))?;
+                if temp_other.saturating_add(observed_bytes) > temp_quota_max {
+                    bail!(
+                        "Temporary storage limit exceeded ({} + {} > {} limit).",
+                        crate::detector::format_bytes_compact(temp_other),
+                        crate::detector::format_bytes_compact(observed_bytes),
+                        crate::detector::format_bytes_compact(temp_quota_max),
+                    );
+                }
+            }
+
             let mut new_reserved = current_reserved;
             if observed_bytes > current_reserved {
                 // Attempt bounded reservation expansion for unknown/underestimated media
-                let requested = observed_bytes.saturating_add(16 * 1024 * 1024);
+                let headroom = (16 * 1024 * 1024).min(observed_bytes.max(64 * 1024));
+                let mut requested = observed_bytes.saturating_add(headroom);
+                if enforce_temp_quota && temp_quota_max > 0 {
+                    let temp_other = query_temp_committed_bytes(&tx, Some(job_id))?;
+                    let cap_left = temp_quota_max.saturating_sub(temp_other);
+                    requested = requested.min(cap_left.max(observed_bytes));
+                }
                 let extra_needed = requested.saturating_sub(observed_bytes);
                 if vol.available_bytes.saturating_sub(other_unwritten)
                     < min_free_reserve.saturating_add(extra_needed)
@@ -904,17 +922,6 @@ impl StorageCoordinator {
                         crate::detector::format_bytes_compact(current_reserved),
                         crate::detector::format_bytes_compact(vol.available_bytes.saturating_sub(other_unwritten)),
                     );
-                }
-                if enforce_temp_quota && temp_quota_max > 0 {
-                    let temp_other = query_temp_committed_bytes(&tx, Some(job_id))?;
-                    if temp_other.saturating_add(observed_bytes) > temp_quota_max {
-                        bail!(
-                            "Temporary storage limit exceeded ({} + {} > {} limit).",
-                            crate::detector::format_bytes_compact(temp_other),
-                            crate::detector::format_bytes_compact(observed_bytes),
-                            crate::detector::format_bytes_compact(temp_quota_max),
-                        );
-                    }
                 }
                 new_reserved = requested;
             }
@@ -931,8 +938,14 @@ impl StorageCoordinator {
     }
 
     pub fn mark_cleanup_pending(&self, job_id: &str, remaining_bytes: u64) {
+        if let Err(err) = self.try_mark_cleanup_pending(job_id, remaining_bytes) {
+            tracing::warn!("Could not persist cleanup_pending for {job_id}: {err}");
+        }
+    }
+
+    pub fn try_mark_cleanup_pending(&self, job_id: &str, remaining_bytes: u64) -> Result<()> {
         let now = epoch_secs_now();
-        let _ = self.store.with_connection(|conn| {
+        self.store.with_connection(|conn| {
             conn.execute(
                 "UPDATE storage_reservations
                  SET state = 'cleanup_pending', cleanup_pending = 1, materialized_bytes = ?2, reserved_peak_bytes = ?2, updated_at = ?3
@@ -940,17 +953,23 @@ impl StorageCoordinator {
                 params![job_id, remaining_bytes as i64, now],
             )?;
             Ok(())
-        });
+        })
     }
 
     pub fn release_reservation(&self, job_id: &str) {
-        let _ = self.store.with_connection(|conn| {
+        if let Err(err) = self.try_release_reservation(job_id) {
+            tracing::warn!("Could not release SQLite reservation for {job_id}: {err}");
+        }
+    }
+
+    pub fn try_release_reservation(&self, job_id: &str) -> Result<()> {
+        self.store.with_connection(|conn| {
             conn.execute(
                 "DELETE FROM storage_reservations WHERE job_id = ?1",
                 params![job_id],
             )?;
             Ok(())
-        });
+        })
     }
 
     pub fn list_active_reservations(&self) -> Vec<LedgerReservationSummary> {

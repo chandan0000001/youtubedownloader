@@ -1,6 +1,6 @@
 # ProTube Architecture, Security & Usage Guide
 
-**Target Version:** `v0.1.4` · **License / Source:** <https://github.com/chandan0000001/youtubedownloader>
+**Target Version:** `v0.1.4` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
 
 ---
 
@@ -9,28 +9,37 @@
 ```text
 youtubedownloader/
 ├── Cargo.toml                  # Cargo workspace (crates/core, crates/protube)
-├── CHANGELOG.md                # Release history parsed by CI release packaging
-├── install.sh / uninstall.sh   # Linux binary installer / Unix uninstaller
-├── install.ps1 / uninstall.ps1 # Windows PowerShell installer/uninstaller
+├── CHANGELOG.md                # Versioned changelog parsed by CI release packaging
+├── install.sh / install.ps1    # End-user precompiled binary installers (Auto & Manual Setup)
+├── build.sh / build.ps1        # Explicit developer source compilation scripts
+├── uninstall.sh / uninstall.ps1# Safe ProTube-only uninstallers (preserve deps & user data)
 ├── assets/                     # Studio artwork and workflow motion assets
+├── docs/
+│   ├── INSTALLATION.md         # Installers, dependencies, diagnostics & config reference
+│   ├── ARCHITECTURE_AND_USAGE.md
+│   ├── RELEASE_NOTES_v0.1.2.md # Historical v0.1.2 security hardening notes
+│   ├── RELEASE_NOTES_v0.1.3.md # Historical v0.1.3 sandbox & storage notes
+│   └── RELEASE_NOTES_v0.1.4.md # v0.1.4 installer, diagnostics, progress & updater notes
 ├── crates/
 │   ├── core/ (`protube-core`)
 │   │   └── src/
+│   │       ├── dependencies.rs # Offline local executable/version checks (yt-dlp, ffmpeg, ffprobe, deno, yt-dlp-ejs)
 │   │       ├── detector.rs     # Strict URL parsing, exact/bounded host matching, filename sanitization
 │   │       ├── estimator.rs    # Concurrent preparation & peak simultaneous storage estimation
 │   │       ├── storage_coord.rs# Shared SQLite cross-process instance leases & atomic capacity reservations
 │   │       ├── sandbox.rs      # Linux user+netns+Landlock & AF_UNIX SSRF bridge; Windows capabilities probe
 │   │       ├── net_guard.rs    # SSRF IP/hostname checks, SsrfConnectProxy & pinned reqwest redirects
-│   │       ├── path_guard.rs   # Remote vs local output_dir isolation, symlink/reparse & reserved-name guards
-│   │       ├── paths.rs        # ProTube data, config, and cache directory resolution
-│   │       ├── process.rs      # Process-group (Unix) & Job Object (Windows) lifecycle + bounded stdio
+│   │       ├── path_guard.rs   # Remote vs local output_dir isolation, symlink/reparse & Hidden staging attr
+│   │       ├── paths.rs        # ProTube data/config/cache paths + display_path friendly Windows formatter
+│   │       ├── process.rs      # Process-group (Unix) & Job Object (Windows) lifecycle + bounded stdio lines
 │   │       ├── queue.rs        # Single authoritative dynamic scheduler, watchdog & SlotGuard
 │   │       ├── cleanup.rs      # TransferGuard refcounted lifecycle cleanup, private staging & disk-full recovery
-│   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + live/premiere VOD rules
+│   │       ├── tty_prompt.rs   # Cross-platform prompt wake contract (Unix raw wakeup / Windows standard fallback)
+│   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + live/premiere VOD & stage callbacks
 │   │       ├── playlist.rs     # Flat playlist inspection, max-tier fallback & concurrent batch downloader
 │   │       ├── instagram.rs    # Validated embed/GraphQL JSON + yt-dlp fallback (no thumbnail fallback on Reels)
 │   │       ├── twitter.rs      # Validated vxtwitter/fxtwitter JSON + yt-dlp fallback
-│   │       ├── ytdlp.rs        # Sandboxed yt-dlp runner (--ignore-config, --no-exec, DL_PROG telemetry)
+│   │       ├── ytdlp.rs        # Sandboxed yt-dlp runner (--ignore-config, --no-remote-components, DL_PROG)
 │   │       ├── ffmpeg.rs       # Airgapped FFmpeg execution & M4A/MP3 cover-art tagging
 │   │       └── store.rs        # SQLite settings, persistent history & shared update state
 │   └── protube/ (`protube`)
@@ -39,9 +48,9 @@ youtubedownloader/
 │           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint
 │           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
 │           ├── web.rs          # Axum HTTP/HTTPS router (/api/*), SSE events & Range file delivery
-│           ├── updater.rs      # Release-verified self-updater, SHA-256 staging/rollback & source fallback
-│           ├── cli.rs          # Interactive terminal UI, live preparation HUD & cassette telemetry
-│           └── ascii_art.rs    # RGB gradient pixel wordmark, studio cat, cassette frames & contact card
+│           ├── updater.rs      # Non-blocking background updater, SHA-256 staging/rollback & source fallback
+│           ├── cli.rs          # Interactive terminal UI, live preparation HUD, indeterminate FFmpeg stages & cassette UI
+│           └── ascii_art.rs    # RGB gradient pixel wordmark, studio cat, cassette frames & OSC 8 contact card
 └── ui/                         # React + TypeScript + Vite + Tailwind browser/mobile UI
 ```
 
@@ -57,11 +66,11 @@ Browser headings use a compact Latin subset of Bricolage Grotesque. The terminal
 
 ```mermaid
 flowchart LR
-    A["1. Parallel Prepare<br/>detector + yt-dlp inspect<br/>+ statvfs/GetDiskFreeSpaceExW"] --> B["2. Peak Estimator<br/>estimator.rs<br/>Split muxing + ZIP overlap"]
+    A["1. Parallel Prepare<br/>detector + dependencies + yt-dlp inspect<br/>+ statvfs/GetDiskFreeSpaceExW"] --> B["2. Peak Estimator<br/>estimator.rs<br/>Est. media vs Est. peak"]
     B --> C["3. Atomic SQLite Lease<br/>storage_coord.rs<br/>Cross-process capacity check"]
-    C --> D["4. Private Stage 0o700<br/>sandbox.rs + ytdlp/chunked<br/>AF_UNIX SSRF / Landlock"]
-    D --> E["5. Watchdog + Postproc<br/>~400ms usage poll<br/>Airgapped FFmpeg mux/tag"]
-    E --> F["6. Atomic Publish<br/>path_guard.rs -> Final file<br/>or ZIP64 + TransferGuard"]
+    C --> D["4. Private Stage (.protube_tmp)<br/>0o700 Unix / Hidden attr Windows<br/>sandbox.rs + ytdlp --newline --progress"]
+    D --> E["5. Watchdog + Indeterminate Postproc<br/>~400ms usage poll · FFmpeg Merging<br/>MP3/M4A/WAV Convert · EmbedThumbnail"]
+    E --> F["6. Atomic Publish<br/>path_guard.rs -> Friendly path<br/>or ZIP64 + TransferGuard (100%)"]
     F --> G["7. Release & Evict<br/>Lease freed immediately<br/>Served TTL expiry"]
 ```
 
@@ -80,10 +89,10 @@ sequenceDiagram
     Client->>Auth: POST /api/jobs (Cookie + X-ProTube-Csrf + Same-Origin)
     Auth->>Coord: Atomically reserve peak bytes against active OS instances & disk reserve
     Coord-->>Sched: Reservation lease granted (or HTTP error if over budget)
-    Sched->>Proc: Spawn inside OS sandbox (Linux netns+Landlock / Windows Job Object)
+    Sched->>Proc: Enforce require_for_source, then spawn inside OS sandbox
     loop Real-time Telemetry & Watchdog
-        Proc-->>Sched: DL_PROG bytes/speed/eta (~400ms disk scan checks budget overshoot)
-        Sched-->>Client: SSE Event
+        Proc-->>Sched: stdout + stderr DL_PROG / FFmpeg stages (~400ms disk scan)
+        Sched-->>Client: SSE Event (indeterminate during conversion until publish)
     end
     Client->>Auth: GET /api/jobs/:id/file (Range: bytes=...)
     Auth-->>Client: 206 Partial Content (TransferGuard blocks cleanup during transfer)
@@ -113,38 +122,39 @@ sequenceDiagram
 | **Network Egress Control** | `CLONE_NEWUSER \| CLONE_NEWNET` + `AF_UNIX` SSRF proxy bridge; airgapped `ffmpeg` | Loopback `SsrfConnectProxy` via `--proxy` & proxy env vars (not OS-enforced) |
 | **Filesystem Write Scope** | Landlock write restriction to job staging dir + handle checks | Approved root canonicalization, `FILE_ATTRIBUTE_REPARSE_POINT` check, reserved-name sanitization |
 | **Process Tree Cleanup** | `process_group(0)` -> `SIGTERM` then `SIGKILL` to `-pgid` | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `taskkill /PID <pid> /T /F` |
-| **Private Staging Mode** | Directory mode `0o700` inside `protube_inst_*` | Per-instance staging dir inside `%LOCALAPPDATA%`/cache |
+| **Private Staging Visibility** | Directory mode `0o700` inside `.protube_tmp/instances/protube_inst_*` | `FILE_ATTRIBUTE_HIDDEN` set on `.protube_tmp` preserving other attributes |
 
-### Output Directory Security (`path_guard.rs`)
+### Output Directory Security & Friendly Presentation (`path_guard.rs`, `paths.rs`)
 - Remote clients cannot supply arbitrary absolute `output_dir` paths or overwrite host settings unless `--allow-remote-settings` is enabled.
 - Playlist outputs validate containment inside the approved root (`test_playlist_contained_subdir_blocks_symlinks_and_escapes`), rejecting symlinks and Windows junctions/reparse points and atomically reserving collision-safe final filenames (`publish_staged_file`).
+- `paths::display_path` strips `\\?\` and converts `\\?\UNC\` strictly at display boundaries (CLI completion/errors/settings/history and React UI) while keeping canonical internal paths untouched.
 
 ---
 
-## 4. Storage Coordination, Estimation, Scheduler & HTTP Range
+## 4. Storage Coordination, Estimation, Scheduler & Progress UI
+
+### Dependency Diagnostics (`dependencies.rs`, `--doctor`, `/api/health`)
+- Checks local `yt-dlp` (`>= 2025.11.12`), `ffmpeg` (`>= 4.4`), `ffprobe` (`>= 4.4`), `deno` (`>= 2.3.0`), and `yt-dlp-ejs` (`--ignore-config --no-remote-components --verbose --simulate`) concurrently with bounded 8-second timeouts and zero package-manager calls or remote component downloads.
+- Exposed via `protube --doctor`, `protube --doctor --json` (used by `install.sh` / `install.ps1`), `/api/health` (`dependencies`), and enforced pre-download by `dependencies::require_for_source`.
 
 ### Cross-Process Storage Coordination (`estimator.rs` + `storage_coord.rs`)
-- **Parallel inspection (`/api/inspect/prepare`):** URL extraction and disk capacity inspection run concurrently, computing exact/estimated/unknown-size peak storage across split video+audio streams, FFmpeg muxing coexistence, playlists, and ZIP packaging (`/api/storage/estimate`).
+- **Parallel inspection (`/api/inspect/prepare`):** URL extraction and disk capacity inspection run concurrently, computing **Est. media**, **Est. peak** (coexisting split tracks, FFmpeg muxing, and ZIP overlap), reserved space, and available host storage (`/api/storage/estimate`).
 - **Atomic SQLite reservations:** Independent ProTube processes register active heartbeat leases in shared SQLite storage and deduct other instances' live reservations plus `PROTUBE_MIN_FREE_DISK_BYTES` before admitting any job. Dead-instance cleanup checks both heartbeat expiry and PID/lock state while preserving unknown or unrelated directories.
 - **Disk-full resilience:** When staging or write errors hit OS disk-full conditions (`ENOSPC`/`EDQUOT`), only the failed job's incomplete staging artifacts are removed while intact sibling files and cleanup continue even if the SQLite database cannot temporarily write.
 
-### Dynamic Concurrency, RFC 9110 Range & Cleanup (`queue.rs`, `cleanup.rs`, `range.rs`)
+### Streaming Progress, Dynamic Concurrency & RFC 9110 Range (`ytdlp.rs`, `process.rs`, `queue.rs`, `range.rs`)
+- `process.rs` drains both stdout and stderr lines to streaming callbacks while capping bounded stderr tails (64 KB). `ytdlp.rs` passes `--newline --progress --no-colors` so progress emits cleanly over redirected pipes and transitions to indeterminate `0.0%` processing phases (`FFmpeg Merging`, `MP3/M4A/WAV conversion`, `Embedding thumbnail`, `Writing metadata`, `Verifying and publishing final file`) until final publish sets `100%`.
 - Single shared `SchedulerState` with `max_concurrency`, bounded pending queue (`PROTUBE_MAX_PENDING`, default `32`), `Notify` wakeups, and RAII `SlotGuard`.
-- `GET` and `HEAD /api/jobs/:id/file` support byte ranges, suffix ranges (`-N`), `If-Range`, `416 Range Not Satisfiable`, and ZIP64 >4 GiB streaming while holding `TransferGuard` so active or interrupted transfers are never prematurely evicted.
+- `GET` and `HEAD /api/jobs/:id/file` support byte ranges, suffix ranges (`-N`), `If-Range`, `416 Range Not Satisfiable`, and ZIP64 >4 GiB streaming while holding `TransferGuard`.
 
 ---
 
-## 5. Releases, Auto-Updater & CI/CD
+## 5. Releases, Auto-Updater, Clickable Contact & CI/CD
 
 - **Single version source of truth:** Workspace version lives in root `Cargo.toml` (`protube --version` / `protube --build-info`).
-- **Release-gated updates:** `updater.rs` verifies non-draft GitHub Releases with matching platform binaries, `SHA256SUMS.txt`, and `release-manifest.json`, preventing downgrades or incomplete-CI notifications. `/api/update/apply` and `/api/update/skip` reject remote LAN clients (`403 Forbidden`) and active downloads (`409 Conflict`).
-- **CircleCI optimized routing (`.circleci/`):** Feature branches run lightweight CI (adding `windows-compat` when Windows-sensitive files change), docs-only commits run `docs-only`, `main` application merges run concurrent Linux+Windows release builds + recoverable staged `latest` publishing, and `v*` tags promote verified commit artifacts cleanly.
-
-### Startup Update Discovery & Clickable Contact (`v0.1.4`)
-- **Non-blocking asynchronous background startup update discovery:** Removes the fixed ~1.2 s startup blocking cutoff in favor of non-blocking background discovery with bounded per-request timeouts (`PROTUBE_UPDATE_TIMEOUT_SECS`), exponential backoff retries, immediate exit cancellation, and a shared SQLite check cache (`PROTUBE_UPDATE_CACHE_TTL_SECS`, default `300` s).
-- **Safe interactive notification timing:** Displays upgrade prompts when idle at a clean prompt boundary without corrupting partially typed text or active download progress bars (with safe boundary fallback on Windows console hosts).
-- **Clickable OSC 8 terminal developer contact:** Renders `https://t.me/coder_chandan` as an OSC 8 hyperlink in compatible interactive terminals with plain-text URL fallback and strict `NO_COLOR`/`TERM=dumb`/non-TTY hygiene.
-- **Per-release CI changelog extraction:** Reads exact version sections from `CHANGELOG.md` during CircleCI manifest packaging.
+- **Non-blocking startup updater & shared cache (`updater.rs`, `tty_prompt.rs`):** Checks GitHub Releases asynchronously with `PROTUBE_UPDATE_TIMEOUT_SECS` (12 s), backoff retries, clean exit cancellation, and a 300-second shared SQLite cache (`PROTUBE_UPDATE_CACHE_TTL_SECS`). Unix uses async raw TTY wakeups without clobbering active typing; Windows uses `FallbackToStandardPrompt` at clean command boundaries. `/api/update/apply` and `/api/update/skip` reject remote LAN clients (`403 Forbidden`) and active downloads (`409 Conflict`).
+- **Clickable OSC 8 terminal contact (`ascii_art.rs`):** Emits OSC 8 hyperlinks for `https://t.me/coder_chandan` in interactive color-capable terminals and falls back cleanly to plain HTTPS URLs under `NO_COLOR`, `TERM=dumb`, or redirected output.
+- **CircleCI routing (`.circleci/`):** Feature branches run `lightweight-ci` (automatically adding `windows-compat` when installers or Windows-sensitive Rust modules change); docs-only commits run `docs-only`; `validation_only=true` runs `ci-tests`, `build-linux`, `build-windows` (with native Windows installer fixture tests), and `verify-artifacts`; `main` merges publish recoverable staged `latest` releases; `v*` tags promote verified commit artifacts cleanly.
 
 ---
 
@@ -153,12 +163,3 @@ sequenceDiagram
 - **Temporary Storage Quotas (`cleanup.rs`, `storage_coord.rs`, `queue.rs`):** Capacity enforcement uses cross-process SQLite leases, host disk-reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400 ms staging-directory polling to cancel over-budget downloads, rather than OS kernel block quotas (`cgroups` / `setrlimit`). Fast subprocess bursts can overshoot temporarily between scans before termination completes.
 - **Subprocess Network Isolation (`sandbox.rs`, `net_guard.rs`, `ytdlp.rs`):** Strong OS network namespace isolation (`StrictOs`) applies to Linux hosts with unprivileged user namespaces and Landlock ABI. On Windows (`ProxyCompatibility`) or when running under `BestEffort` compatibility fallback or `PROTUBE_DISABLE_YTDLP_PROXY=1`, external subprocesses are not kernel-confined to the proxy and can bypass application proxy variables.
 - **Filesystem TOCTOU (`path_guard.rs`):** Ancestor chains, targets, symlinks, and Windows reparse points are checked in Rust prior to tool execution, but external tools (`yt-dlp`, `ffmpeg`) open string paths rather than inherited directory file descriptors.
-
-
-## v0.1.4 installation and progress
-
-The end-user installation assistants verify a compatible release binary before invoking its local `--doctor --json` diagnostics. Explicit `build.sh` and `build.ps1` scripts retain source compilation. Installation and uninstallation preserve shared dependencies and user data.
-
-Streaming subprocess callbacks receive stdout and stderr. Download progress is forced for redirected subprocess output. Processing stages without reliable totals are displayed without percentages, and successful publication determines completed status. Private staging retains existing ownership, lock and storage coordination. Windows adds the Hidden attribute to application staging without clearing existing attributes.
-
-See [installation and release-candidate validation](INSTALLATION.md) for platform status, current dependency minima, package-manager limitations and native Windows verification gates.

@@ -347,6 +347,9 @@ where
             ]);
             if settings.embed_thumbnail && target_ext != "wav" {
                 args.push("--embed-thumbnail".into());
+                if target_ext == "m4a" {
+                    args.extend(["--ppa".into(), "EmbedThumbnail+ffmpeg_o:-f mp4".into()]);
+                }
             }
         }
         DownloadMediaType::Video | DownloadMediaType::Original => {

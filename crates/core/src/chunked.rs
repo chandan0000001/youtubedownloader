@@ -1611,6 +1611,7 @@ mod tests {
                 url: format!("http://127.0.0.1:{port}/ok1"),
                 filename: "slide_1.jpg".into(),
                 thumbnail: None,
+                estimated_bytes: None,
             },
             SocialMediaItem {
                 index: 2,
@@ -1618,6 +1619,7 @@ mod tests {
                 url: format!("http://127.0.0.1:{port}/missing"),
                 filename: "slide_2.mp4".into(),
                 thumbnail: None,
+                estimated_bytes: None,
             },
             SocialMediaItem {
                 index: 3,
@@ -1625,6 +1627,7 @@ mod tests {
                 url: format!("http://127.0.0.1:{port}/ok3"),
                 filename: "slide_3.jpg".into(),
                 thumbnail: None,
+                estimated_bytes: None,
             },
         ];
 

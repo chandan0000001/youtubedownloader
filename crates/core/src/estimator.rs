@@ -288,11 +288,20 @@ fn resolve_single_media_from_inspect(
             }
         },
         Some(InspectResult::Social { items, .. }) => {
-            let count = items.len().max(1) as u64;
-            (
-                count.saturating_mul(24 * 1024 * 1024),
-                SizeConfidence::Unknown,
-            )
+            let known_sum: u64 = items.iter().filter_map(|i| i.estimated_bytes).sum();
+            let unknown_count = items.iter().filter(|i| i.estimated_bytes.is_none()).count() as u64;
+            if known_sum > 0 && unknown_count == 0 {
+                (known_sum, SizeConfidence::Estimated)
+            } else if known_sum > 0 {
+                let est = known_sum.saturating_add(unknown_count.saturating_mul(24 * 1024 * 1024));
+                (est, SizeConfidence::Unknown)
+            } else {
+                let count = items.len().max(1) as u64;
+                (
+                    count.saturating_mul(24 * 1024 * 1024),
+                    SizeConfidence::Unknown,
+                )
+            }
         }
         _ => (fallback, SizeConfidence::Unknown),
     }

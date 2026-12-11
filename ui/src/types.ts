@@ -127,6 +127,7 @@ export interface SocialMediaItem {
   url: string;
   filename: string;
   thumbnail?: string | null;
+  estimated_bytes?: number | null;
 }
 
 export type InspectResult =

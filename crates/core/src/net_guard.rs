@@ -602,17 +602,27 @@ async fn handle_proxy_client<S: AsyncRead + AsyncWrite + Unpin + Send>(client: S
 
     let mut headers = Vec::new();
     let mut total_hdr_bytes = 0usize;
-    loop {
-        let mut line = String::new();
-        let read_n = reader.read_line(&mut line).await?;
-        total_hdr_bytes += read_n;
-        if read_n == 0 || line == "\r\n" || line == "\n" || total_hdr_bytes > 32 * 1024 {
-            break;
+    let header_read = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut line = String::new();
+            let read_n = reader.read_line(&mut line).await?;
+            total_hdr_bytes += read_n;
+            if read_n == 0 || line == "\r\n" || line == "\n" || total_hdr_bytes > 32 * 1024 {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:")
+            {
+                headers.push(line);
+            }
         }
-        let lower = line.to_ascii_lowercase();
-        if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:") {
-            headers.push(line);
-        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+    match header_read {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => bail!("Proxy request header timeout"),
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {

@@ -156,6 +156,9 @@ pub async fn run_interactive(
             if let Err(err) = execute_and_watch(&engine, req).await {
                 eprintln!("\x1b[31mError:\x1b[0m {err}\n");
             }
+        } else {
+            println!("  Cancelled — returning to URL entry.\n");
+            continue;
         }
 
         let again = Confirm::with_theme(&theme)
@@ -792,18 +795,76 @@ fn build_request_from_prompt(
             items,
             ..
         } => {
+            let platform_name = match source {
+                InputKind::Instagram => "Instagram",
+                InputKind::Twitter => "X (Twitter)",
+                _ => "Social Media",
+            };
+            let mut videos = 0usize;
+            let mut photos = 0usize;
+            let mut gifs = 0usize;
+            let mut other = 0usize;
+            for item in &items {
+                match item.kind.as_str() {
+                    "video" => videos += 1,
+                    "photo" => photos += 1,
+                    "gif" => gifs += 1,
+                    _ => other += 1,
+                }
+            }
+            let mut kind_parts = Vec::new();
+            if videos > 0 {
+                kind_parts.push(format!(
+                    "{videos} Video{}",
+                    if videos > 1 { "s" } else { "" }
+                ));
+            }
+            if photos > 0 {
+                kind_parts.push(format!(
+                    "{photos} Photo{}",
+                    if photos > 1 { "s" } else { "" }
+                ));
+            }
+            if gifs > 0 {
+                kind_parts.push(format!(
+                    "{gifs} Animated MP4{}",
+                    if gifs > 1 { "s" } else { "" }
+                ));
+            }
+            if other > 0 {
+                kind_parts.push(format!("{other} Media"));
+            }
+            let media_types_summary = if kind_parts.is_empty() {
+                "Media".to_string()
+            } else {
+                kind_parts.join(", ")
+            };
+            let known_sum: u64 = items.iter().filter_map(|i| i.estimated_bytes).sum();
+            let all_known = !items.is_empty() && items.iter().all(|i| i.estimated_bytes.is_some());
+            let est_display = if known_sum > 0 && all_known {
+                format!("~{}", format_bytes_human(known_sum))
+            } else if known_sum > 0 {
+                format!("~{}+ (partial)", format_bytes_human(known_sum))
+            } else {
+                "Unknown (determined during download)".to_string()
+            };
+
             println!();
             print_info_card(
                 "SOCIAL MEDIA DETECTED",
                 &[
-                    ("Title", title.clone()),
+                    ("Platform", platform_name.into()),
+                    ("Title / ID", title.clone()),
                     ("Author", author.unwrap_or_else(|| "Public".into())),
                     ("Items", format!("{} media item(s)", items.len())),
-                    ("Save Folder", preview_destination(settings, source)),
+                    ("Media Types", media_types_summary),
+                    ("Est. Size", est_display),
+                    ("Quality", "Best available source".into()),
+                    ("Destination", preview_destination(settings, source)),
                 ],
             );
             let proceed = Confirm::with_theme(theme)
-                .with_prompt("Download original quality now?")
+                .with_prompt("Download now?")
                 .default(true)
                 .interact()?;
             if !proceed {
@@ -821,8 +882,12 @@ fn build_request_from_prompt(
                 playlist_items: vec![],
                 delivery: DeliveryMode::SaveToPc,
                 output_dir: None,
-                estimated_media_bytes: None,
-                size_confidence: Some(SizeConfidence::Unknown),
+                estimated_media_bytes: if known_sum > 0 { Some(known_sum) } else { None },
+                size_confidence: Some(if all_known {
+                    SizeConfidence::Estimated
+                } else {
+                    SizeConfidence::Unknown
+                }),
             }))
         }
     }

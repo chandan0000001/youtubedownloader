@@ -11,6 +11,18 @@ use tokio::sync::watch;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024; // JSON metadata cap (8 MB)
 const MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
+const PIPE_DRAIN_AFTER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn drain_task_bounded<T>(mut handle: tokio::task::JoinHandle<T>, fallback: T) -> T {
+    match tokio::time::timeout(PIPE_DRAIN_AFTER_EXIT_TIMEOUT, &mut handle).await {
+        Ok(Ok(val)) => val,
+        Ok(Err(_)) => fallback,
+        Err(_) => {
+            handle.abort();
+            fallback
+        }
+    }
+}
 
 pub fn default_metadata_timeout() -> Duration {
     let secs = std::env::var("PROTUBE_METADATA_TIMEOUT_SECS")
@@ -226,12 +238,12 @@ pub async fn terminate_process_tree(child: &mut Child) {
             libc::kill(pgid, libc::SIGTERM);
         }
         let exited = tokio::time::timeout(Duration::from_millis(1500), child.wait()).await;
-        if exited.is_ok() {
-            return;
-        }
-        // Escalate to SIGKILL on entire process group
+        // Always sweep the entire process group (including bridge or child workers) with SIGKILL
         unsafe {
             libc::kill(pgid, libc::SIGKILL);
+        }
+        if exited.is_ok() {
+            return;
         }
         let _ = child.kill().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -297,8 +309,8 @@ pub async fn run_bounded_output_sandboxed(
             }
             _ = &mut sleep => {
                 terminate_process_tree(&mut child).await;
-                let _ = out_task.await;
-                let _ = err_task.await;
+                let _ = drain_task_bounded(out_task, Ok(String::new())).await;
+                let _ = drain_task_bounded(err_task, String::new()).await;
                 bail!("Subprocess timed out after {}s", timeout.as_secs());
             }
             _ = async {
@@ -309,8 +321,8 @@ pub async fn run_bounded_output_sandboxed(
             } => {
                 if cancel_rx.as_ref().is_some_and(|r| *r.borrow()) {
                     terminate_process_tree(&mut child).await;
-                    let _ = out_task.await;
-                    let _ = err_task.await;
+                    let _ = drain_task_bounded(out_task, Ok(String::new())).await;
+                    let _ = drain_task_bounded(err_task, String::new()).await;
                     bail!("Cancelled by user");
                 }
             }
@@ -322,8 +334,8 @@ pub async fn run_bounded_output_sandboxed(
             } => {
                 if shutdown_rx.as_ref().is_some_and(|r| *r.borrow()) {
                     terminate_process_tree(&mut child).await;
-                    let _ = out_task.await;
-                    let _ = err_task.await;
+                    let _ = drain_task_bounded(out_task, Ok(String::new())).await;
+                    let _ = drain_task_bounded(err_task, String::new()).await;
                     bail!("Aborted due to ProTube shutdown");
                 }
             }
@@ -331,8 +343,8 @@ pub async fn run_bounded_output_sandboxed(
     };
 
     let status = wait_res?;
-    let out_str = out_task.await.unwrap_or_else(|_| Ok(String::new()))?;
-    let err_str = err_task.await.unwrap_or_default();
+    let out_str = drain_task_bounded(out_task, Ok(String::new())).await?;
+    let err_str = drain_task_bounded(err_task, String::new()).await;
 
     if !status.success() {
         if crate::storage_coord::is_disk_full_message(&err_str) {
@@ -462,7 +474,13 @@ where
         }
     }
 
-    let status = child.wait().await.context("wait for subprocess")?;
+    let status = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(res) => res.context("wait for subprocess")?,
+        Err(_) => {
+            terminate_process_tree(&mut child).await;
+            bail!("Subprocess failed to exit after closing output streams");
+        }
+    };
     let stderr_text = err_tail.into_string_lossy();
     if !status.success() {
         if crate::storage_coord::is_disk_full_message(&stderr_text) {

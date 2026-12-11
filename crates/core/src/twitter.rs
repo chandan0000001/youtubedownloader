@@ -17,22 +17,92 @@ static X_STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 
+fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "avif"
+    )
+}
+
+fn infer_x_image_ext_and_orig_url(raw_url: &str) -> (String, String) {
+    if let Ok(mut parsed) = url::Url::parse(raw_url) {
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let query_format = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "format")
+            .map(|(_, v)| v.to_ascii_lowercase());
+        let path_ext = Path::new(parsed.path())
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        let ext = query_format
+            .or(path_ext)
+            .filter(|e| is_image_ext(e))
+            .unwrap_or_else(|| "jpg".to_string());
+
+        if host == "pbs.twimg.com" && parsed.path().starts_with("/media/") {
+            let mut pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .filter(|(k, _)| k != "name")
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            pairs.push(("name".into(), "orig".into()));
+            {
+                let mut q = parsed.query_pairs_mut();
+                q.clear();
+                for (k, v) in pairs {
+                    q.append_pair(&k, &v);
+                }
+            }
+            return (ext, parsed.to_string());
+        }
+        return (ext, raw_url.to_string());
+    }
+    ("jpg".into(), raw_url.to_string())
+}
+
+fn pick_best_fx_video_url(media: &Value) -> Option<&str> {
+    if let Some(formats) = media["formats"].as_array() {
+        let best_mp4 = formats
+            .iter()
+            .filter_map(|f| {
+                let u = f["url"].as_str()?;
+                let container = f["container"].as_str().unwrap_or("");
+                let is_mp4 = container.eq_ignore_ascii_case("mp4") || u.contains(".mp4");
+                if !is_mp4 {
+                    return None;
+                }
+                let bitrate = f["bitrate"].as_u64().unwrap_or(0);
+                Some((bitrate, u))
+            })
+            .max_by_key(|(b, _)| *b)
+            .map(|(_, u)| u);
+        if best_mp4.is_some() {
+            return best_mp4;
+        }
+    }
+    media["url"].as_str()
+}
+
 pub async fn inspect_twitter(url: &str, settings: &AppSettings) -> Result<InspectResult> {
     let _ = validate_and_classify_input(url)?;
     let _ = resolve_and_validate_url(url).await?;
 
-    if let Some(caps) = X_STATUS_RE.captures(url.trim()) {
+    let x_cap = X_STATUS_RE.captures(url.trim());
+    let tweet_id_opt = x_cap.as_ref().and_then(|c| c.get(2)).map(|m| m.as_str());
+
+    if let Some(caps) = x_cap {
         let user = caps.get(1).map(|m| m.as_str()).unwrap_or("i");
         let tweet_id = caps.get(2).map(|m| m.as_str()).unwrap_or("");
         if !tweet_id.is_empty() {
             let endpoints = [
                 (
-                    format!("https://api.vxtwitter.com/{user}/status/{tweet_id}"),
-                    true,
-                ),
-                (
                     format!("https://api.fxtwitter.com/{user}/status/{tweet_id}"),
                     false,
+                ),
+                (
+                    format!("https://api.vxtwitter.com/{user}/status/{tweet_id}"),
+                    true,
                 ),
                 (
                     format!("https://api.fixupx.com/{user}/status/{tweet_id}"),
@@ -75,24 +145,68 @@ pub async fn inspect_twitter(url: &str, settings: &AppSettings) -> Result<Inspec
     args.push(url.trim().to_string());
     let info = run_ytdlp_json(&args).await?;
 
-    let title = info["title"].as_str().unwrap_or("X Post").to_string();
-    let author = info["uploader"].as_str().map(ToString::to_string);
+    let title = info["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("X Post")
+        .to_string();
+    let author = info["uploader"]
+        .as_str()
+        .or_else(|| info["uploader_id"].as_str())
+        .map(ToString::to_string);
     let thumb = info["thumbnail"].as_str().map(ToString::to_string);
-    let direct_url = info["url"].as_str().unwrap_or(url.trim()).to_string();
+    let tid = tweet_id_opt.unwrap_or("post");
+
+    let mut items = Vec::new();
+    if let Some(entries) = info["entries"].as_array() {
+        for (i, entry) in entries.iter().enumerate() {
+            let direct = entry["url"]
+                .as_str()
+                .or_else(|| entry["webpage_url"].as_str())
+                .unwrap_or(url.trim());
+            let ext = entry["ext"].as_str().unwrap_or("mp4");
+            let vcodec = entry["vcodec"].as_str().unwrap_or("");
+            let is_photo = is_image_ext(ext) && (vcodec.is_empty() || vcodec == "none");
+            let kind = if is_photo { "photo" } else { "video" };
+            let est = entry["filesize"]
+                .as_u64()
+                .or_else(|| entry["filesize_approx"].as_u64());
+            items.push(SocialMediaItem {
+                index: i + 1,
+                kind: kind.into(),
+                url: direct.to_string(),
+                filename: format!("x_{tid}_{}.{ext}", i + 1),
+                thumbnail: entry["thumbnail"].as_str().map(ToString::to_string),
+                estimated_bytes: est,
+            });
+        }
+    }
+
+    if items.is_empty() {
+        let ext = info["ext"].as_str().unwrap_or("mp4");
+        let vcodec = info["vcodec"].as_str().unwrap_or("");
+        let is_photo = is_image_ext(ext) && (vcodec.is_empty() || vcodec == "none");
+        let direct_url = info["url"].as_str().unwrap_or(url.trim()).to_string();
+        let est = info["filesize"]
+            .as_u64()
+            .or_else(|| info["filesize_approx"].as_u64());
+        items.push(SocialMediaItem {
+            index: 1,
+            kind: if is_photo { "photo" } else { "video" }.into(),
+            url: direct_url,
+            filename: format!("{}.{ext}", sanitize_filename(&title)),
+            thumbnail: thumb.clone(),
+            estimated_bytes: est,
+        });
+    }
 
     Ok(InspectResult::Social {
         source: InputKind::Twitter,
         url: url.trim().to_string(),
-        title: title.clone(),
+        title,
         author,
-        thumbnail: thumb.clone(),
-        items: vec![SocialMediaItem {
-            index: 1,
-            kind: "video".into(),
-            url: direct_url,
-            filename: format!("{}.mp4", sanitize_filename(&title)),
-            thumbnail: thumb,
-        }],
+        thumbnail: thumb,
+        items,
     })
 }
 
@@ -114,7 +228,7 @@ fn parse_vxtwitter(
     let mut items = Vec::new();
     if let Some(arr) = data["media_extended"].as_array() {
         for (i, m) in arr.iter().enumerate() {
-            let Some(media_url) = m["url"].as_str() else {
+            let Some(media_url) = m["url"].as_str().filter(|u| !u.is_empty()) else {
                 continue;
             };
             let mtype = m["type"].as_str().unwrap_or("image");
@@ -123,29 +237,39 @@ fn parse_vxtwitter(
                 "gif" => "gif",
                 _ => "photo",
             };
-            let ext = if kind == "photo" { "jpg" } else { "mp4" };
+            let (ext, final_url) = if kind == "photo" {
+                infer_x_image_ext_and_orig_url(media_url)
+            } else {
+                ("mp4".to_string(), media_url.to_string())
+            };
             items.push(SocialMediaItem {
                 index: i + 1,
                 kind: kind.to_string(),
-                url: media_url.to_string(),
+                url: final_url,
                 filename: format!("x_{tweet_id}_{}.{ext}", i + 1),
                 thumbnail: m["thumbnail_url"].as_str().map(ToString::to_string),
+                estimated_bytes: m["size"].as_u64().or_else(|| m["filesize"].as_u64()),
             });
         }
     } else if let Some(urls) = data["mediaURLs"].as_array() {
         for (i, u) in urls.iter().enumerate() {
-            let Some(media_url) = u.as_str() else {
+            let Some(media_url) = u.as_str().filter(|u| !u.is_empty()) else {
                 continue;
             };
             let is_vid = media_url.contains(".mp4") || media_url.contains("/vid/");
             let kind = if is_vid { "video" } else { "photo" };
-            let ext = if is_vid { "mp4" } else { "jpg" };
+            let (ext, final_url) = if is_vid {
+                ("mp4".to_string(), media_url.to_string())
+            } else {
+                infer_x_image_ext_and_orig_url(media_url)
+            };
             items.push(SocialMediaItem {
                 index: i + 1,
                 kind: kind.into(),
-                url: media_url.to_string(),
+                url: final_url,
                 filename: format!("x_{tweet_id}_{}.{ext}", i + 1),
                 thumbnail: None,
+                estimated_bytes: None,
             });
         }
     }
@@ -179,22 +303,32 @@ fn parse_fxtwitter(
     let mut items = Vec::new();
     if let Some(all) = tweet["media"]["all"].as_array() {
         for (i, m) in all.iter().enumerate() {
-            let Some(media_url) = m["url"].as_str() else {
-                continue;
-            };
             let mtype = m["type"].as_str().unwrap_or("photo");
             let kind = match mtype {
                 "video" => "video",
                 "gif" => "gif",
                 _ => "photo",
             };
-            let ext = if kind == "photo" { "jpg" } else { "mp4" };
+            let media_url = if kind == "photo" {
+                m["url"].as_str()
+            } else {
+                pick_best_fx_video_url(m)
+            };
+            let Some(media_url) = media_url.filter(|u| !u.is_empty()) else {
+                continue;
+            };
+            let (ext, final_url) = if kind == "photo" {
+                infer_x_image_ext_and_orig_url(media_url)
+            } else {
+                ("mp4".to_string(), media_url.to_string())
+            };
             items.push(SocialMediaItem {
                 index: i + 1,
                 kind: kind.into(),
-                url: media_url.to_string(),
+                url: final_url,
                 filename: format!("x_{tweet_id}_{}.{ext}", i + 1),
                 thumbnail: m["thumbnail_url"].as_str().map(ToString::to_string),
+                estimated_bytes: m["size"].as_u64().or_else(|| m["filesize"].as_u64()),
             });
         }
     }
@@ -381,5 +515,38 @@ mod tests {
             split_stem_ext("x_post.webm"),
             ("x_post".into(), "webm".into())
         );
+
+        let (png_ext, orig_url) = infer_x_image_ext_and_orig_url(
+            "https://pbs.twimg.com/media/AbCdEf?format=png&name=large",
+        );
+        assert_eq!(png_ext, "png");
+        assert!(orig_url.contains("name=orig"));
+
+        let fx_multi_bitrate = json!({
+            "tweet": {
+                "author": { "screen_name": "hd_user" },
+                "text": "Multi bitrate",
+                "media": {
+                    "all": [
+                        {
+                            "type": "video",
+                            "url": "https://video.twimg.com/low.mp4",
+                            "formats": [
+                                { "container": "mp4", "bitrate": 832000, "url": "https://video.twimg.com/low.mp4" },
+                                { "container": "mp4", "bitrate": 2176000, "url": "https://video.twimg.com/hd1080.mp4" }
+                            ]
+                        },
+                        {
+                            "type": "gif",
+                            "url": "https://video.twimg.com/tweet_video/loop.mp4"
+                        }
+                    ]
+                }
+            }
+        });
+        let (_, _, hd_items) = parse_fxtwitter(&fx_multi_bitrate, "777").unwrap();
+        assert_eq!(hd_items[0].url, "https://video.twimg.com/hd1080.mp4");
+        assert_eq!(hd_items[1].kind, "gif");
+        assert!(hd_items[1].filename.ends_with(".mp4"));
     }
 }

@@ -62,6 +62,8 @@ pub struct SocialMediaItem {
     pub url: String,
     pub filename: String,
     pub thumbnail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

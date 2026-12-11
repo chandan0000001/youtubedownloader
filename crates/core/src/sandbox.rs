@@ -533,14 +533,71 @@ mod linux {
         Ok(())
     }
 
+    /// Close all inherited descriptors in the forked bridge child except `keep_fd` and rebind
+    /// stdin/stdout/stderr to `/dev/null`. Must remain strictly async-signal-safe (zero heap allocs).
+    /// Closing everything prevents holding Rust's internal `Command::spawn` O_CLOEXEC error pipe
+    /// or parent `stdout`/`stderr` pipes open (which otherwise deadlocks `Command::spawn` in `recv`).
+    unsafe fn detach_bridge_fds(keep_fd: i32) {
+        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        if devnull >= 0 {
+            let _ = libc::dup2(devnull, libc::STDIN_FILENO);
+            let _ = libc::dup2(devnull, libc::STDOUT_FILENO);
+            let _ = libc::dup2(devnull, libc::STDERR_FILENO);
+            if devnull > 2 {
+                libc::close(devnull);
+            }
+        } else {
+            libc::close(libc::STDIN_FILENO);
+            libc::close(libc::STDOUT_FILENO);
+            libc::close(libc::STDERR_FILENO);
+        }
+
+        let mut ranged = true;
+        if keep_fd > 3
+            && libc::syscall(
+                libc::SYS_close_range,
+                3usize,
+                (keep_fd - 1) as usize,
+                0usize,
+            ) != 0
+        {
+            ranged = false;
+        }
+        if ranged {
+            let start = if keep_fd >= 3 {
+                (keep_fd + 1) as usize
+            } else {
+                3usize
+            };
+            if libc::syscall(libc::SYS_close_range, start, u32::MAX as usize, 0usize) != 0 {
+                ranged = false;
+            }
+        }
+
+        if !ranged {
+            let mut rl: libc::rlimit = std::mem::zeroed();
+            let max_fd = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) == 0 {
+                (rl.rlim_cur as i32).clamp(256, 65536)
+            } else {
+                4096
+            };
+            for fd in 3..max_fd {
+                if fd != keep_fd {
+                    libc::close(fd);
+                }
+            }
+        }
+    }
+
     /// Spawn a child relay inside the same isolated network namespace & process group that
     /// forwards `127.0.0.1:18080` to the host's AF_UNIX SSRF proxy socket. Dies automatically
-    /// via `PR_SET_PDEATHSIG` when the exec'd subprocess terminates.
+    /// via `PR_SET_PDEATHSIG` (and parent-PID watchdog) when the exec'd subprocess terminates.
     fn spawn_loopback_to_unix_bridge(sock_cstr: &CString) -> std::io::Result<()> {
         let mut pipefd = [0i32; 2];
         if unsafe { libc::pipe2(pipefd.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let parent_pid = unsafe { libc::getpid() };
 
         let bridge_pid = unsafe { libc::fork() };
         if bridge_pid < 0 {
@@ -557,7 +614,13 @@ mod linux {
             unsafe {
                 libc::close(pipefd[0]);
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                run_async_signal_safe_tcp_to_unix_relay(sock_cstr, pipefd[1]);
+                // Guard against the classic fork->prctl race where parent exits before prctl runs
+                if libc::getppid() != parent_pid {
+                    libc::close(pipefd[1]);
+                    libc::_exit(1);
+                }
+                detach_bridge_fds(pipefd[1]);
+                run_async_signal_safe_tcp_to_unix_relay(sock_cstr, pipefd[1], parent_pid);
                 libc::_exit(0);
             }
         }
@@ -581,7 +644,11 @@ mod linux {
         }
     }
 
-    unsafe fn run_async_signal_safe_tcp_to_unix_relay(sock_cstr: &CString, ready_fd: i32) {
+    unsafe fn run_async_signal_safe_tcp_to_unix_relay(
+        sock_cstr: &CString,
+        ready_fd: i32,
+        parent_pid: libc::pid_t,
+    ) {
         let srv = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0);
         if srv < 0 {
             libc::close(ready_fd);
@@ -625,8 +692,15 @@ mod linux {
         struct Pair {
             c_fd: i32,
             u_fd: i32,
+            c_eof: bool,
+            u_eof: bool,
         }
-        let mut pairs = [Pair { c_fd: -1, u_fd: -1 }; MAX_PAIRS];
+        let mut pairs = [Pair {
+            c_fd: -1,
+            u_fd: -1,
+            c_eof: false,
+            u_eof: false,
+        }; MAX_PAIRS];
         let mut fds = [libc::pollfd {
             fd: -1,
             events: 0,
@@ -635,6 +709,9 @@ mod linux {
         let mut buf = [0u8; 8192];
 
         loop {
+            if libc::getppid() != parent_pid {
+                break;
+            }
             let mut nfds = 0usize;
             fds[nfds] = libc::pollfd {
                 fd: srv,
@@ -646,25 +723,29 @@ mod linux {
             let mut pair_map = [usize::MAX; 1 + MAX_PAIRS * 2];
             for (idx, p) in pairs.iter().enumerate() {
                 if p.c_fd >= 0 && p.u_fd >= 0 {
-                    fds[nfds] = libc::pollfd {
-                        fd: p.c_fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    pair_map[nfds] = idx;
-                    nfds += 1;
+                    if !p.c_eof {
+                        fds[nfds] = libc::pollfd {
+                            fd: p.c_fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        pair_map[nfds] = idx;
+                        nfds += 1;
+                    }
 
-                    fds[nfds] = libc::pollfd {
-                        fd: p.u_fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    pair_map[nfds] = idx;
-                    nfds += 1;
+                    if !p.u_eof {
+                        fds[nfds] = libc::pollfd {
+                            fd: p.u_fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        pair_map[nfds] = idx;
+                        nfds += 1;
+                    }
                 }
             }
 
-            let pr = libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, 5000);
+            let pr = libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, 1000);
             if pr < 0 {
                 if *libc::__errno_location() == libc::EINTR {
                     continue;
@@ -687,7 +768,12 @@ mod linux {
                         continue;
                     }
                     if let Some(slot) = pairs.iter_mut().find(|p| p.c_fd < 0) {
-                        *slot = Pair { c_fd, u_fd };
+                        *slot = Pair {
+                            c_fd,
+                            u_fd,
+                            c_eof: false,
+                            u_eof: false,
+                        };
                     } else {
                         libc::close(c_fd);
                         libc::close(u_fd);
@@ -708,15 +794,41 @@ mod linux {
                 if p.c_fd < 0 || p.u_fd < 0 {
                     continue;
                 }
-                let (src, dst) = if fds[i].fd == p.c_fd {
+                let from_client = fds[i].fd == p.c_fd;
+                let (src, dst) = if from_client {
                     (p.c_fd, p.u_fd)
                 } else {
                     (p.u_fd, p.c_fd)
                 };
 
-                if (rev & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+                if (rev & libc::POLLERR) != 0 && (rev & libc::POLLIN) == 0 {
+                    libc::close(p.c_fd);
+                    libc::close(p.u_fd);
+                    p.c_fd = -1;
+                    p.u_fd = -1;
+                    continue;
+                }
+
+                if (rev & (libc::POLLIN | libc::POLLHUP)) != 0 {
                     let n = libc::read(src, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
-                    if n <= 0 {
+                    if n == 0 {
+                        if from_client {
+                            p.c_eof = true;
+                        } else {
+                            p.u_eof = true;
+                        }
+                        let _ = libc::shutdown(dst, libc::SHUT_WR);
+                        if p.c_eof && p.u_eof {
+                            libc::close(p.c_fd);
+                            libc::close(p.u_fd);
+                            p.c_fd = -1;
+                            p.u_fd = -1;
+                        }
+                    } else if n < 0 {
+                        let err = *libc::__errno_location();
+                        if err == libc::EINTR || err == libc::EAGAIN {
+                            continue;
+                        }
                         libc::close(p.c_fd);
                         libc::close(p.u_fd);
                         p.c_fd = -1;
@@ -747,6 +859,17 @@ mod linux {
                 }
             }
         }
+        for p in &mut pairs {
+            if p.c_fd >= 0 {
+                libc::close(p.c_fd);
+                p.c_fd = -1;
+            }
+            if p.u_fd >= 0 {
+                libc::close(p.u_fd);
+                p.u_fd = -1;
+            }
+        }
+        libc::close(srv);
     }
 
     unsafe fn connect_unix_cstr(sock_cstr: &CString) -> i32 {
@@ -875,6 +998,77 @@ mod tests {
         );
         assert!(allowed_file.exists());
         assert!(!forbidden_file.exists());
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn test_strict_netns_large_stdout_and_timeout_no_fd_deadlock() {
+        use std::time::Duration;
+        let caps = probe_sandbox_capabilities();
+        if caps.hard_os_net_isolation_for_downloads != IsolationTier::StrictOs {
+            return;
+        }
+        let proxy = crate::net_guard::SsrfConnectProxy::start_with_unix_bridge()
+            .await
+            .unwrap();
+        let sock = proxy.unix_socket_path().unwrap().to_path_buf();
+        let tmp = std::env::temp_dir().join(format!("protube_fd_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Emit >256 KB (>64 KB pipe buffer) while bridge is running in the same netns/pgid.
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "python3 -c 'import sys; sys.stdout.write(\"{\\\"payload\\\":\\\"\" + \"A\"*262144 + \"\\\"}\")'",
+        ]);
+        let spec = SubprocessSandboxSpec {
+            profile: SandboxProfile::NetworkProxyOnly {
+                unix_bridge_path: sock.clone(),
+            },
+            stage_dir: tmp.clone(),
+            readonly_paths: vec![],
+            mode: IsolationMode::Strict,
+        };
+        let (out, _err) = crate::process::run_bounded_output_sandboxed(
+            cmd,
+            Duration::from_secs(10),
+            None,
+            None,
+            Some(&spec),
+        )
+        .await
+        .expect(
+            "Large stdout with strict bridge must complete without Command::spawn/pipe deadlock",
+        );
+        assert!(out.len() > 262144);
+
+        // Also ensure a stalled child inside strict netns times out promptly and cleans up pgid.
+        let mut stall_cmd = Command::new("sh");
+        stall_cmd.args(["-c", "sleep 30"]);
+        let stall_spec = SubprocessSandboxSpec {
+            profile: SandboxProfile::NetworkProxyOnly {
+                unix_bridge_path: sock,
+            },
+            stage_dir: tmp.clone(),
+            readonly_paths: vec![],
+            mode: IsolationMode::Strict,
+        };
+        let t0 = std::time::Instant::now();
+        let stall_res = crate::process::run_bounded_output_sandboxed(
+            stall_cmd,
+            Duration::from_millis(300),
+            None,
+            None,
+            Some(&stall_spec),
+        )
+        .await;
+        assert!(stall_res.is_err());
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "Timeout should fire promptly even with strict bridge running"
+        );
 
         std::fs::remove_dir_all(&tmp).ok();
     }

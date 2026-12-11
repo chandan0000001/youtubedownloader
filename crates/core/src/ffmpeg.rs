@@ -113,6 +113,9 @@ pub async fn embed_audio_metadata(
             args.extend(["-metadata".into(), format!("artist={a}")]);
         }
     }
+    if ext_lower == "m4a" {
+        args.extend(["-f".into(), "mp4".into()]);
+    }
     args.push(tmp_out.to_string_lossy().to_string());
 
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();

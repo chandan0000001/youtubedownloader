@@ -936,7 +936,23 @@ export default function App() {
             )}
 
             {/* SOCIAL RESULT (INSTAGRAM / X) */}
-            {result?.kind === "social" && (
+            {result?.kind === "social" && (() => {
+              const knownBytes = result.items.reduce(
+                (acc, it) => acc + (it.estimated_bytes ?? 0),
+                0
+              );
+              const allKnown =
+                result.items.length > 0 &&
+                result.items.every((it) => typeof it.estimated_bytes === "number" && it.estimated_bytes > 0);
+              const destFolderLabel =
+                delivery === "send_to_device"
+                  ? "Device delivery (browser / ZIP)"
+                  : `${settings?.output_dir || "Downloads/ProDownloader"}${
+                      settings?.organize_by_platform
+                        ? `/${result.source === "instagram" ? "Instagram" : "X"}`
+                        : ""
+                    }`;
+              return (
               <div className="studio-panel p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row gap-4">
                   {result.thumbnail && (
@@ -954,42 +970,69 @@ export default function App() {
                     <h2 className="text-base font-semibold text-white">
                       {result.title}
                     </h2>
-                    {result.author && (
-                      <p className="text-xs text-zinc-400">@{result.author}</p>
-                    )}
+                    <p className="text-xs text-zinc-400">
+                      {result.author ? `@${result.author}` : "Public"} · Quality: Best available source
+                    </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {result.items.map((item) => (
-                    <span
-                      key={item.index}
-                      className="text-xs px-2.5 py-1 rounded-lg bg-zinc-950 border border-white/10 text-zinc-300"
-                    >
-                      #{item.index} {item.kind.toUpperCase()}
-                    </span>
-                  ))}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
+                    <div className="text-zinc-500 text-[10px] uppercase">Media Items</div>
+                    <div className="text-zinc-200 font-medium mt-0.5">
+                      {result.items.map((it) => `#${it.index} ${it.kind === "gif" ? "MP4 ANIM" : it.kind.toUpperCase()}`).join(" · ")}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
+                    <div className="text-zinc-500 text-[10px] uppercase">Estimated Size</div>
+                    <div className="text-zinc-200 font-medium mt-0.5">
+                      {knownBytes > 0
+                        ? `~${formatBytes(knownBytes)}${allKnown ? "" : "+"}`
+                        : "Unknown until download"}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 min-w-0">
+                    <div className="text-zinc-500 text-[10px] uppercase">Destination</div>
+                    <div className="text-zinc-200 font-medium mt-0.5 truncate" title={destFolderLabel}>
+                      {destFolderLabel}
+                    </div>
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    queueAndSwitch({
-                      url: result.url,
-                      title: result.title,
-                      source: result.source,
-                      media_type: "original",
-                      format: "original",
-                      delivery,
-                    })
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-lilac-600 hover:bg-lilac-500 text-sm font-medium text-white transition cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  Download Original Quality
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      queueAndSwitch({
+                        url: result.url,
+                        title: result.title,
+                        source: result.source,
+                        media_type: "original",
+                        format: "original",
+                        delivery,
+                        estimated_media_bytes: knownBytes > 0 ? knownBytes : null,
+                        size_confidence: allKnown ? "estimated" : "unknown",
+                      })
+                    }
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-lilac-600 hover:bg-lilac-500 text-sm font-medium text-white transition cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResult(null);
+                      setPreflight(null);
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-white/10 hover:bg-white/5 text-sm text-zinc-300 transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
-            )}
+              );
+            })()}
 
           </div>
         )}

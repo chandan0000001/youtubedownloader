@@ -449,20 +449,32 @@ fn build_default_req_from_inspect(
             title,
             items,
             ..
-        } => DownloadRequest {
-            url: url.clone(),
-            title: Some(title.clone()),
-            source: *source,
-            media_type: DownloadMediaType::Original,
-            format: "original".into(),
-            quality: None,
-            playlist_indices: vec![],
-            playlist_title: None,
-            playlist_items: vec![],
-            delivery: DeliveryMode::SaveToPc,
-            output_dir: None,
-            estimated_media_bytes: Some((items.len().max(1) as u64) * 24 * 1024 * 1024),
-            size_confidence: Some(models::SizeConfidence::Unknown),
-        },
+        } => {
+            let known_sum: u64 = items.iter().filter_map(|i| i.estimated_bytes).sum();
+            let all_known = !items.is_empty() && items.iter().all(|i| i.estimated_bytes.is_some());
+            DownloadRequest {
+                url: url.clone(),
+                title: Some(title.clone()),
+                source: *source,
+                media_type: DownloadMediaType::Original,
+                format: "original".into(),
+                quality: None,
+                playlist_indices: vec![],
+                playlist_title: None,
+                playlist_items: vec![],
+                delivery: DeliveryMode::SaveToPc,
+                output_dir: None,
+                estimated_media_bytes: if known_sum > 0 {
+                    Some(known_sum)
+                } else {
+                    Some((items.len().max(1) as u64) * 24 * 1024 * 1024)
+                },
+                size_confidence: Some(if all_known {
+                    models::SizeConfidence::Estimated
+                } else {
+                    models::SizeConfidence::Unknown
+                }),
+            }
+        }
     }
 }

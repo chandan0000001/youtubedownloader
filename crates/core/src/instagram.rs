@@ -7,12 +7,11 @@ use regex::Regex;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::chunked::download_direct_social_items;
 use crate::detector::{sanitize_filename, validate_and_classify_input};
 use crate::models::{AppSettings, BatchDownloadOutcome, InputKind, InspectResult, SocialMediaItem};
 use crate::net_guard::{fetch_validated_text, resolve_and_validate_url};
-use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
-use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
+use crate::path_guard::ensure_directory_ready;
+use crate::ytdlp::{apply_cookie_args, run_ytdlp_json, YtDlpProgress};
 
 static IG_POST_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)instagram\.com/(reel|reels|p|tv)/([a-zA-Z0-9_-]+)").expect("valid regex")
@@ -202,6 +201,30 @@ pub async fn download_instagram<F>(
     settings: &AppSettings,
     cancel_rx: watch::Receiver<bool>,
     shutdown_rx: watch::Receiver<bool>,
+    on_progress: F,
+) -> Result<BatchDownloadOutcome>
+where
+    F: FnMut(YtDlpProgress),
+{
+    download_instagram_staged(
+        url,
+        dest_dir,
+        None,
+        settings,
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn download_instagram_staged<F>(
+    url: &str,
+    dest_dir: &Path,
+    staging_root: Option<&Path>,
+    settings: &AppSettings,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     mut on_progress: F,
 ) -> Result<BatchDownloadOutcome>
 where
@@ -209,7 +232,7 @@ where
 {
     let _ = validate_and_classify_input(url)?;
     let _ = resolve_and_validate_url(url).await?;
-    std::fs::create_dir_all(dest_dir)?;
+    ensure_directory_ready(dest_dir)?;
 
     if let Some(caps) = IG_POST_RE.captures(url.trim()) {
         let kind = caps.get(1).map(|m| m.as_str()).unwrap_or("p");
@@ -217,9 +240,10 @@ where
         if !shortcode.is_empty() {
             if let Ok(items) = extract_via_embed(shortcode, kind).await {
                 if !items.is_empty() {
-                    let outcome = download_direct_social_items(
+                    let outcome = crate::chunked::download_direct_social_items_in_stage(
                         &items,
                         dest_dir,
+                        staging_root,
                         cancel_rx.clone(),
                         shutdown_rx.clone(),
                         &mut on_progress,
@@ -233,8 +257,9 @@ where
         }
     }
 
-    let stage_dir = dest_dir.join(format!(".protube_ig_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&stage_dir)?;
+    let stage_base = staging_root.unwrap_or(dest_dir);
+    let raw_stage_dir = stage_base.join(format!("ig_{}", uuid::Uuid::new_v4().simple()));
+    let stage_dir = crate::path_guard::ensure_private_staging_dir(&raw_stage_dir)?;
     let out_tmpl = stage_dir.join("ig_%(id)s_%(autonumber)s.%(ext)s");
     let mut args = vec![
         "--concurrent-fragments".into(),
@@ -247,7 +272,17 @@ where
     apply_cookie_args(&mut args, settings);
     args.push(url.to_string());
 
-    let res = run_ytdlp_download(&args, &stage_dir, cancel_rx, shutdown_rx, on_progress).await;
+    let ro_paths = crate::ytdlp::cookie_readonly_paths(settings);
+    let res = crate::ytdlp::run_ytdlp_download_sandboxed(
+        &args,
+        &stage_dir,
+        settings.isolation_mode,
+        ro_paths,
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await;
     if let Err(e) = res {
         std::fs::remove_dir_all(&stage_dir).ok();
         return Err(e);
@@ -263,11 +298,13 @@ where
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "ig_media.mp4".into());
             let (stem, ext) = split_stem_ext(&fname);
-            let target = reserve_unique_file_path(dest_dir, &stem, &ext)?;
-            if std::fs::rename(&p, &target).is_err() {
-                std::fs::copy(&p, &target)?;
+            match crate::path_guard::publish_staged_file(&p, dest_dir, &stem, &ext) {
+                Ok(target) => moved.push(target),
+                Err(err) => {
+                    std::fs::remove_dir_all(&stage_dir).ok();
+                    return Err(err);
+                }
             }
-            moved.push(target);
         }
     }
     std::fs::remove_dir_all(&stage_dir).ok();

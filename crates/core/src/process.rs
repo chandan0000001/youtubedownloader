@@ -250,16 +250,32 @@ pub async fn terminate_process_tree(child: &mut Child) {
     }
 }
 
-/// Execute a short-lived command (e.g. metadata extraction or ffprobe) with concurrent
-/// bounded stdout/stderr consumption, timeout, and cancellation + shutdown support.
 pub async fn run_bounded_output(
+    cmd: Command,
+    timeout: Duration,
+    cancel_rx: Option<watch::Receiver<bool>>,
+    shutdown_rx: Option<watch::Receiver<bool>>,
+) -> Result<(String, String)> {
+    run_bounded_output_sandboxed(cmd, timeout, cancel_rx, shutdown_rx, None).await
+}
+
+/// Execute a short-lived command (e.g. metadata extraction or ffprobe) with optional OS sandbox,
+/// concurrent bounded stdout/stderr consumption, timeout, and cancellation + shutdown support.
+pub async fn run_bounded_output_sandboxed(
     mut cmd: Command,
     timeout: Duration,
     mut cancel_rx: Option<watch::Receiver<bool>>,
     mut shutdown_rx: Option<watch::Receiver<bool>>,
+    sandbox: Option<&crate::sandbox::SubprocessSandboxSpec>,
 ) -> Result<(String, String)> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    configure_isolated_command(&mut cmd);
+    if let Some(spec) = sandbox {
+        cmd.kill_on_drop(true);
+        let prog = Path::new(cmd.as_std().get_program()).to_path_buf();
+        crate::sandbox::configure_sandboxed_command(&mut cmd, spec, Some(&prog))?;
+    } else {
+        configure_isolated_command(&mut cmd);
+    }
 
     let mut child = cmd.spawn().context("failed to spawn subprocess")?;
     #[cfg(windows)]
@@ -319,6 +335,13 @@ pub async fn run_bounded_output(
     let err_str = err_task.await.unwrap_or_default();
 
     if !status.success() {
+        if crate::storage_coord::is_disk_full_message(&err_str) {
+            bail!(
+                "No space left on device ({}): {}",
+                status,
+                last_non_empty_line(&err_str)
+            );
+        }
         bail!(
             "Subprocess exited with {}: {}",
             status,
@@ -329,13 +352,35 @@ pub async fn run_bounded_output(
     Ok((out_str, err_str))
 }
 
+pub async fn run_streaming_lines<F>(
+    cmd: Command,
+    inactivity_timeout: Duration,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    on_stdout_line: F,
+) -> Result<String>
+where
+    F: FnMut(&str),
+{
+    run_streaming_lines_sandboxed(
+        cmd,
+        inactivity_timeout,
+        cancel_rx,
+        shutdown_rx,
+        None,
+        on_stdout_line,
+    )
+    .await
+}
+
 /// Execute a long-running streaming command (like `yt-dlp` downloads) consuming stdout lines
 /// and bounded stderr concurrently, resetting an inactivity watchdog on every line emitted.
-pub async fn run_streaming_lines<F>(
+pub async fn run_streaming_lines_sandboxed<F>(
     mut cmd: Command,
     inactivity_timeout: Duration,
     mut cancel_rx: watch::Receiver<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
+    sandbox: Option<&crate::sandbox::SubprocessSandboxSpec>,
     mut on_stdout_line: F,
 ) -> Result<String>
 where
@@ -349,7 +394,13 @@ where
     }
 
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    configure_isolated_command(&mut cmd);
+    if let Some(spec) = sandbox {
+        cmd.kill_on_drop(true);
+        let prog = Path::new(cmd.as_std().get_program()).to_path_buf();
+        crate::sandbox::configure_sandboxed_command(&mut cmd, spec, Some(&prog))?;
+    } else {
+        configure_isolated_command(&mut cmd);
+    }
 
     let mut child = cmd.spawn().context("failed to spawn subprocess")?;
     #[cfg(windows)]
@@ -414,6 +465,12 @@ where
     let status = child.wait().await.context("wait for subprocess")?;
     let stderr_text = err_tail.into_string_lossy();
     if !status.success() {
+        if crate::storage_coord::is_disk_full_message(&stderr_text) {
+            bail!(
+                "No space left on device: {}",
+                last_non_empty_line(&stderr_text)
+            );
+        }
         bail!("{}", last_non_empty_line(&stderr_text));
     }
     Ok(stderr_text)

@@ -12,7 +12,7 @@ use crate::models::{
 };
 use crate::net_guard::resolve_and_validate_url;
 use crate::path_guard::resolve_contained_subdir;
-use crate::youtube::{default_audio_options, download_youtube_media};
+use crate::youtube::default_audio_options;
 use crate::ytdlp::{apply_cookie_args, run_ytdlp_json};
 
 pub async fn inspect_playlist(url: &str, settings: &AppSettings) -> Result<InspectResult> {
@@ -147,11 +147,45 @@ pub async fn download_playlist_items<F>(
 where
     F: Fn(PlaylistProgress) + Send + Sync + 'static,
 {
+    download_playlist_items_staged(
+        playlist_title,
+        items,
+        media_type,
+        format,
+        quality,
+        base_dest_dir,
+        None,
+        settings,
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_playlist_items_staged<F>(
+    playlist_title: &str,
+    items: Vec<PlaylistItem>,
+    media_type: DownloadMediaType,
+    format: &str,
+    quality: Option<&str>,
+    base_dest_dir: &Path,
+    staging_root: Option<&Path>,
+    settings: &AppSettings,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    on_progress: F,
+) -> Result<BatchDownloadOutcome>
+where
+    F: Fn(PlaylistProgress) + Send + Sync + 'static,
+{
     if items.is_empty() {
         bail!("No playlist items selected");
     }
 
     let playlist_dir = resolve_contained_subdir(base_dest_dir, playlist_title)?;
+    let stage_root_owned = staging_root.map(Path::to_path_buf);
 
     let concurrency = settings.max_concurrent_jobs.clamp(1, 4);
     let total = items.len();
@@ -168,19 +202,21 @@ where
         on_progress,
         move |item, cancel_clone, shutdown_clone, mut cb_item| {
             let item_dir = playlist_dir.clone();
+            let item_stage = stage_root_owned.clone();
             let fmt = fmt.clone();
             let qual = qual.clone();
             let cfg = cfg.clone();
             let prefix = format!("{:0width$} - ", item.index, width = pad_width);
 
             async move {
-                download_youtube_media(
+                crate::youtube::download_youtube_media_staged(
                     &item.url,
                     Some(&item.title),
                     media_type,
                     &fmt,
                     qual.as_deref(),
                     &item_dir,
+                    item_stage.as_deref(),
                     Some(&prefix),
                     &cfg,
                     cancel_clone,

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -6,7 +6,18 @@ use anyhow::{bail, Result};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-use crate::process::{run_bounded_output, run_streaming_lines};
+use crate::models::IsolationMode;
+use crate::process::{run_bounded_output_sandboxed, run_streaming_lines_sandboxed};
+use crate::sandbox::{SandboxProfile, SubprocessSandboxSpec};
+
+fn airgapped_spec(stage_dir: &Path, readonly: Vec<PathBuf>) -> SubprocessSandboxSpec {
+    SubprocessSandboxSpec {
+        profile: SandboxProfile::AirgappedMediaTool,
+        stage_dir: stage_dir.to_path_buf(),
+        readonly_paths: readonly,
+        mode: IsolationMode::Auto,
+    }
+}
 
 pub async fn check_ffmpeg_available() -> bool {
     Command::new("ffmpeg")
@@ -20,6 +31,16 @@ pub async fn check_ffmpeg_available() -> bool {
 }
 
 pub async fn run_ffmpeg(args: &[&str]) -> Result<String> {
+    let scratch = crate::paths::protube_temp_dir().join("ffmpeg_scratch");
+    std::fs::create_dir_all(&scratch).ok();
+    run_ffmpeg_in_stage(args, &scratch, Vec::new()).await
+}
+
+pub async fn run_ffmpeg_in_stage(
+    args: &[&str],
+    stage_dir: &Path,
+    readonly: Vec<PathBuf>,
+) -> Result<String> {
     let mut cmd = Command::new("ffmpeg");
     cmd.arg("-y")
         .arg("-hide_banner")
@@ -27,12 +48,14 @@ pub async fn run_ffmpeg(args: &[&str]) -> Result<String> {
         .arg("error")
         .args(args);
 
-    let (stdout, _stderr) = run_bounded_output(cmd, Duration::from_secs(300), None, None)
-        .await
-        .map_err(|e| {
-            let msg = e.to_string();
-            anyhow::anyhow!("ffmpeg failed: {msg}")
-        })?;
+    let spec = airgapped_spec(stage_dir, readonly);
+    let (stdout, _stderr) =
+        run_bounded_output_sandboxed(cmd, Duration::from_secs(300), None, None, Some(&spec))
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                anyhow::anyhow!("ffmpeg failed: {msg}")
+            })?;
     Ok(stdout)
 }
 
@@ -93,13 +116,27 @@ pub async fn embed_audio_metadata(
     args.push(tmp_out.to_string_lossy().to_string());
 
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    if run_ffmpeg(&arg_refs).await.is_ok() && tmp_out.exists() {
-        if let Err(e) = std::fs::rename(&tmp_out, input_file) {
-            std::fs::remove_file(&tmp_out).ok();
-            bail!("failed to finalize tagged audio file: {e}");
+    let stage_dir = input_file.parent().unwrap_or_else(|| Path::new("."));
+    let mut ro = vec![input_file.to_path_buf()];
+    if let Some(thumb) = thumbnail_path.filter(|p| p.exists()) {
+        ro.push(thumb.to_path_buf());
+    }
+    match run_ffmpeg_in_stage(&arg_refs, stage_dir, ro).await {
+        Ok(_) if tmp_out.exists() => {
+            if let Err(e) = std::fs::rename(&tmp_out, input_file) {
+                std::fs::remove_file(&tmp_out).ok();
+                bail!("failed to finalize tagged audio file: {e}");
+            }
         }
-    } else {
-        std::fs::remove_file(&tmp_out).ok();
+        Ok(_) => {
+            std::fs::remove_file(&tmp_out).ok();
+        }
+        Err(e) => {
+            std::fs::remove_file(&tmp_out).ok();
+            if crate::storage_coord::is_disk_full_anyhow(&e) {
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }
@@ -166,11 +203,22 @@ pub async fn merge_video_and_audio(
 
     cmd.args(["-movflags", "+faststart"]).arg(output_path);
 
-    run_streaming_lines(
+    let stage_dir = output_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut ro = vec![video_path.to_path_buf(), audio_path.to_path_buf()];
+    if let Some(p) = video_path.parent() {
+        ro.push(p.to_path_buf());
+    }
+    if let Some(p) = audio_path.parent() {
+        ro.push(p.to_path_buf());
+    }
+    let spec = airgapped_spec(stage_dir, ro);
+
+    run_streaming_lines_sandboxed(
         cmd,
         Duration::from_secs(600),
         cancel_rx,
         shutdown_rx,
+        Some(&spec),
         |_line| {},
     )
     .await
@@ -201,11 +249,19 @@ pub async fn remux_to_mp4(
         .args(["-c", "copy", "-movflags", "+faststart"])
         .arg(output_path);
 
-    run_streaming_lines(
+    let stage_dir = output_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut ro = vec![input_path.to_path_buf()];
+    if let Some(p) = input_path.parent() {
+        ro.push(p.to_path_buf());
+    }
+    let spec = airgapped_spec(stage_dir, ro);
+
+    run_streaming_lines_sandboxed(
         cmd,
         Duration::from_secs(300),
         cancel_rx,
         shutdown_rx,
+        Some(&spec),
         |_line| {},
     )
     .await
@@ -232,9 +288,12 @@ pub async fn probe_video_dimensions(path: &Path) -> Option<(u32, u32)> {
     ])
     .arg(path);
 
-    let (stdout, _stderr) = run_bounded_output(cmd, Duration::from_secs(15), None, None)
-        .await
-        .ok()?;
+    let stage_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let spec = airgapped_spec(stage_dir, vec![path.to_path_buf()]);
+    let (stdout, _stderr) =
+        run_bounded_output_sandboxed(cmd, Duration::from_secs(15), None, None, Some(&spec))
+            .await
+            .ok()?;
     let line = stdout.lines().next()?.trim();
     let (w_str, h_str) = line.split_once('x')?;
     let w: u32 = w_str.trim().parse().ok()?;

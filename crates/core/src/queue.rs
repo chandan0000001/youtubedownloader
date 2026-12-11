@@ -11,20 +11,29 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-use crate::cleanup::{
-    default_unknown_size_reservation_bytes, directory_disk_usage, CleanupManager,
-};
+use crate::cleanup::{directory_disk_usage, CleanupManager};
 use crate::detector::{derive_authoritative_source, sanitize_filename};
-use crate::instagram::download_instagram;
+use crate::estimator::{
+    estimate_storage_requirements, inspect_volume, min_free_reserve_bytes, temp_quota_max_bytes,
+};
+use crate::instagram::download_instagram_staged;
 use crate::models::{
     BatchDownloadOutcome, DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult,
     JobEvent, JobFile, JobRecord, JobStatus, PlaylistItem,
 };
-use crate::path_guard::{resolve_output_dir, resolve_platform_download_dir, RequestOrigin};
-use crate::playlist::{download_playlist_items, inspect_playlist};
+use crate::path_guard::{
+    is_symlink_or_reparse, resolve_output_dir, resolve_platform_download_dir, RequestOrigin,
+};
+use crate::playlist::{download_playlist_items_staged, inspect_playlist};
+use crate::sandbox::{
+    enforce_policy_preflight, probe_sandbox_capabilities, resolve_isolation_tier,
+};
+use crate::storage_coord::{
+    format_disk_full_user_error, is_disk_full_anyhow, AdmitJobParams, StorageCoordinator,
+};
 use crate::store::Store;
-use crate::twitter::download_twitter;
-use crate::youtube::download_youtube_media;
+use crate::twitter::download_twitter_staged;
+use crate::youtube::download_youtube_media_staged;
 
 const MAX_RETAINED_FINISHED_JOBS: usize = 100;
 
@@ -57,6 +66,10 @@ struct PendingWork {
     job_id: String,
     req: DownloadRequest,
     dest_dir: PathBuf,
+    staging_dir: PathBuf,
+    estimated_peak_bytes: u64,
+    min_free_reserve: u64,
+    temp_quota_max: u64,
     cancel_rx: watch::Receiver<bool>,
 }
 
@@ -74,6 +87,7 @@ struct SchedulerState {
 pub struct JobQueue {
     store: Store,
     cleanup: CleanupManager,
+    storage: StorageCoordinator,
     state: Arc<Mutex<SchedulerState>>,
     work_notify: Arc<Notify>,
     events_tx: broadcast::Sender<JobEvent>,
@@ -102,9 +116,40 @@ impl JobQueue {
         Self::with_limits(store, cleanup, default_max_pending_jobs(), shutdown_rx)
     }
 
+    pub fn with_storage(
+        store: Store,
+        cleanup: CleanupManager,
+        storage: StorageCoordinator,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Self {
+        Self::with_all(
+            store,
+            cleanup,
+            storage,
+            default_max_pending_jobs(),
+            shutdown_rx,
+        )
+    }
+
     pub fn with_limits(
         store: Store,
         cleanup: CleanupManager,
+        max_pending: usize,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Self {
+        let storage = StorageCoordinator::new(
+            store.clone(),
+            cleanup.instance_id().to_string(),
+            cleanup.instance_root().to_path_buf(),
+            cleanup.lock_path().to_path_buf(),
+        );
+        Self::with_all(store, cleanup, storage, max_pending, shutdown_rx)
+    }
+
+    fn with_all(
+        store: Store,
+        cleanup: CleanupManager,
+        storage: StorageCoordinator,
         max_pending: usize,
         shutdown_rx: watch::Receiver<bool>,
     ) -> Self {
@@ -117,6 +162,7 @@ impl JobQueue {
         let queue = Self {
             store,
             cleanup,
+            storage,
             state: Arc::new(Mutex::new(SchedulerState {
                 max_concurrency: concurrency,
                 max_pending: max_pending.max(1),
@@ -195,7 +241,10 @@ impl JobQueue {
                 if removed.req.delivery == DeliveryMode::SendToDevice {
                     self.cleanup.mark_cancelled(&removed.job_id);
                     self.cleanup.remove_job_now(&removed.job_id);
+                } else {
+                    safe_delete_staging_dir(&removed.staging_dir);
                 }
+                self.storage.release_reservation(&removed.job_id);
             }
             st.cancel_txs.remove(id);
             if let Some(job) = st.jobs.get_mut(id) {
@@ -254,6 +303,20 @@ impl JobQueue {
         let settings = self.store.get_settings()?;
         let approved_root = PathBuf::from(&settings.output_dir);
 
+        // Enforce strict isolation policy preflight when user configures strict isolation
+        let active_isolation_tier = if matches!(
+            derived_source,
+            InputKind::YoutubeVideo
+                | InputKind::YoutubeMusic
+                | InputKind::YoutubePlaylist
+                | InputKind::Instagram
+                | InputKind::Twitter
+        ) {
+            enforce_policy_preflight(settings.isolation_mode, true)?
+        } else {
+            resolve_isolation_tier(probe_sandbox_capabilities(), true)
+        };
+
         let dest_dir = match req.delivery {
             DeliveryMode::SaveToPc => {
                 let base = resolve_output_dir(&approved_root, req.output_dir.as_deref(), origin)?;
@@ -279,19 +342,78 @@ impl JobQueue {
         }
 
         let job_id = Uuid::new_v4().simple().to_string()[..12].to_string();
-        let final_dest_dir = if req.delivery == DeliveryMode::SendToDevice {
-            let reserve_bytes = estimate_temp_reservation_bytes(&req, self.cleanup.max_bytes());
-            self.cleanup.reserve_storage(&job_id, reserve_bytes)?;
-            match self.cleanup.create_job_dir(&job_id) {
-                Ok(dir) => dir,
-                Err(err) => {
-                    self.cleanup.remove_job_now(&job_id);
-                    return Err(err);
-                }
-            }
+        let (final_dest_dir, staging_dir) = if req.delivery == DeliveryMode::SendToDevice {
+            let dir = self.cleanup.create_job_dir(&job_id)?;
+            (dir.clone(), dir)
         } else {
-            dest_dir
+            let stg = self.cleanup.allocate_save_staging_dir(
+                &approved_root,
+                &job_id,
+                settings.staging_on_dest_volume,
+            )?;
+            (dest_dir.clone(), stg)
         };
+
+        let mut estimate =
+            estimate_storage_requirements(&req, None, &settings, &staging_dir, &final_dest_dir);
+
+        // Preserve explicit small CleanupManager test budgets alongside AppSettings limits
+        let settings_temp_quota = temp_quota_max_bytes(&settings);
+        let cleanup_cap = self.cleanup.max_bytes();
+        let effective_temp_quota = if cleanup_cap > 0 && cleanup_cap < settings_temp_quota {
+            cleanup_cap
+        } else {
+            settings_temp_quota
+        };
+        if req.delivery == DeliveryMode::SendToDevice
+            && effective_temp_quota > 0
+            && effective_temp_quota < estimate.peak_staging_bytes
+        {
+            estimate.peak_staging_bytes = (effective_temp_quota / 2).max(1);
+        }
+
+        let min_reserve = if cleanup_cap > 0 && cleanup_cap < settings_temp_quota {
+            self.cleanup.min_free_disk_bytes()
+        } else {
+            min_free_reserve_bytes(&settings)
+        };
+
+        if req.delivery == DeliveryMode::SendToDevice {
+            if let Err(err) = self
+                .cleanup
+                .reserve_storage(&job_id, estimate.peak_staging_bytes)
+            {
+                self.cleanup.remove_job_now(&job_id);
+                return Err(err);
+            }
+        }
+
+        let staging_vol = inspect_volume(&staging_dir);
+        let dest_vol = if req.delivery == DeliveryMode::SaveToPc {
+            inspect_volume(&final_dest_dir)
+        } else {
+            staging_vol.clone()
+        };
+
+        let admit_res = self.storage.admit_job(&AdmitJobParams {
+            job_id: job_id.clone(),
+            delivery: req.delivery,
+            staging_dir: staging_dir.clone(),
+            estimate: estimate.clone(),
+            staging_vol,
+            dest_vol,
+            min_free_reserve_bytes: min_reserve,
+            temp_quota_max_bytes: effective_temp_quota,
+        });
+        if let Err(err) = admit_res {
+            if req.delivery == DeliveryMode::SendToDevice {
+                self.cleanup.mark_failed(&job_id);
+                self.cleanup.remove_job_now(&job_id);
+            } else {
+                safe_delete_staging_dir(&staging_dir);
+            }
+            return Err(err);
+        }
 
         let now = Utc::now().to_rfc3339();
         let title = req
@@ -327,6 +449,10 @@ impl JobQueue {
             files: Vec::new(),
             download_file_name: None,
             error: None,
+            estimated_peak_bytes: Some(estimate.peak_staging_bytes),
+            size_confidence: Some(estimate.confidence),
+            isolation_tier: Some(active_isolation_tier),
+            cleanup_verified: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -338,6 +464,10 @@ impl JobQueue {
             job_id,
             req,
             dest_dir: final_dest_dir,
+            staging_dir,
+            estimated_peak_bytes: estimate.peak_staging_bytes,
+            min_free_reserve: min_reserve,
+            temp_quota_max: effective_temp_quota,
             cancel_rx,
         });
         Self::prune_finished_locked(&mut st);
@@ -389,8 +519,7 @@ impl JobQueue {
                         job_id: work.job_id.clone(),
                         queue: q.clone(),
                     };
-                    q.run_job(work.job_id, work.req, work.dest_dir, work.cancel_rx)
-                        .await;
+                    q.run_job(work).await;
                 });
             }
 
@@ -494,26 +623,36 @@ impl JobQueue {
         }
     }
 
-    async fn run_job(
-        &self,
-        job_id: String,
-        req: DownloadRequest,
-        dest_dir: PathBuf,
-        cancel_rx: watch::Receiver<bool>,
-    ) {
+    async fn run_job(&self, work: PendingWork) {
+        let PendingWork {
+            job_id,
+            req,
+            dest_dir,
+            staging_dir,
+            estimated_peak_bytes,
+            min_free_reserve,
+            temp_quota_max,
+            cancel_rx,
+        } = work;
+
         if *cancel_rx.borrow() || *self.shutdown_rx.borrow() {
-            self.update_job(&job_id, |j| {
-                j.status = JobStatus::Cancelled;
-                j.message = Some("Cancelled".into());
-            })
-            .await;
             if req.delivery == DeliveryMode::SendToDevice {
                 self.cleanup.mark_cancelled(&job_id);
                 self.cleanup.remove_job_now(&job_id);
+            } else {
+                safe_delete_staging_dir(&staging_dir);
             }
+            self.storage.release_reservation(&job_id);
+            self.update_job(&job_id, |j| {
+                j.status = JobStatus::Cancelled;
+                j.cleanup_verified = Some(!staging_dir.exists());
+                j.message = Some("Cancelled".into());
+            })
+            .await;
             return;
         }
 
+        self.storage.update_state(&job_id, "downloading", None);
         let settings = self.store.get_settings().unwrap_or_default();
         let cancel_tx = {
             let st = self.state.lock().await;
@@ -522,30 +661,68 @@ impl JobQueue {
         let storage_abort_reason: Arc<std::sync::Mutex<Option<String>>> =
             Arc::new(std::sync::Mutex::new(None));
 
-        let watchdog = if req.delivery == DeliveryMode::SendToDevice {
+        // Adaptive active-job storage watchdog (zero polling when idle).
+        let watchdog = {
             let cleanup = self.cleanup.clone();
-            let dir = dest_dir.clone();
+            let storage = self.storage.clone();
+            let dir = staging_dir.clone();
             let jid = job_id.clone();
+            let delivery = req.delivery;
             let ctx = cancel_tx.clone();
             let abort_reason = storage_abort_reason.clone();
             let mut crx = cancel_rx.clone();
             let mut srx = self.shutdown_rx.clone();
-            Some(tokio::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_millis(400));
+            let allow_auto_expand = !(delivery == DeliveryMode::SendToDevice && temp_quota_max > 0);
+            tokio::spawn(async move {
                 loop {
-                    tokio::select! {
-                        _ = tick.tick() => {
-                            let used = directory_disk_usage(&dir);
-                            if let Err(err) = cleanup.report_active_usage(&jid, used) {
-                                if let Ok(mut guard) = abort_reason.lock() {
-                                    *guard = Some(err.to_string());
-                                }
-                                if let Some(tx) = &ctx {
-                                    let _ = tx.send(true);
-                                }
-                                break;
+                    let used = directory_disk_usage(&dir);
+                    let vol = inspect_volume(&dir);
+                    let margin = vol.available_bytes.saturating_sub(min_free_reserve);
+                    let pct_consumed = if estimated_peak_bytes > 0 {
+                        (used as f64) / (estimated_peak_bytes as f64)
+                    } else {
+                        0.0
+                    };
+                    let next_ms = if margin < 256 * 1024 * 1024 || pct_consumed > 0.85 {
+                        150
+                    } else if margin < 1024 * 1024 * 1024 || pct_consumed > 0.50 {
+                        400
+                    } else {
+                        900
+                    };
+
+                    if delivery == DeliveryMode::SendToDevice {
+                        if let Err(err) = cleanup.report_active_usage(&jid, used) {
+                            if let Ok(mut guard) = abort_reason.lock() {
+                                *guard = Some(err.to_string());
                             }
+                            if let Some(tx) = &ctx {
+                                let _ = tx.send(true);
+                            }
+                            break;
                         }
+                    }
+
+                    if let Err(err) = storage.report_usage_and_expand(
+                        &jid,
+                        used,
+                        &dir,
+                        min_free_reserve,
+                        temp_quota_max,
+                        delivery == DeliveryMode::SendToDevice,
+                    ) {
+                        let _ = allow_auto_expand;
+                        if let Ok(mut guard) = abort_reason.lock() {
+                            *guard = Some(err.to_string());
+                        }
+                        if let Some(tx) = &ctx {
+                            let _ = tx.send(true);
+                        }
+                        break;
+                    }
+
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(next_ms)) => {}
                         _ = crx.changed() => {
                             if *crx.borrow() {
                                 break;
@@ -558,24 +735,27 @@ impl JobQueue {
                         }
                     }
                 }
-            }))
-        } else {
-            None
+            })
         };
 
         let dl_result = self
-            .execute_download(&job_id, &req, &dest_dir, &settings, cancel_rx.clone())
+            .execute_download(
+                &job_id,
+                &req,
+                &dest_dir,
+                &staging_dir,
+                &settings,
+                cancel_rx.clone(),
+            )
             .await;
-        if let Some(handle) = watchdog {
-            handle.abort();
-        }
+        watchdog.abort();
         let storage_err = storage_abort_reason.lock().ok().and_then(|mut g| g.take());
 
         let result: Result<BatchDownloadOutcome> = match (dl_result, storage_err) {
             (_, Some(limit_msg)) => Err(anyhow::anyhow!(limit_msg)),
             (Ok(mut outcome), None) => {
                 if req.delivery == DeliveryMode::SendToDevice && outcome.files.len() > 1 {
-                    let current_usage = directory_disk_usage(&dest_dir);
+                    let current_usage = directory_disk_usage(&staging_dir);
                     let payload_bytes: u64 = outcome
                         .files
                         .iter()
@@ -585,8 +765,33 @@ impl JobQueue {
                         .cleanup
                         .report_active_usage(&job_id, current_usage.saturating_add(payload_bytes))
                     {
-                        return self.fail_send_to_device_storage(&job_id, limit_err).await;
+                        return self
+                            .fail_storage_and_cleanup(
+                                &job_id,
+                                req.delivery,
+                                &staging_dir,
+                                limit_err,
+                            )
+                            .await;
                     }
+                    if let Err(limit_err) = self.storage.report_usage_and_expand(
+                        &job_id,
+                        current_usage.saturating_add(payload_bytes),
+                        &staging_dir,
+                        min_free_reserve,
+                        temp_quota_max,
+                        true,
+                    ) {
+                        return self
+                            .fail_storage_and_cleanup(
+                                &job_id,
+                                req.delivery,
+                                &staging_dir,
+                                limit_err,
+                            )
+                            .await;
+                    }
+                    self.storage.update_state(&job_id, "packaging", None);
                     self.update_job(&job_id, |j| {
                         j.status = JobStatus::Packaging;
                         j.progress_percent = 99.0;
@@ -617,8 +822,14 @@ impl JobQueue {
                             outcome.files = vec![zip_path];
                             Ok(outcome)
                         }
-                        Ok(Err(e)) => Err(anyhow::anyhow!("ZIP packaging failed: {e}")),
-                        Err(e) => Err(anyhow::anyhow!("ZIP packaging task failed: {e}")),
+                        Ok(Err(e)) => {
+                            std::fs::remove_file(&zip_path).ok();
+                            Err(anyhow::anyhow!("ZIP packaging failed: {e}"))
+                        }
+                        Err(e) => {
+                            std::fs::remove_file(&zip_path).ok();
+                            Err(anyhow::anyhow!("ZIP packaging task failed: {e}"))
+                        }
                     }
                 } else {
                     Ok(outcome)
@@ -648,6 +859,10 @@ impl JobQueue {
 
                 if req.delivery == DeliveryMode::SendToDevice {
                     self.cleanup.mark_download_ready(&job_id, total_bytes);
+                    self.storage.update_state(&job_id, "ready", Some(1800));
+                } else {
+                    safe_delete_staging_dir(&staging_dir);
+                    self.storage.release_reservation(&job_id);
                 }
 
                 let history_title = self
@@ -713,6 +928,7 @@ impl JobQueue {
                     j.files = job_files;
                     j.download_file_name = dl_name;
                     j.error = partial_err;
+                    j.cleanup_verified = Some(req.delivery == DeliveryMode::SaveToPc);
                     j.message = Some(partial_msg.unwrap_or_else(|| match req.delivery {
                         DeliveryMode::SaveToPc => "Saved to Downloads".into(),
                         DeliveryMode::SendToDevice => "Ready to save to your device".into(),
@@ -721,19 +937,33 @@ impl JobQueue {
                 .await;
             }
             Err(e) => {
+                if is_disk_full_anyhow(&e) {
+                    return self
+                        .fail_storage_and_cleanup(&job_id, req.delivery, &staging_dir, e)
+                        .await;
+                }
+
                 let err_msg = e.to_string();
                 let is_cancel = (*cancel_rx.borrow() || *self.shutdown_rx.borrow())
-                    && !err_msg.contains("storage")
-                    && !err_msg.contains("disk space")
                     || err_msg.to_lowercase().contains("cancelled");
-                if req.delivery == DeliveryMode::SendToDevice {
+                let cleaned = if req.delivery == DeliveryMode::SendToDevice {
                     if is_cancel {
                         self.cleanup.mark_cancelled(&job_id);
                     } else {
                         self.cleanup.mark_failed(&job_id);
                     }
                     self.cleanup.remove_job_now(&job_id);
+                    !staging_dir.exists()
+                } else {
+                    safe_delete_staging_dir(&staging_dir)
+                };
+                if cleaned {
+                    self.storage.release_reservation(&job_id);
+                } else {
+                    self.storage
+                        .mark_cleanup_pending(&job_id, directory_disk_usage(&staging_dir));
                 }
+
                 self.update_job(&job_id, |j| {
                     if is_cancel {
                         j.status = JobStatus::Cancelled;
@@ -743,6 +973,7 @@ impl JobQueue {
                         j.error = Some(err_msg.clone());
                         j.message = Some(format!("Failed: {err_msg}"));
                     }
+                    j.cleanup_verified = Some(cleaned);
                     j.speed = None;
                     j.eta = None;
                 })
@@ -751,11 +982,13 @@ impl JobQueue {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_download(
         &self,
         job_id: &str,
         req: &DownloadRequest,
         dest_dir: &Path,
+        staging_dir: &Path,
         settings: &crate::models::AppSettings,
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<BatchDownloadOutcome> {
@@ -800,13 +1033,14 @@ impl JobQueue {
                 })
                 .await;
 
-                download_playlist_items(
+                download_playlist_items_staged(
                     &pl_title,
                     selected,
                     req.media_type,
                     &req.format,
                     req.quality.as_deref(),
                     dest_dir,
+                    Some(staging_dir),
                     settings,
                     cancel_rx,
                     shutdown_rx,
@@ -838,9 +1072,10 @@ impl JobQueue {
                 .await
             }
             InputKind::Instagram => {
-                download_instagram(
+                download_instagram_staged(
                     &req.url,
                     dest_dir,
+                    Some(staging_dir),
                     settings,
                     cancel_rx,
                     shutdown_rx,
@@ -866,9 +1101,10 @@ impl JobQueue {
                 .await
             }
             InputKind::Twitter => {
-                download_twitter(
+                download_twitter_staged(
                     &req.url,
                     dest_dir,
+                    Some(staging_dir),
                     settings,
                     cancel_rx,
                     shutdown_rx,
@@ -894,13 +1130,14 @@ impl JobQueue {
                 .await
             }
             InputKind::YoutubeVideo | InputKind::YoutubeMusic => {
-                let path = download_youtube_media(
+                let path = download_youtube_media_staged(
                     &req.url,
                     req.title.as_deref(),
                     req.media_type,
                     &req.format,
                     req.quality.as_deref(),
                     dest_dir,
+                    Some(staging_dir),
                     None,
                     settings,
                     cancel_rx,
@@ -948,14 +1185,41 @@ impl JobQueue {
         }
     }
 
-    async fn fail_send_to_device_storage(&self, job_id: &str, err: anyhow::Error) {
-        let msg = err.to_string();
-        self.cleanup.mark_failed(job_id);
-        self.cleanup.remove_job_now(job_id);
+    /// Disk-full recovery handler:
+    /// 1) Child processes have already been killed & reaped before reaching here.
+    /// 2) Delete ONLY this job's private incomplete staging artifacts FIRST (frees space for SQLite!).
+    /// 3) Verify deletion; release reservation if verified, otherwise mark cleanup_pending.
+    /// 4) Report clear user-facing storage error without affecting sibling jobs' completed files.
+    async fn fail_storage_and_cleanup(
+        &self,
+        job_id: &str,
+        delivery: DeliveryMode,
+        staging_dir: &Path,
+        err: anyhow::Error,
+    ) {
+        let pre_bytes = directory_disk_usage(staging_dir);
+        let cleanup_verified = if delivery == DeliveryMode::SendToDevice {
+            self.cleanup.mark_failed(job_id);
+            self.cleanup.remove_job_now(job_id);
+            !staging_dir.exists()
+        } else {
+            safe_delete_staging_dir(staging_dir)
+        };
+
+        if cleanup_verified {
+            self.storage.release_reservation(job_id);
+        } else {
+            let rem = directory_disk_usage(staging_dir);
+            self.storage.mark_cleanup_pending(job_id, rem);
+        }
+
+        let user_msg =
+            format_disk_full_user_error(cleanup_verified, pre_bytes, Some(&err.to_string()));
         self.update_job(job_id, |j| {
             j.status = JobStatus::Failed;
-            j.error = Some(msg.clone());
-            j.message = Some(format!("Failed: {msg}"));
+            j.error = Some(user_msg.clone());
+            j.message = Some(user_msg.clone());
+            j.cleanup_verified = Some(cleanup_verified);
             j.speed = None;
             j.eta = None;
         })
@@ -963,26 +1227,32 @@ impl JobQueue {
     }
 }
 
-/// Estimate initial temporary storage reservation including unknown-size reserve and ~15% mux/ZIP overhead.
-fn estimate_temp_reservation_bytes(req: &DownloadRequest, max_temp_bytes: u64) -> u64 {
-    let base = default_unknown_size_reservation_bytes();
-    let item_count = if !req.playlist_indices.is_empty() {
-        req.playlist_indices.len() as u64
-    } else if !req.playlist_items.is_empty() {
-        req.playlist_items.len() as u64
-    } else {
-        1
-    };
-    let estimated = base
-        .saturating_mul(item_count.min(4))
-        .saturating_add(base / 6); // includes ~16% FFmpeg/ZIP intermediate overhead
-    if max_temp_bytes > 0 {
-        // In tiny-budget tests (< unknown default), scale reservation proportionally so multiple jobs
-        // can still exercise concurrent limits without blocking on the first job.
-        estimated.min((max_temp_bytes / 2).max(1))
-    } else {
-        estimated
+fn safe_delete_staging_dir(dir: &Path) -> bool {
+    if !dir.exists() {
+        return true;
     }
+    if let Ok(m) = std::fs::symlink_metadata(dir) {
+        if is_symlink_or_reparse(&m) {
+            return false;
+        }
+    }
+    // Verify dir lives inside an explicitly managed ProTube staging/temp instance folder
+    let is_managed_job_dir = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("job_") || n.starts_with("save_job_"))
+        && dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|pp| pp.file_name())
+            .and_then(|n| n.to_str())
+            == Some("instances");
+    if !is_managed_job_dir {
+        tracing::warn!("Refusing staging cleanup of unverified path {:?}", dir);
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    !dir.exists()
 }
 
 fn create_zip_bundle(files: &[PathBuf], zip_path: &Path) -> Result<()> {
@@ -1054,6 +1324,8 @@ mod tests {
                     playlist_items: vec![],
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: None,
+                    size_confidence: None,
                 },
                 RequestOrigin::Local,
             )
@@ -1150,6 +1422,8 @@ mod tests {
                     playlist_items: vec![],
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: None,
+                    size_confidence: None,
                 },
                 RequestOrigin::Remote,
             )
@@ -1171,6 +1445,8 @@ mod tests {
                     playlist_items: vec![],
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: None,
+                    size_confidence: None,
                 },
                 RequestOrigin::Remote,
             )
@@ -1212,6 +1488,8 @@ mod tests {
             playlist_items: vec![],
             delivery: DeliveryMode::SendToDevice,
             output_dir: None,
+            estimated_media_bytes: None,
+            size_confidence: None,
         };
 
         let j1 = queue

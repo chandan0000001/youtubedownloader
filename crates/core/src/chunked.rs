@@ -18,7 +18,6 @@ use uuid::Uuid;
 use crate::detector::sanitize_filename;
 use crate::models::{BatchDownloadOutcome, SocialMediaItem};
 use crate::net_guard::{resolve_and_validate_url, strip_sensitive_headers_for_redirect};
-use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
 use crate::ytdlp::YtDlpProgress;
 
 /// Videos/files larger than 50 MiB use parallel chunked range download + sequential merge.
@@ -1128,9 +1127,32 @@ pub async fn download_direct_social_items<F>(
 where
     F: FnMut(YtDlpProgress),
 {
-    download_direct_social_items_with_options(
+    download_direct_social_items_in_stage(
         items,
         dest_dir,
+        None,
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn download_direct_social_items_in_stage<F>(
+    items: &[SocialMediaItem],
+    dest_dir: &Path,
+    stage_root: Option<&Path>,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    on_progress: F,
+) -> Result<BatchDownloadOutcome>
+where
+    F: FnMut(YtDlpProgress),
+{
+    download_direct_social_items_inner(
+        items,
+        dest_dir,
+        stage_root,
         cancel_rx,
         shutdown_rx,
         false,
@@ -1139,9 +1161,34 @@ where
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn download_direct_social_items_with_options<F>(
     items: &[SocialMediaItem],
     dest_dir: &Path,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    allow_loopback_for_test: bool,
+    on_progress: F,
+) -> Result<BatchDownloadOutcome>
+where
+    F: FnMut(YtDlpProgress),
+{
+    download_direct_social_items_inner(
+        items,
+        dest_dir,
+        None,
+        cancel_rx,
+        shutdown_rx,
+        allow_loopback_for_test,
+        on_progress,
+    )
+    .await
+}
+
+async fn download_direct_social_items_inner<F>(
+    items: &[SocialMediaItem],
+    dest_dir: &Path,
+    stage_root: Option<&Path>,
     cancel_rx: watch::Receiver<bool>,
     shutdown_rx: watch::Receiver<bool>,
     allow_loopback_for_test: bool,
@@ -1150,8 +1197,9 @@ pub(crate) async fn download_direct_social_items_with_options<F>(
 where
     F: FnMut(YtDlpProgress),
 {
-    let stage_dir = dest_dir.join(format!(".protube_social_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&stage_dir)?;
+    let base = stage_root.unwrap_or(dest_dir);
+    let raw_stage_dir = base.join(format!("social_{}", Uuid::new_v4().simple()));
+    let stage_dir = crate::path_guard::ensure_private_staging_dir(&raw_stage_dir)?;
     let mut saved = Vec::new();
     let mut failed_items = Vec::new();
     let total = items.len();
@@ -1210,13 +1258,21 @@ where
 
         match res {
             Ok(_) if staged_file.exists() => {
-                ensure_directory_ready(dest_dir)?;
-                let out_path = reserve_unique_file_path(dest_dir, &stem, &ext)?;
-                if std::fs::rename(&staged_file, &out_path).is_err() {
-                    std::fs::copy(&staged_file, &out_path)?;
-                    std::fs::remove_file(&staged_file).ok();
+                match crate::path_guard::publish_staged_file(&staged_file, dest_dir, &stem, &ext) {
+                    Ok(out_path) => saved.push(out_path),
+                    Err(pub_err) => {
+                        std::fs::remove_file(&staged_file).ok();
+                        if crate::storage_coord::is_disk_full_anyhow(&pub_err) {
+                            std::fs::remove_dir_all(&stage_dir).ok();
+                            return Err(pub_err);
+                        }
+                        failed_items.push(format!(
+                            "Item #{} ({}): publish error: {pub_err}",
+                            idx + 1,
+                            item.filename
+                        ));
+                    }
                 }
-                saved.push(out_path);
             }
             Ok(_) => {
                 std::fs::remove_file(&staged_file).ok();

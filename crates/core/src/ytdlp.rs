@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{bail, Context, Result};
@@ -6,14 +6,19 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::watch;
 
-use crate::models::AppSettings;
+use crate::models::{AppSettings, IsolationMode, IsolationTier};
 use crate::net_guard::SsrfConnectProxy;
 use crate::process::{
     cleanup_partial_artifacts, default_inactivity_timeout, default_metadata_timeout,
-    run_bounded_output, run_streaming_lines,
+    run_bounded_output_sandboxed, run_streaming_lines_sandboxed,
 };
+use crate::sandbox::{probe_sandbox_capabilities, SandboxProfile, SubprocessSandboxSpec};
 
-async fn maybe_attach_ssrf_proxy(cmd: &mut Command, args: &[String]) -> Option<SsrfConnectProxy> {
+async fn maybe_attach_ssrf_proxy(
+    cmd: &mut Command,
+    args: &[String],
+    use_unix_netns: bool,
+) -> Option<SsrfConnectProxy> {
     if std::env::var("PROTUBE_DISABLE_YTDLP_PROXY").ok().as_deref() == Some("1") {
         return None;
     }
@@ -23,9 +28,18 @@ async fn maybe_attach_ssrf_proxy(cmd: &mut Command, args: &[String]) -> Option<S
     if has_user_proxy {
         return None;
     }
-    match SsrfConnectProxy::start().await {
+    let started = if use_unix_netns {
+        SsrfConnectProxy::start_with_unix_bridge().await
+    } else {
+        SsrfConnectProxy::start().await
+    };
+    match started {
         Ok(proxy) => {
-            let url = proxy.proxy_url();
+            let url = if use_unix_netns && proxy.unix_socket_path().is_some() {
+                "http://127.0.0.1:18080".to_string()
+            } else {
+                proxy.proxy_url()
+            };
             cmd.arg("--proxy").arg(&url);
             cmd.env("HTTP_PROXY", &url)
                 .env("HTTPS_PROXY", &url)
@@ -42,6 +56,26 @@ async fn maybe_attach_ssrf_proxy(cmd: &mut Command, args: &[String]) -> Option<S
             None
         }
     }
+}
+
+fn build_ytdlp_sandbox_spec(
+    work_dir: &Path,
+    proxy: Option<&SsrfConnectProxy>,
+    mode: IsolationMode,
+    readonly_paths: Vec<PathBuf>,
+) -> Option<SubprocessSandboxSpec> {
+    let sock_path = proxy
+        .and_then(|p| p.unix_socket_path())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| work_dir.join(".unused_bridge.sock"));
+    Some(SubprocessSandboxSpec {
+        profile: SandboxProfile::NetworkProxyOnly {
+            unix_bridge_path: sock_path,
+        },
+        stage_dir: work_dir.to_path_buf(),
+        readonly_paths,
+        mode,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -84,17 +118,41 @@ pub fn apply_cookie_args(args: &mut Vec<String>, settings: &AppSettings) {
     }
 }
 
+pub fn cookie_readonly_paths(settings: &AppSettings) -> Vec<PathBuf> {
+    if settings.cookie_source == "file" {
+        let p = settings.cookie_file_path.trim();
+        if !p.is_empty() && Path::new(p).exists() {
+            return vec![PathBuf::from(p)];
+        }
+    }
+    Vec::new()
+}
+
 pub async fn run_ytdlp_json(args: &[String]) -> Result<Value> {
+    run_ytdlp_json_sandboxed(args, IsolationMode::Auto, Vec::new()).await
+}
+
+pub async fn run_ytdlp_json_sandboxed(
+    args: &[String],
+    mode: IsolationMode,
+    readonly_paths: Vec<PathBuf>,
+) -> Result<Value> {
+    let caps = probe_sandbox_capabilities();
+    let scratch_dir = crate::paths::protube_temp_dir().join("inspect_scratch");
+    std::fs::create_dir_all(&scratch_dir).ok();
+
     let mut cmd = Command::new("yt-dlp");
     cmd.arg("--ignore-config")
         .arg("--no-warnings")
         .arg("--no-exec");
-    let _proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args).await;
+    let proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args, caps.user_netns_supported).await;
     cmd.args(args);
 
-    let (stdout, _stderr) = run_bounded_output(cmd, default_metadata_timeout(), None, None)
-        .await
-        .map_err(|e| anyhow::anyhow!("yt-dlp error: {e}"))?;
+    let spec = build_ytdlp_sandbox_spec(&scratch_dir, proxy_guard.as_ref(), mode, readonly_paths);
+    let (stdout, _stderr) =
+        run_bounded_output_sandboxed(cmd, default_metadata_timeout(), None, None, spec.as_ref())
+            .await
+            .map_err(|e| anyhow::anyhow!("yt-dlp error: {e}"))?;
 
     let parsed: Value =
         serde_json::from_str(stdout.trim()).context("parse yt-dlp JSON metadata")?;
@@ -106,21 +164,55 @@ pub async fn run_ytdlp_download<F>(
     work_dir: &Path,
     cancel_rx: watch::Receiver<bool>,
     shutdown_rx: watch::Receiver<bool>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<()>
 where
     F: FnMut(YtDlpProgress),
 {
+    let _ = run_ytdlp_download_sandboxed(
+        args,
+        work_dir,
+        IsolationMode::Auto,
+        Vec::new(),
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ytdlp_download_sandboxed<F>(
+    args: &[String],
+    work_dir: &Path,
+    mode: IsolationMode,
+    readonly_paths: Vec<PathBuf>,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    mut on_progress: F,
+) -> Result<IsolationTier>
+where
+    F: FnMut(YtDlpProgress),
+{
+    let caps = probe_sandbox_capabilities();
     let mut cmd = Command::new("yt-dlp");
     let is_audio_extract = args.iter().any(|a| a == "-x");
     cmd.arg("--ignore-config")
         .arg("--newline")
         .arg("--no-colors")
         .arg("--no-exec");
-    let _proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args).await;
+    let proxy_guard = maybe_attach_ssrf_proxy(&mut cmd, args, caps.user_netns_supported).await;
     cmd.arg("--progress-template")
         .arg("download:DL_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s|%(progress.fragment_index)s|%(progress.fragment_count)s")
         .args(args);
+
+    let spec = build_ytdlp_sandbox_spec(work_dir, proxy_guard.as_ref(), mode, readonly_paths);
+    let tier = if let Some(ref sp) = spec {
+        crate::sandbox::enforce_policy_preflight(sp.mode, true)?
+    } else {
+        IsolationTier::ProxyCompatibility
+    };
 
     let mut current_phase = if is_audio_extract {
         "Audio Track".to_string()
@@ -130,11 +222,12 @@ where
     let mut seen_first_dest = false;
     let mut rejected_live_or_upcoming = false;
 
-    let res = run_streaming_lines(
+    let res = run_streaming_lines_sandboxed(
         cmd,
         default_inactivity_timeout(),
         cancel_rx,
         shutdown_rx,
+        spec.as_ref(),
         |text| {
             if text.contains("does not pass filter") || text.contains("Rejected") {
                 rejected_live_or_upcoming = true;
@@ -202,7 +295,7 @@ where
         bail!("yt-dlp download failed: {err}");
     }
 
-    Ok(())
+    Ok(tier)
 }
 
 fn parse_opt_u64(raw: &str) -> Option<u64> {

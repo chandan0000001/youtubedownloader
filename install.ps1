@@ -63,36 +63,51 @@ try {
     }
     $Build = & $Binary --build-info
     if ($LASTEXITCODE -ne 0 -or ($Build -join " ") -notlike "*v$($Manifest.version)*" -or ($Build -join " ") -notlike "*$($Manifest.commit_sha.Substring(0,12))*") { throw "Executable identity mismatch." }
-    while ($true) {
-        $Missing = @(Get-Requirements $Binary)
-        if ($Missing.Count -eq 0) { break }
-        $Packages = @($Missing | ForEach-Object {
-            switch ($_) {
-                "yt-dlp" { "yt-dlp.yt-dlp" }
-                "yt-dlp-ejs" { "yt-dlp.yt-dlp" }
-                "ffmpeg" { "Gyan.FFmpeg" }
-                "ffprobe" { "Gyan.FFmpeg" }
-                "deno" { "DenoLand.Deno" }
-                default { throw "Unknown dependency $_" }
+    $InitialMissing = @(Get-Requirements $Binary)
+    if ($InitialMissing.Count -gt 0) {
+        $HelpOut = (& $Binary --help | Out-String)
+        if ($HelpOut -match "--setup") {
+            if ($Auto) {
+                & $Binary setup --auto
+            } else {
+                & $Binary setup
             }
-        } | Select-Object -Unique)
-        Write-Host "Required packages: $($Packages -join ', ')"
-        foreach ($Package in $Packages) { Write-Host "winget install --id $Package --exact" }
-        Write-Host "EJS guide: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
-        $Choice = if ($Auto) { "1" } else { Read-Host "[1] Auto Setup  [2] Manual Setup / recheck  [q] Cancel" }
-        if ($Choice -eq "q") { throw "Installation cancelled." }
-        if ($Choice -eq "1") {
-            if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "WinGet unavailable. Use Manual Setup." }
-            foreach ($Package in $Packages) {
-                & winget install --id $Package --exact --accept-source-agreements --accept-package-agreements
-                if ($LASTEXITCODE -ne 0) { throw "Package installation failed or elevation was declined." }
+            if ($LASTEXITCODE -ne 0) {
+                throw "Dependency setup did not complete or requirements remain missing."
             }
-            Refresh-SessionPath
-            if ($Auto -and @(Get-Requirements $Binary).Count -gt 0) { throw "Requirements remain unavailable. Use Manual Setup." }
-        } elseif ($Choice -eq "2") {
-            Read-Host "Install the displayed requirements, then press Enter to recheck" | Out-Null
-            Refresh-SessionPath
-        } else { throw "Invalid setup choice." }
+        } else {
+            while ($true) {
+                $Missing = @(Get-Requirements $Binary)
+                if ($Missing.Count -eq 0) { break }
+                $Packages = @($Missing | ForEach-Object {
+                    switch ($_) {
+                        "yt-dlp" { "yt-dlp.yt-dlp" }
+                        "yt-dlp-ejs" { "yt-dlp.yt-dlp" }
+                        "ffmpeg" { "Gyan.FFmpeg" }
+                        "ffprobe" { "Gyan.FFmpeg" }
+                        "deno" { "DenoLand.Deno" }
+                        default { throw "Unknown dependency $_" }
+                    }
+                } | Select-Object -Unique)
+                Write-Host "Required packages: $($Packages -join ', ')"
+                foreach ($Package in $Packages) { Write-Host "winget install --id $Package --exact" }
+                Write-Host "EJS guide: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
+                $Choice = if ($Auto) { "1" } else { Read-Host "[1] Auto Setup  [2] Manual Setup / recheck  [q] Cancel" }
+                if ($Choice -eq "q") { throw "Installation cancelled." }
+                if ($Choice -eq "1") {
+                    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "WinGet unavailable. Use Manual Setup." }
+                    foreach ($Package in $Packages) {
+                        & winget install --id $Package --exact --accept-source-agreements --accept-package-agreements
+                        if ($LASTEXITCODE -ne 0) { throw "Package installation failed or elevation was declined." }
+                    }
+                    Refresh-SessionPath
+                    if ($Auto -and @(Get-Requirements $Binary).Count -gt 0) { throw "Requirements remain unavailable. Use Manual Setup." }
+                } elseif ($Choice -eq "2") {
+                    Read-Host "Install the displayed requirements, then press Enter to recheck" | Out-Null
+                    Refresh-SessionPath
+                } else { throw "Invalid setup choice." }
+            }
+        }
     }
     $BinDir = Join-Path $env:LOCALAPPDATA "ProTube\bin"
     New-Item -ItemType Directory -Force -Path $BinDir | Out-Null

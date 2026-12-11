@@ -261,8 +261,51 @@ export interface HistoryEntry {
   created_at: string;
 }
 
+export type DependencyState =
+  | "installed"
+  | "missing"
+  | "incompatible"
+  | "inaccessible"
+  | "unverified";
+
+export interface DependencyItem {
+  name: string;
+  ready: boolean;
+  state: DependencyState;
+  required: boolean;
+  minimum_version: string;
+  installed_version?: string | null;
+  executable_path?: string | null;
+  detail: string;
+  feature: string;
+}
+
+export interface DependencyPlatform {
+  os: string;
+  arch: string;
+  distro_id?: string | null;
+  distro_pretty?: string | null;
+  package_manager?: string | null;
+  prebuilt_binary_supported: boolean;
+  platform_note?: string | null;
+}
+
+export interface DependencyReport {
+  platform: DependencyPlatform;
+  dependencies: DependencyItem[];
+  all_ready: boolean;
+  setup_plan: {
+    missing_or_incompatible: string[];
+    manual_steps: string[];
+    warnings: string[];
+    can_auto_install: boolean;
+  };
+  setup_lock_active: boolean;
+  fingerprint: string;
+}
+
 export interface HealthInfo {
-  dependencies?: { name: string; ready: boolean; detail: string; feature: string }[];
+  dependencies?: DependencyItem[];
   ok: boolean;
   app: string;
   version?: string;

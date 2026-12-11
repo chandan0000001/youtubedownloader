@@ -8,7 +8,6 @@ use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Select};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use protube_core::detector::{has_playlist_param, parse_index_selection};
 use protube_core::estimator::inspect_volume;
-use protube_core::ffmpeg::check_ffmpeg_available;
 use protube_core::models::{
     AppSettings, DeliveryMode, DownloadMediaType, DownloadRequest, InputKind, InspectResult,
     InspectWithStorage, IsolationMode, JobRecord, JobStatus, SizeConfidence, StoragePreflight,
@@ -16,7 +15,6 @@ use protube_core::models::{
 use protube_core::path_guard::{platform_subfolder_name, resolve_output_dir, RequestOrigin};
 use protube_core::store::default_downloads_dir;
 use protube_core::tty_prompt::{read_line_with_wake, supports_async_prompt_wake, TtyPromptOutcome};
-use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 use tokio::sync::{oneshot, watch};
 
@@ -24,6 +22,7 @@ use crate::ascii_art::{
     format_bytes_human, format_elapsed, print_contact_developer, print_info_card,
     print_protube_banner, BannerTheme, TAPE_FRAMES,
 };
+use crate::setup::{maybe_run_startup_setup, run_setup_cli, SetupMode, SetupOutcome};
 
 pub async fn run_interactive(
     engine: ProTubeEngine,
@@ -41,17 +40,20 @@ pub async fn run_interactive(
         values_style: accent,
         ..ColorfulTheme::default()
     };
-    let ytdlp_ok = check_ytdlp_available().await;
-    let ffmpeg_ok = check_ffmpeg_available().await;
     let mut settings = engine.get_settings()?;
 
     print_protube_banner(&settings);
 
-    if !ytdlp_ok {
-        eprintln!("Warning: `yt-dlp` not found in PATH.");
-    }
-    if !ffmpeg_ok {
-        eprintln!("Warning: `ffmpeg` not found in PATH.");
+    let interactive_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    if maybe_run_startup_setup(
+        &engine.store,
+        &settings,
+        interactive_tty && initial_input.is_none(),
+    )
+    .await?
+        == SetupOutcome::Quit
+    {
+        return Ok(());
     }
 
     let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
@@ -159,6 +161,10 @@ pub async fn run_interactive(
                 print_contact_developer();
                 continue;
             }
+            "setup" => {
+                let _ = run_setup_cli(SetupMode::Interactive, false).await?;
+                continue;
+            }
             _ => {}
         }
 
@@ -174,10 +180,20 @@ pub async fn run_interactive(
         let prep = match prep_res {
             Ok(res) => res,
             Err(err) => {
+                let msg = err.to_string();
                 eprintln!(
                     "\x1b[31mError:\x1b[0m {}\n",
-                    protube_core::paths::display_path(&err.to_string())
+                    protube_core::paths::display_path(&msg)
                 );
+                if msg.contains("Missing or incompatible requirements")
+                    && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                    && Confirm::with_theme(&theme)
+                        .with_prompt("Launch Dependency & Setup Assistant now?")
+                        .default(true)
+                        .interact()?
+                {
+                    let _ = run_setup_cli(SetupMode::Interactive, false).await?;
+                }
                 continue;
             }
         };
@@ -295,7 +311,7 @@ async fn prompt_media_url_with_update_watch(
         let prompt_display = format!(
             "{} {} {} ",
             style("›").for_stderr().color256(216).bold(),
-            style("Media URL  [u / s / h / d / c / q]")
+            style("Media URL  [u / s / h / d / c / setup / q]")
                 .for_stderr()
                 .color256(183)
                 .bold(),
@@ -335,7 +351,7 @@ async fn prompt_media_url_with_update_watch(
             ..ColorfulTheme::default()
         };
         Input::<String>::with_theme(&prompt_theme)
-            .with_prompt("Media URL  [u / s / h / d / c / q]")
+            .with_prompt("Media URL  [u / s / h / d / c / setup / q]")
             .interact_text()
     })
     .await??;
@@ -1474,6 +1490,7 @@ mod tests {
             manual_instructions: vec![],
             from_cache: false,
             last_checked_at: None,
+            dependencies: None,
         }
     }
 

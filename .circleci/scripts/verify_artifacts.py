@@ -128,6 +128,13 @@ def main() -> int:
         "short_sha": short_sha,
         "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "release_notes": extract_release_notes(version, tag),
+        "dependencies": {
+            "yt_dlp": "2025.11.12",
+            "ffmpeg": "4.4",
+            "ffprobe": "4.4",
+            "deno": "2.3.0",
+            "local_yt_dlp_ejs": True,
+        },
         "assets": assets_manifest,
     }
     manifest_path = Path("verified/release-assets/release-manifest.json")

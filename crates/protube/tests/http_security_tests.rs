@@ -440,3 +440,117 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
     engine.trigger_shutdown();
     std::fs::remove_dir_all(&tmp).ok();
 }
+
+#[tokio::test]
+async fn test_dependencies_api_blocks_remote_setup_and_serves_local_report() {
+    let tmp = std::env::temp_dir().join(format!(
+        "protube_dep_http_{}",
+        protube::auth::generate_random_hex(8)
+    ));
+    let engine = test_engine(&tmp);
+    let auth = AuthManager::new(true, true, Some("PAIRCODE9".into()));
+    let app = build_app_router(WebState {
+        engine: engine.clone(),
+        auth,
+        lan_mode: true,
+        allow_remote_settings: false,
+    });
+
+    let remote_peer = PeerAddr(SocketAddr::new(IpAddr::from([192, 168, 1, 77]), 51235));
+    let local_peer = PeerAddr(SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 51236));
+
+    // Unauthenticated LAN call to /api/dependencies must fail with 401
+    let mut unauth_dep = Request::builder()
+        .uri("/api/dependencies")
+        .header(header::HOST, "192.168.1.10:5050")
+        .body(Body::empty())
+        .unwrap();
+    unauth_dep.extensions_mut().insert(remote_peer);
+    assert_eq!(
+        app.clone().oneshot(unauth_dep).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Pair remote LAN client and verify /api/dependencies/setup is strictly forbidden even with auth+CSRF
+    let mut pair_req = Request::builder()
+        .method("POST")
+        .uri("/api/auth/pair")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"pairing_code":"PAIRCODE9"}"#))
+        .unwrap();
+    pair_req.extensions_mut().insert(remote_peer);
+    let pair_resp = app.clone().oneshot(pair_req).await.unwrap();
+    assert_eq!(pair_resp.status(), StatusCode::OK);
+    let cookie = pair_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let pair_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(pair_resp.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let csrf = pair_json["csrf_token"].as_str().unwrap();
+
+    let mut setup_remote = Request::builder()
+        .method("POST")
+        .uri("/api/dependencies/setup")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie)
+        .header("X-ProTube-Csrf", csrf)
+        .body(Body::empty())
+        .unwrap();
+    setup_remote.extensions_mut().insert(remote_peer);
+    let setup_resp = app.clone().oneshot(setup_remote).await.unwrap();
+    assert_eq!(setup_resp.status(), StatusCode::FORBIDDEN);
+
+    // Authenticated LAN recheck works read-only without executing setup installers
+    let mut recheck_remote = Request::builder()
+        .method("POST")
+        .uri("/api/dependencies/recheck")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie)
+        .header("X-ProTube-Csrf", csrf)
+        .body(Body::empty())
+        .unwrap();
+    recheck_remote.extensions_mut().insert(remote_peer);
+    let recheck_resp = app.clone().oneshot(recheck_remote).await.unwrap();
+    assert_eq!(recheck_resp.status(), StatusCode::OK);
+
+    // Localhost convenience mode (non-LAN) serves GET /api/dependencies cleanly without pairing
+    let app_local = build_app_router(WebState {
+        engine: engine.clone(),
+        auth: AuthManager::new(false, false, None),
+        lan_mode: false,
+        allow_remote_settings: false,
+    });
+    let mut local_dep = Request::builder()
+        .uri("/api/dependencies")
+        .header(header::HOST, "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    local_dep.extensions_mut().insert(local_peer);
+    let local_resp = app_local.clone().oneshot(local_dep).await.unwrap();
+    assert_eq!(local_resp.status(), StatusCode::OK);
+    let dep_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(local_resp.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dep_json["dependencies"].as_array().unwrap().len(), 5);
+
+    engine.trigger_shutdown();
+    std::fs::remove_dir_all(&tmp).ok();
+}

@@ -1,9 +1,10 @@
 import { displayPath } from "../utils/format";
 import { useEffect, useState } from "react";
 import { RefreshCw, Save, ShieldCheck } from "lucide-react";
-import { getDiagnostics } from "../api/transport";
+import { getDependencies, getDiagnostics, recheckDependencies } from "../api/transport";
 import type {
   AppSettings,
+  DependencyReport,
   DiagnosticsInfo,
   HealthInfo,
   IsolationMode,
@@ -36,11 +37,16 @@ export function SettingsPanel({
     staging_on_dest_volume: settings.staging_on_dest_volume ?? true,
   });
   const [diag, setDiag] = useState<DiagnosticsInfo | null>(null);
+  const [depReport, setDepReport] = useState<DependencyReport | null>(null);
+  const [recheckingDeps, setRecheckingDeps] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     getDiagnostics()
       .then(setDiag)
+      .catch(() => {});
+    getDependencies()
+      .then(setDepReport)
       .catch(() => {});
   }, []);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -321,6 +327,89 @@ export function SettingsPanel({
             </p>
           )}
         </div>
+
+        <div className="pt-3 border-t border-white/10 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Dependency Manager
+              </h3>
+              {depReport && (
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  {depReport.platform.distro_pretty || depReport.platform.os} ({depReport.platform.arch})
+                  {depReport.platform.package_manager
+                    ? ` · ${depReport.platform.package_manager}`
+                    : ""}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={recheckingDeps}
+              onClick={() => {
+                setRecheckingDeps(true);
+                recheckDependencies()
+                  .then(setDepReport)
+                  .catch(() => {})
+                  .finally(() => setRecheckingDeps(false));
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-xl border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${recheckingDeps ? "animate-spin" : ""}`} />
+              {recheckingDeps ? "Rechecking..." : "Recheck Dependencies"}
+            </button>
+          </div>
+
+          {depReport && (
+            <div className="space-y-1.5">
+              {depReport.dependencies.map((d) => (
+                <div
+                  key={d.name}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-medium text-zinc-100">{d.name}</span>
+                    <span className="text-zinc-500 ml-2">
+                      {d.installed_version ? `v${d.installed_version}` : `min >= ${d.minimum_version}`}
+                    </span>
+                    {d.executable_path && (
+                      <div className="text-[11px] text-zinc-500 font-mono">
+                        {displayPath(d.executable_path)}
+                      </div>
+                    )}
+                    {!d.ready && (
+                      <div className="text-[11px] text-amber-300/90 mt-0.5">{d.detail}</div>
+                    )}
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                      d.ready
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                    }`}
+                  >
+                    {d.state}
+                  </span>
+                </div>
+              ))}
+              {!depReport.all_ready && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-100 space-y-1">
+                  <p className="font-medium">
+                    Repair in host terminal with <code className="text-white">protube setup</code> or copy:
+                  </p>
+                  {depReport.setup_plan.warnings.map((w, i) => (
+                    <p key={i} className="text-amber-200/90">! {w}</p>
+                  ))}
+                  {depReport.setup_plan.manual_steps.map((cmd, i) => (
+                    <div key={i} className="font-mono text-zinc-200 bg-black/40 px-2 py-1 rounded">
+                      {cmd}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
@@ -328,7 +417,7 @@ export function SettingsPanel({
           <span>
             ProTube{" "}
             <strong className="text-zinc-200">
-              v{health?.version || "0.1.4"}
+              v{health?.version || "0.1.5"}
             </strong>
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`

@@ -20,7 +20,7 @@ class InstallerTests(unittest.TestCase):
         self.payload = b"disposable binary fixture"
         self.sha = hashlib.sha256(self.payload).hexdigest()
         self.commit = "a" * 40
-        self.manifest = dict(schema_version=1, version="0.1.4", commit_sha=self.commit,
+        self.manifest = dict(schema_version=1, version="0.1.5", commit_sha=self.commit,
                              assets={self.asset: dict(sha256=self.sha, size_bytes=len(self.payload))})
         self.sums = self.sha + "  " + self.asset
 
@@ -29,16 +29,16 @@ class InstallerTests(unittest.TestCase):
             (ROOT / name).read_bytes().decode("ascii")
 
     def test_checksum_and_metadata(self):
-        self.assertEqual(i.verify(self.payload, self.manifest, self.sums, self.asset, "0.1.4"), self.commit)
+        self.assertEqual(i.verify(self.payload, self.manifest, self.sums, self.asset, "0.1.5"), self.commit)
         sha256_commit = {**self.manifest, "commit_sha": "b" * 64}
-        self.assertEqual(i.verify(self.payload, sha256_commit, self.sums, self.asset, "0.1.4"), "b" * 64)
+        self.assertEqual(i.verify(self.payload, sha256_commit, self.sums, self.asset, "0.1.5"), "b" * 64)
         for payload, sums in [(b"corrupt", self.sums), (self.payload, ""), (self.payload, self.sums + "\n" + self.sums)]:
             with self.assertRaises(ValueError):
-                i.verify(payload, self.manifest, sums, self.asset, "0.1.4")
-        for field, value in [("version", "0.1.3"), ("commit_sha", "invalid"), ("schema_version", 99)]:
+                i.verify(payload, self.manifest, sums, self.asset, "0.1.5")
+        for field, value in [("version", "0.1.4"), ("commit_sha", "invalid"), ("schema_version", 99)]:
             data = {**self.manifest, field: value}
             with self.assertRaises(ValueError):
-                i.verify(self.payload, data, self.sums, self.asset, "0.1.4")
+                i.verify(self.payload, data, self.sums, self.asset, "0.1.5")
 
     def test_dependency_setup_cases(self):
         with patch.object(i, "requirements", return_value=[]), patch.object(i, "run") as run:
@@ -68,13 +68,13 @@ class InstallerTests(unittest.TestCase):
     def test_private_download_and_install_repeated(self):
         assets = [{"name": n, "browser_download_url": "https://fixture/" + n}
                   for n in [self.asset, "SHA256SUMS.txt", "release-manifest.json"]]
-        release = dict(tag_name="v0.1.4", assets=assets)
+        release = dict(tag_name="v0.1.5", assets=assets)
         def fetch(url):
             if "/releases/" in url:
                 return json.dumps(release).encode()
             return {self.asset: self.payload, "SHA256SUMS.txt": self.sums.encode(),
                     "release-manifest.json": json.dumps(self.manifest).encode()}[url.rsplit("/", 1)[-1]]
-        with tempfile.TemporaryDirectory() as home, patch.object(i.Path, "home", return_value=Path(home)), patch.object(i, "fetch", side_effect=fetch), patch.object(i.platform, "system", return_value="Linux"), patch.object(i.platform, "machine", return_value="x86_64"), patch.object(i, "requirements", return_value=[]), patch.object(i.subprocess, "check_output", return_value="ProTube v0.1.4 (aaaaaaaaaaaa)"), patch.object(i.sys, "argv", ["install.sh"]):
+        with tempfile.TemporaryDirectory() as home, patch.object(i.Path, "home", return_value=Path(home)), patch.object(i, "fetch", side_effect=fetch), patch.object(i.platform, "system", return_value="Linux"), patch.object(i.platform, "machine", return_value="x86_64"), patch.object(i, "requirements", return_value=[]), patch.object(i.subprocess, "check_output", return_value="ProTube v0.1.5 (aaaaaaaaaaaa)"), patch.object(i.sys, "argv", ["install.sh"]):
             i.main()
             i.main()
             target = Path(home) / ".local/bin/protube"

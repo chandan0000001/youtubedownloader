@@ -63,6 +63,7 @@ WINDOWS_SENSITIVE_PATHS = {
     "crates/core/src/dependencies.rs",
     "crates/core/src/ytdlp.rs",
     "crates/protube/src/cli.rs",
+    "crates/protube/src/setup.rs",
     "uninstall.ps1",
     "crates/core/src/process.rs",
     "crates/core/src/path_guard.rs",

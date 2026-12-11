@@ -291,4 +291,20 @@ impl Store {
     pub fn set_skipped_update_id(&self, id: Option<&str>) -> Result<()> {
         self.set_setting_value("skipped_update_id", id)
     }
+
+    pub fn get_skipped_setup_fingerprint(&self) -> Result<Option<String>> {
+        self.get_setting_value("skipped_setup_fingerprint")
+    }
+
+    pub fn set_skipped_setup_fingerprint(&self, fp: Option<&str>) -> Result<()> {
+        self.set_setting_value("skipped_setup_fingerprint", fp)
+    }
+
+    pub fn get_last_seen_version(&self) -> Result<Option<String>> {
+        self.get_setting_value("last_seen_version")
+    }
+
+    pub fn set_last_seen_version(&self, ver: Option<&str>) -> Result<()> {
+        self.set_setting_value("last_seen_version", ver)
+    }
 }

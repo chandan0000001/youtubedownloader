@@ -1,6 +1,6 @@
 # ProTube Architecture, Security & Usage Guide
 
-**Target Version:** `v0.1.4` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
+**Target Version:** `v0.1.5` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
 
 ---
 
@@ -19,11 +19,12 @@ youtubedownloader/
 │   ├── ARCHITECTURE_AND_USAGE.md
 │   ├── RELEASE_NOTES_v0.1.2.md # Historical v0.1.2 security hardening notes
 │   ├── RELEASE_NOTES_v0.1.3.md # Historical v0.1.3 sandbox & storage notes
-│   └── RELEASE_NOTES_v0.1.4.md # v0.1.4 installer, diagnostics, progress & updater notes
+│   ├── RELEASE_NOTES_v0.1.4.md # Historical v0.1.4 progress UI, installer & updater notes
+│   └── RELEASE_NOTES_v0.1.5.md # v0.1.5 unified dependency manager & setup assistant notes
 ├── crates/
 │   ├── core/ (`protube-core`)
 │   │   └── src/
-│   │       ├── dependencies.rs # Offline local executable/version checks (yt-dlp, ffmpeg, ffprobe, deno, yt-dlp-ejs)
+│   │       ├── dependencies.rs # Unified OS/distro/PM detection, local probes, setup lock & Auto/Manual plans
 │   │       ├── detector.rs     # Strict URL parsing, exact/bounded host matching, filename sanitization
 │   │       ├── estimator.rs    # Concurrent preparation & peak simultaneous storage estimation
 │   │       ├── storage_coord.rs# Shared SQLite cross-process instance leases & atomic capacity reservations
@@ -47,7 +48,8 @@ youtubedownloader/
 │           ├── auth.rs         # Pairing codes, sessions, constant-time compare, brute-force & CSRF middleware
 │           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint
 │           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
-│           ├── web.rs          # Axum HTTP/HTTPS router (/api/*), SSE events & Range file delivery
+│           ├── setup.rs        # Interactive `protube setup` assistant, `--doctor`, startup/upgrade gating & spinner HUD
+│           ├── web.rs          # Axum HTTP/HTTPS router (/api/*), Dependency Manager endpoints & Range file delivery
 │           ├── updater.rs      # Non-blocking background updater, SHA-256 staging/rollback & source fallback
 │           ├── cli.rs          # Interactive terminal UI, live preparation HUD, indeterminate FFmpeg stages & cassette UI
 │           └── ascii_art.rs    # RGB gradient pixel wordmark, studio cat, cassette frames & OSC 8 contact card
@@ -133,9 +135,11 @@ sequenceDiagram
 
 ## 4. Storage Coordination, Estimation, Scheduler & Progress UI
 
-### Dependency Diagnostics (`dependencies.rs`, `--doctor`, `/api/health`)
-- Checks local `yt-dlp` (`>= 2025.11.12`), `ffmpeg` (`>= 4.4`), `ffprobe` (`>= 4.4`), `deno` (`>= 2.3.0`), and `yt-dlp-ejs` (`--ignore-config --no-remote-components --verbose --simulate`) concurrently with bounded 8-second timeouts and zero package-manager calls or remote component downloads.
-- Exposed via `protube --doctor`, `protube --doctor --json` (used by `install.sh` / `install.ps1`), `/api/health` (`dependencies`), and enforced pre-download by `dependencies::require_for_source`.
+### Dependency Diagnostics & Setup Assistant (`dependencies.rs`, `setup.rs`, `--doctor`, `protube setup`)
+- Detects OS, CPU architecture, Linux `/etc/os-release` distribution family, package manager (`WinGet`, `Pacman`, `DNF`, `APT`, `Zypper`, plus macOS `Homebrew` source compatibility), and executable `PATH` validity.
+- Runs parallel bounded 8-second local checks (`yt-dlp >= 2025.11.12`, `ffmpeg >= 4.4`, `ffprobe >= 4.4`, `deno >= 2.3.0`, and `yt-dlp-ejs` via `--ignore-config --no-remote-components --verbose --simulate`), cleanly distinguishing `Installed`, `Missing`, `Incompatible`, `Inaccessible`, and `Unverified`.
+- Fixes `protube --doctor` so ready systems never print repair prompts; exposes `/api/dependencies` & `/api/dependencies/recheck` (with Windows Registry `PATH` refresh) in Browser Settings while forbidding remote LAN setup calls (`POST /api/dependencies/setup` -> `403 Forbidden`).
+- Integrates into first launch, `protube update` post-upgrade verification (with `release-manifest.json` `dependencies` compatibility metadata), pre-download gating (`require_for_source`), `install.sh` / `install.ps1`, and exclusive `setup.lock` concurrency safety.
 
 ### Cross-Process Storage Coordination (`estimator.rs` + `storage_coord.rs`)
 - **Parallel inspection (`/api/inspect/prepare`):** URL extraction and disk capacity inspection run concurrently, computing **Est. media**, **Est. peak** (coexisting split tracks, FFmpeg muxing, and ZIP overlap), reserved space, and available host storage (`/api/storage/estimate`).
@@ -158,7 +162,7 @@ sequenceDiagram
 
 ---
 
-## 6. Documented Security & Resource Limitations (`v0.1.4`)
+## 6. Documented Security & Resource Limitations (`v0.1.5`)
 
 - **Temporary Storage Quotas (`cleanup.rs`, `storage_coord.rs`, `queue.rs`):** Capacity enforcement uses cross-process SQLite leases, host disk-reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400 ms staging-directory polling to cancel over-budget downloads, rather than OS kernel block quotas (`cgroups` / `setrlimit`). Fast subprocess bursts can overshoot temporarily between scans before termination completes.
 - **Subprocess Network Isolation (`sandbox.rs`, `net_guard.rs`, `ytdlp.rs`):** Strong OS network namespace isolation (`StrictOs`) applies to Linux hosts with unprivileged user namespaces and Landlock ABI. On Windows (`ProxyCompatibility`) or when running under `BestEffort` compatibility fallback or `PROTUBE_DISABLE_YTDLP_PROXY=1`, external subprocesses are not kernel-confined to the proxy and can bypass application proxy variables.

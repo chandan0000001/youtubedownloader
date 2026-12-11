@@ -31,10 +31,10 @@ import {
   getHealth,
   getHistory,
   getSettings,
-  inspectInput,
   listJobs,
   logoutSession,
   pairDevice,
+  prepareInput,
   saveSettings,
   skipUpdate,
   subscribeJobEvents,
@@ -53,9 +53,10 @@ import type {
   HistoryEntry,
   InspectResult,
   JobRecord,
+  StoragePreflight,
   UpdateCheckInfo,
 } from "./types";
-import { formatBytes, sourceLabel } from "./utils/format";
+import { confidenceLabel, formatBytes, sourceLabel } from "./utils/format";
 import { InspectCoordinator, isAbortError } from "./utils/inspectController";
 
 type TabKey = "download" | "queue" | "history" | "settings";
@@ -76,6 +77,7 @@ export default function App() {
   const [inspecting, setInspecting] = useState(false);
   const [inspectError, setInspectError] = useState("");
   const [result, setResult] = useState<InspectResult | null>(null);
+  const [preflight, setPreflight] = useState<StoragePreflight | null>(null);
   const [inspectedQuery, setInspectedQuery] = useState("");
   const [mediaTab, setMediaTab] = useState<"video" | "audio">("video");
   const inspectCoordinatorRef = useRef(new InspectCoordinator());
@@ -101,7 +103,7 @@ export default function App() {
   const activeJobs = useMemo(
     () =>
       jobs.filter((j) =>
-        ["queued", "downloading", "muxing", "packaging"].includes(j.status)
+        ["preparing", "queued", "downloading", "muxing", "packaging", "publishing"].includes(j.status)
       ),
     [jobs]
   );
@@ -225,11 +227,12 @@ export default function App() {
     const handle = inspectCoordinatorRef.current.begin(text, usePlaylist);
 
     setResult(null);
+    setPreflight(null);
     setInspectedQuery("");
     setInspecting(true);
     setInspectError("");
     try {
-      const res = await inspectInput(text, usePlaylist, handle.signal);
+      const prep = await prepareInput(text, usePlaylist, handle.signal);
       if (
         !inspectCoordinatorRef.current.isCurrent(
           handle,
@@ -239,10 +242,11 @@ export default function App() {
       ) {
         return;
       }
-      setResult(res);
+      setResult(prep.inspect);
+      setPreflight(prep.preflight);
       setInspectedQuery(text);
-      if (res.kind === "video") {
-        setMediaTab(res.source === "youtube_music" ? "audio" : "video");
+      if (prep.inspect.kind === "video") {
+        setMediaTab(prep.inspect.source === "youtube_music" ? "audio" : "video");
       }
     } catch (err) {
       if (isAbortError(err)) {
@@ -288,6 +292,7 @@ export default function App() {
     if (!result || inspectedQuery !== query.trim()) {
       setInspectError("The link changed after analysis. Click Analyze link to inspect the new URL.");
       setResult(null);
+      setPreflight(null);
       return;
     }
     try {
@@ -595,6 +600,7 @@ export default function App() {
                       setInspectError("");
                       setInspecting(false);
                       setResult(null);
+                      setPreflight(null);
                       setInspectedQuery("");
                     }}
                     placeholder="Paste a video, post, or playlist URL"
@@ -630,6 +636,7 @@ export default function App() {
                       setInspectError("");
                       setInspecting(false);
                       setResult(null);
+                      setPreflight(null);
                       setInspectedQuery("");
                     }}
                   />{" "}
@@ -676,7 +683,46 @@ export default function App() {
                   {inspectError}
                 </p>
               )}
+              {inspecting && (
+                <div
+                  aria-live="polite"
+                  className="rounded-xl border border-white/10 bg-zinc-950/90 px-3.5 py-2.5 text-xs text-zinc-300 space-y-1.5"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="inline-block w-2 h-2 rounded-full bg-lilac-400 animate-pulse" />
+                    Analyzing media URL &amp; fetching stream formats…
+                  </div>
+                  <div className="flex items-center gap-2 text-zinc-400">
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    Checking available storage &amp; active reservations in parallel…
+                  </div>
+                </div>
+              )}
             </form>
+
+            {preflight && result && (
+              <div className="rounded-xl border border-white/10 bg-zinc-950/90 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-zinc-300 font-medium">
+                    Peak storage: <span className="text-white">{formatBytes(preflight.estimate.peak_staging_bytes) || "Unknown"}</span>{" "}
+                    <span className="text-zinc-500">({confidenceLabel(preflight.estimate.confidence)})</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400">
+                    Usable: {formatBytes(preflight.staging_volume.usable_bytes) || "0 B"} · Sibling active:{" "}
+                    {formatBytes(preflight.staging_volume.other_reserved_bytes) || "0 B"}
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                    preflight.ready
+                      ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/30"
+                      : "text-rose-300 bg-rose-500/10 border-rose-500/30"
+                  }`}
+                >
+                  {preflight.ready ? "Storage Ready" : "Insufficient Space"}
+                </span>
+              </div>
+            )}
 
             {!result && (
               <section className="recent-panel">
@@ -769,6 +815,8 @@ export default function App() {
                             media_type: "video",
                             format: vf.resolution,
                             delivery,
+                            estimated_media_bytes: vf.approx_size_bytes ?? null,
+                            size_confidence: vf.approx_size_bytes ? "estimated" : "unknown",
                           })
                         }
                         className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-lilac-500 hover:bg-zinc-900 transition text-left cursor-pointer"
@@ -805,6 +853,8 @@ export default function App() {
                             format: af.format,
                             quality: af.bitrate,
                             delivery,
+                            estimated_media_bytes: af.approx_size_bytes ?? null,
+                            size_confidence: af.approx_size_bytes ? "estimated" : "unknown",
                           })
                         }
                         className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-lilac-500 hover:bg-zinc-900 transition text-left cursor-pointer"

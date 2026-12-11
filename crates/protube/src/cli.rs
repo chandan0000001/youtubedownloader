@@ -6,10 +6,11 @@ use dialoguer::console::{style, Style};
 use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Select};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use protube_core::detector::{has_playlist_param, parse_index_selection};
+use protube_core::estimator::inspect_volume;
 use protube_core::ffmpeg::check_ffmpeg_available;
 use protube_core::models::{
     AppSettings, DeliveryMode, DownloadMediaType, DownloadRequest, InputKind, InspectResult,
-    JobRecord, JobStatus,
+    InspectWithStorage, IsolationMode, JobRecord, JobStatus, SizeConfidence, StoragePreflight,
 };
 use protube_core::path_guard::{platform_subfolder_name, resolve_output_dir, RequestOrigin};
 use protube_core::store::default_downloads_dir;
@@ -75,7 +76,7 @@ pub async fn run_interactive(
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Media URL  [u / s / h / c / q]")
+                .with_prompt("Media URL  [u / s / h / d / c / q]")
                 .interact_text()?,
         };
 
@@ -105,6 +106,10 @@ pub async fn run_interactive(
                 run_history_menu(&engine, &theme).await?;
                 continue;
             }
+            "d" | "diag" | "diagnostics" => {
+                print_diagnostics_card(&engine);
+                continue;
+            }
             "c" | "contact" => {
                 print_contact_developer();
                 continue;
@@ -120,19 +125,8 @@ pub async fn run_interactive(
                 .interact()?;
         }
 
-        let spinner = ProgressBar::new_spinner();
-        spinner.set_style(
-            ProgressStyle::default_spinner()
-                .template("{spinner:.magenta} {msg}")
-                .unwrap(),
-        );
-        spinner.enable_steady_tick(Duration::from_millis(160));
-        spinner.set_message("Inspecting media link…");
-
-        let inspect_res = engine.inspect(trimmed, force_playlist).await;
-        spinner.finish_and_clear();
-
-        let inspected = match inspect_res {
+        let prep_res = run_parallel_prepare(&engine, trimmed, force_playlist).await;
+        let prep = match prep_res {
             Ok(res) => res,
             Err(err) => {
                 eprintln!("\x1b[31mError:\x1b[0m {err}\n");
@@ -141,8 +135,27 @@ pub async fn run_interactive(
         };
 
         settings = engine.get_settings()?;
-        if let Some(req) = build_request_from_prompt(&theme, inspected, &settings)? {
-            execute_and_watch(&engine, req).await?;
+        if let Some(req) = build_request_from_prompt(&theme, prep.inspect.clone(), &settings)? {
+            match engine.preflight_download(&req, Some(&prep.inspect), RequestOrigin::Local) {
+                Ok(preflight) => {
+                    print_storage_preflight_card(&preflight);
+                    if !preflight.ready {
+                        eprintln!(
+                            "\x1b[31mBlocked:\x1b[0m {}\n",
+                            preflight
+                                .reason
+                                .unwrap_or_else(|| "Insufficient storage headroom.".into())
+                        );
+                        continue;
+                    }
+                }
+                Err(err) => {
+                    eprintln!("\x1b[33mStorage check warning:\x1b[0m {err}");
+                }
+            }
+            if let Err(err) = execute_and_watch(&engine, req).await {
+                eprintln!("\x1b[31mError:\x1b[0m {err}\n");
+            }
         }
 
         let again = Confirm::with_theme(&theme)
@@ -167,6 +180,12 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
         };
         let thumb_str = if s.embed_thumbnail { "ON" } else { "OFF" };
 
+        let iso_str = match s.isolation_mode {
+            IsolationMode::Auto => "Auto (OS sandbox when available)",
+            IsolationMode::Strict => "Strict (fail closed without OS netns)",
+            IsolationMode::BestEffort => "Best Effort (proxy + private staging)",
+        };
+
         let items = vec![
             format!("1. Download Root Folder   : {}", s.output_dir),
             format!("2. Platform Subfolders    : {}", org_str),
@@ -183,7 +202,12 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 "8. Banner Appearance      : {}",
                 BannerTheme::from_setting(&s.banner_theme).display_name()
             ),
-            "9. Reset to Defaults (Downloads/ProDownloader)".to_string(),
+            format!(
+                "9. Storage Reserve / Cap  : {} MB min free · {} GB temp cap",
+                s.min_free_reserve_mb, s.temp_max_gb
+            ),
+            format!("10. Sandbox Isolation     : {}", iso_str),
+            "11. Reset to Defaults (Downloads/ProDownloader)".to_string(),
             "← Back".to_string(),
         ];
 
@@ -325,6 +349,41 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 engine.save_settings(s).await?;
             }
             8 => {
+                let min_mb: u64 = Input::with_theme(theme)
+                    .with_prompt("Minimum free disk reserve (MB)")
+                    .default(s.min_free_reserve_mb)
+                    .interact_text()?;
+                let cap_gb: u32 = Input::with_theme(theme)
+                    .with_prompt("Temp delivery storage cap (GB)")
+                    .default(s.temp_max_gb)
+                    .interact_text()?;
+                s.min_free_reserve_mb = min_mb.clamp(64, 102_400);
+                s.temp_max_gb = cap_gb.clamp(1, 512);
+                engine.save_settings(s).await?;
+            }
+            9 => {
+                let modes = [
+                    IsolationMode::Auto,
+                    IsolationMode::Strict,
+                    IsolationMode::BestEffort,
+                ];
+                let idx = Select::with_theme(theme)
+                    .with_prompt("Select subprocess OS isolation policy")
+                    .items(&[
+                        "Auto (Use CLONE_NEWUSER|NEWNET + Landlock when available)",
+                        "Strict (Fail closed if OS network isolation is unavailable)",
+                        "Best Effort (Host SSRF proxy + private staging dir)",
+                    ])
+                    .default(match s.isolation_mode {
+                        IsolationMode::Auto => 0,
+                        IsolationMode::Strict => 1,
+                        IsolationMode::BestEffort => 2,
+                    })
+                    .interact()?;
+                s.isolation_mode = modes[idx];
+                engine.save_settings(s).await?;
+            }
+            10 => {
                 let defaults = AppSettings::default();
                 engine.save_settings(defaults).await?;
                 println!("\x1b[32mSettings reset to defaults.\x1b[0m");
@@ -537,6 +596,8 @@ fn build_request_from_prompt(
                     playlist_items: vec![],
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: chosen.approx_size_bytes,
+                    size_confidence: chosen.approx_size_bytes.map(|_| SizeConfidence::Estimated),
                 }))
             } else {
                 let labels: Vec<String> = audio_formats
@@ -575,6 +636,8 @@ fn build_request_from_prompt(
                     playlist_items: vec![],
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: chosen.approx_size_bytes,
+                    size_confidence: chosen.approx_size_bytes.map(|_| SizeConfidence::Estimated),
                 }))
             }
         }
@@ -692,6 +755,8 @@ fn build_request_from_prompt(
                     playlist_items: items,
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: None,
+                    size_confidence: None,
                 }))
             } else {
                 let labels: Vec<String> = audio_formats.iter().map(|a| a.label.clone()).collect();
@@ -713,6 +778,8 @@ fn build_request_from_prompt(
                     playlist_items: items,
                     delivery: DeliveryMode::SaveToPc,
                     output_dir: None,
+                    estimated_media_bytes: None,
+                    size_confidence: None,
                 }))
             }
         }
@@ -754,7 +821,190 @@ fn build_request_from_prompt(
                 playlist_items: vec![],
                 delivery: DeliveryMode::SaveToPc,
                 output_dir: None,
+                estimated_media_bytes: None,
+                size_confidence: Some(SizeConfidence::Unknown),
             }))
+        }
+    }
+}
+
+async fn run_parallel_prepare(
+    engine: &ProTubeEngine,
+    input: &str,
+    force_playlist: bool,
+) -> Result<InspectWithStorage> {
+    let interactive = std::io::IsTerminal::is_terminal(&std::io::stderr())
+        && std::env::var_os("NO_COLOR").is_none();
+
+    if !interactive {
+        println!("  - Analyzing URL & fetching metadata in parallel with storage check...");
+        return engine.inspect_with_storage(input, force_playlist).await;
+    }
+
+    let mp = MultiProgress::new();
+    let spin_style = ProgressStyle::with_template("  {spinner:.cyan} {msg}")
+        .unwrap()
+        .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "✓"]);
+
+    let pb_url = mp.add(ProgressBar::new_spinner());
+    pb_url.set_style(spin_style.clone());
+    pb_url.set_message("Analyzing media URL & fetching streams");
+    pb_url.enable_steady_tick(Duration::from_millis(90));
+
+    let pb_disk = mp.add(ProgressBar::new_spinner());
+    pb_disk.set_style(spin_style.clone());
+    pb_disk.set_message("Checking storage volumes & cross-process reservations");
+    pb_disk.enable_steady_tick(Duration::from_millis(90));
+
+    let res = engine.inspect_with_storage(input, force_playlist).await;
+
+    pb_url.finish_and_clear();
+    pb_disk.finish_and_clear();
+    mp.clear().ok();
+
+    match &res {
+        Ok(prep) => {
+            for st in &prep.steps {
+                let mark = match st.status {
+                    protube_core::models::PrepareStepStatus::Done => style("✓").green(),
+                    protube_core::models::PrepareStepStatus::Failed => style("✗").red(),
+                    _ => style("○").dim(),
+                };
+                let detail = st
+                    .detail
+                    .as_deref()
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default();
+                println!("  {} {}{}", mark, st.label, style(detail).dim());
+            }
+        }
+        Err(_) => {
+            println!(
+                "  {} URL analysis or metadata inspection failed",
+                style("✗").red()
+            );
+        }
+    }
+    res
+}
+
+fn print_storage_preflight_card(p: &StoragePreflight) {
+    let conf = match p.estimate.confidence {
+        SizeConfidence::Exact => "Exact",
+        SizeConfidence::Estimated => "Estimated",
+        SizeConfidence::Unknown => "Unknown (conservative estimate)",
+    };
+    let status = if p.ready {
+        "Ready"
+    } else {
+        "Insufficient Space / Quota"
+    };
+    let fs_label = if p.estimate.same_filesystem {
+        "Same filesystem (zero-copy atomic publish)"
+    } else {
+        "Cross-filesystem (staged verified copy)"
+    };
+    println!();
+    print_info_card(
+        "STORAGE PREFLIGHT",
+        &[
+            (
+                "Media Size",
+                format!(
+                    "{} ({conf})",
+                    format_bytes_human(p.estimate.estimated_media_bytes)
+                ),
+            ),
+            (
+                "Peak Required",
+                format!(
+                    "{} · {fs_label}",
+                    format_bytes_human(p.estimate.peak_staging_bytes)
+                ),
+            ),
+            (
+                "Available",
+                format!(
+                    "{} usable (of {} free, {} reserve)",
+                    format_bytes_human(p.staging_volume.usable_bytes),
+                    format_bytes_human(p.staging_volume.available_bytes),
+                    format_bytes_human(p.staging_volume.min_free_reserve_bytes),
+                ),
+            ),
+            (
+                "Sibling Active",
+                format_bytes_human(p.staging_volume.other_reserved_bytes),
+            ),
+            ("Storage Status", status.into()),
+        ],
+    );
+}
+
+fn print_diagnostics_card(engine: &ProTubeEngine) {
+    match engine.diagnostics(true) {
+        Ok(val) => {
+            let caps = &val["sandbox"];
+            let quota = &val["quota"];
+            let dest = &val["destination_volume"];
+            let active_len = val["active_reservations"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let _ = inspect_volume(Path::new("."));
+            println!();
+            print_info_card(
+                "ENGINE DIAGNOSTICS",
+                &[
+                    (
+                        "Instance ID",
+                        val["instance_id"].as_str().unwrap_or("--").into(),
+                    ),
+                    (
+                        "Network Isolation",
+                        caps["hard_os_net_isolation_for_downloads"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .into(),
+                    ),
+                    (
+                        "Local Media Tool",
+                        caps["hard_os_isolation_for_local_media_tools"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .into(),
+                    ),
+                    (
+                        "Landlock ABI",
+                        caps["landlock_abi"]
+                            .as_i64()
+                            .map(|v| format!("v{v}"))
+                            .unwrap_or_else(|| "None".into()),
+                    ),
+                    (
+                        "User+Net Namespaces",
+                        if caps["user_netns_supported"].as_bool() == Some(true) {
+                            "Supported (unprivileged)".into()
+                        } else {
+                            "Restricted / Proxy fallback".into()
+                        },
+                    ),
+                    (
+                        "Disk / Quota",
+                        format!(
+                            "{} · {}",
+                            dest["fs_type"].as_str().unwrap_or("unknown"),
+                            quota["enforcement_mode"].as_str().unwrap_or("--")
+                        ),
+                    ),
+                    (
+                        "Cross-Proc Ledger",
+                        format!("{active_len} active reservation(s)"),
+                    ),
+                ],
+            );
+        }
+        Err(err) => {
+            eprintln!("\x1b[31mDiagnostics error:\x1b[0m {err}\n");
         }
     }
 }
@@ -776,9 +1026,11 @@ fn format_telemetry_lines(job: &JobRecord, elapsed_secs: u64) -> (String, String
     let line1 = format!("  Downloaded {dl}  ·  Remaining {left}  ·  Total {total}");
 
     let stage = job.stream_phase.as_deref().unwrap_or(match job.status {
+        JobStatus::Preparing => "Preparing",
         JobStatus::Queued => "Queued",
         JobStatus::Muxing => "Muxing",
         JobStatus::Packaging => "Packaging",
+        JobStatus::Publishing => "Publishing",
         _ => "Downloading",
     });
     let speed = job.speed.as_deref().unwrap_or("--");

@@ -7,6 +7,93 @@ export type InputKind =
 
 export type DownloadMediaType = "video" | "audio" | "original";
 export type DeliveryMode = "save_to_pc" | "send_to_device";
+export type SizeConfidence = "exact" | "estimated" | "unknown";
+export type IsolationMode = "auto" | "strict" | "best_effort";
+export type IsolationTier =
+  | "strict_os"
+  | "filesystem_and_proxy"
+  | "proxy_compatibility"
+  | "unavailable";
+
+export interface StageRequirement {
+  label: string;
+  bytes: number;
+  note?: string | null;
+}
+
+export interface StorageEstimate {
+  estimated_media_bytes: number;
+  peak_staging_bytes: number;
+  final_output_bytes: number;
+  processing_overhead_bytes: number;
+  confidence: SizeConfidence;
+  same_filesystem: boolean;
+  staging_volume_id: string;
+  dest_volume_id: string;
+  stages: StageRequirement[];
+}
+
+export interface VolumeSnapshot {
+  volume_id: string;
+  path: string;
+  available_bytes: number;
+  total_bytes: number;
+  other_reserved_bytes: number;
+  usable_bytes: number;
+  min_free_reserve_bytes: number;
+}
+
+export interface StoragePreflight {
+  ready: boolean;
+  reason?: string | null;
+  estimate: StorageEstimate;
+  staging_volume: VolumeSnapshot;
+  dest_volume?: VolumeSnapshot | null;
+  temp_quota_max_bytes: number;
+  temp_quota_used_bytes: number;
+}
+
+export interface PrepareStep {
+  id: string;
+  label: string;
+  status: "pending" | "in_progress" | "done" | "failed" | "skipped";
+  detail?: string | null;
+}
+
+export interface InspectWithStorage {
+  inspect: InspectResult;
+  preflight: StoragePreflight;
+  steps: PrepareStep[];
+}
+
+export interface DiagnosticsInfo {
+  instance_id: string;
+  isolation_mode: IsolationMode;
+  temp_quota_max_bytes: number;
+  min_free_reserve_bytes: number;
+  sandbox: {
+    platform: string;
+    landlock_abi?: number | null;
+    user_netns_supported: boolean;
+    windows_job_objects_supported: boolean;
+    hard_os_net_isolation_for_downloads: IsolationTier;
+    hard_os_isolation_for_local_media_tools: IsolationTier;
+    limitations: string[];
+  };
+  quota: {
+    fs_type: string;
+    native_project_quota_detected: boolean;
+    enforcement_mode: string;
+    note: string;
+  };
+  active_reservations: Array<{
+    job_id: string;
+    instance_id: string;
+    state: string;
+    reserved_peak_bytes: number;
+    materialized_bytes: number;
+  }>;
+}
 
 export interface VideoFormatOption {
   resolution: string;
@@ -90,13 +177,17 @@ export interface DownloadRequest {
   playlist_items?: PlaylistItem[];
   delivery: DeliveryMode;
   output_dir?: string;
+  estimated_media_bytes?: number | null;
+  size_confidence?: SizeConfidence | null;
 }
 
 export type JobStatus =
+  | "preparing"
   | "queued"
   | "downloading"
   | "muxing"
   | "packaging"
+  | "publishing"
   | "completed"
   | "failed"
   | "cancelled";
@@ -131,6 +222,10 @@ export interface JobRecord {
   files: JobFile[];
   download_file_name?: string | null;
   error?: string | null;
+  estimated_peak_bytes?: number | null;
+  size_confidence?: SizeConfidence | null;
+  isolation_tier?: IsolationTier | null;
+  cleanup_verified?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -146,6 +241,11 @@ export interface AppSettings {
   default_audio_bitrate: string;
   embed_thumbnail: boolean;
   banner_theme?: string;
+  temp_max_gb?: number;
+  min_free_reserve_mb?: number;
+  unknown_size_default_mb?: number;
+  isolation_mode?: IsolationMode;
+  staging_on_dest_volume?: boolean;
 }
 
 export interface HistoryEntry {

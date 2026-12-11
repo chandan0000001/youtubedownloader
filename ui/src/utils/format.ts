@@ -37,11 +37,24 @@ export function statusColor(status: JobStatus): string {
       return "text-rose-400 bg-rose-500/10 border-rose-500/30";
     case "cancelled":
       return "text-slate-400 bg-slate-500/10 border-slate-500/30";
+    case "preparing":
     case "downloading":
     case "muxing":
     case "packaging":
+    case "publishing":
       return "text-indigo-300 bg-indigo-500/10 border-indigo-500/30";
     default:
       return "text-amber-300 bg-amber-500/10 border-amber-500/30";
+  }
+}
+
+export function confidenceLabel(c?: string | null): string {
+  switch (c) {
+    case "exact":
+      return "Exact";
+    case "estimated":
+      return "Estimated";
+    default:
+      return "Conservative (Unknown)";
   }
 }

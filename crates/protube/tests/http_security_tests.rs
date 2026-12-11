@@ -251,6 +251,10 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
             }],
             download_file_name: Some("sample.bin".into()),
             error: None,
+            estimated_peak_bytes: None,
+            size_confidence: None,
+            isolation_tier: None,
+            cleanup_verified: None,
             created_at: "".into(),
             updated_at: "".into(),
         })
@@ -398,6 +402,40 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
         Some(protube_core::cleanup::TempJobState::SuccessfullyServed),
         "Complete full-entity stream to EOF must transition job to SuccessfullyServed"
     );
+
+    // 8. Diagnostics & Storage Estimate endpoints hide host paths from LAN peers & block unauthenticated calls
+    let diag_unauth = app
+        .clone()
+        .oneshot({
+            let mut r = Request::builder()
+                .uri("/api/diagnostics")
+                .header(header::HOST, "192.168.1.10:5050")
+                .body(Body::empty())
+                .unwrap();
+            r.extensions_mut().insert(PeerAddr(SocketAddr::new(
+                IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 88)),
+                55555,
+            )));
+            r
+        })
+        .await
+        .unwrap();
+    assert_eq!(diag_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let mut diag_local = Request::builder()
+        .uri("/api/diagnostics")
+        .header(header::HOST, "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    diag_local.extensions_mut().insert(local_peer);
+    let diag_resp = app.clone().oneshot(diag_local).await.unwrap();
+    assert_eq!(diag_resp.status(), StatusCode::OK);
+    let diag_bytes = axum::body::to_bytes(diag_resp.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let diag_json: serde_json::Value = serde_json::from_slice(&diag_bytes).unwrap();
+    assert!(diag_json["sandbox"]["platform"].is_string());
+    assert!(diag_json["quota"]["enforcement_mode"].is_string());
 
     engine.trigger_shutdown();
     std::fs::remove_dir_all(&tmp).ok();

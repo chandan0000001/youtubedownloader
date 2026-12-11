@@ -641,6 +641,7 @@ mod tests {
             Some("xterm-256color")
         ));
         assert!(!supports_osc8_links_for(true, None, Some("dumb")));
+        assert!(supports_osc8_links_for(true, None, None));
 
         let interactive = contact_developer_entries(true);
         let plain = contact_developer_entries(false);

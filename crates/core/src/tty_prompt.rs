@@ -5,14 +5,29 @@ pub enum TtyPromptOutcome {
     Line(String),
     InterruptedByWake,
     Quit,
+    FallbackToStandardPrompt,
 }
 
-/// Read an interactive Unix terminal line cleanly while watching an external wakeup receiver.
-/// If a wakeup arrives while the user has NOT started typing (`buf.is_empty()`), exits cleanly
-/// with `InterruptedByWake` after erasing the idle prompt line. If the user is actively typing,
-/// ignores the wakeup so partial input is never corrupted.
+/// Whether this platform supports keystroke-aware raw terminal prompt interruption
+/// for immediate idle notifications. On targets without raw-wake support (e.g., Windows
+/// without an extra console-input dependency), callers fall back to `dialoguer::Input`
+/// and display pending background notifications at the next safe UI boundary.
+pub const fn supports_async_prompt_wake() -> bool {
+    cfg!(unix)
+}
+
+/// Read an interactive terminal line while watching an external wakeup receiver.
+///
+/// On Unix TTYs, if a wakeup arrives while the user has NOT started typing
+/// (`buf.is_empty()`), this erases the idle prompt line and returns
+/// `InterruptedByWake`. If the user has already typed partial input, the wakeup
+/// is ignored so partially typed text is never corrupted.
+///
+/// On non-Unix targets (including Windows), this immediately returns
+/// `FallbackToStandardPrompt` so the caller uses standard `dialoguer::Input`
+/// and renders background notifications safely at command/download boundaries.
 #[cfg(unix)]
-pub async fn read_unix_raw_line_with_wake(
+pub async fn read_line_with_wake(
     prompt_display: String,
     wake_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<TtyPromptOutcome> {
@@ -235,4 +250,29 @@ pub async fn read_unix_raw_line_with_wake(
 
     wake_task.abort();
     res
+}
+
+#[cfg(not(unix))]
+pub async fn read_line_with_wake(
+    _prompt_display: String,
+    _wake_rx: tokio::sync::oneshot::Receiver<()>,
+) -> Result<TtyPromptOutcome> {
+    Ok(TtyPromptOutcome::FallbackToStandardPrompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_prompt_platform_contract_matches_os() {
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        if supports_async_prompt_wake() {
+            assert_eq!(std::env::consts::FAMILY, "unix");
+            drop(rx);
+        } else {
+            let outcome = read_line_with_wake("Media URL".into(), rx).await.unwrap();
+            assert_eq!(outcome, TtyPromptOutcome::FallbackToStandardPrompt);
+        }
+    }
 }

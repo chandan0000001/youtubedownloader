@@ -15,7 +15,7 @@ use protube_core::models::{
 };
 use protube_core::path_guard::{platform_subfolder_name, resolve_output_dir, RequestOrigin};
 use protube_core::store::default_downloads_dir;
-use protube_core::tty_prompt::{read_unix_raw_line_with_wake, TtyPromptOutcome};
+use protube_core::tty_prompt::{read_line_with_wake, supports_async_prompt_wake, TtyPromptOutcome};
 use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 use tokio::sync::{oneshot, watch};
@@ -282,41 +282,40 @@ async fn prompt_media_url_with_update_watch(
         return Ok(PromptOutcome::UpdateReady);
     }
 
-    #[cfg(unix)]
+    if supports_async_prompt_wake()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
     {
-        if std::io::IsTerminal::is_terminal(&std::io::stdin())
-            && std::io::IsTerminal::is_terminal(&std::io::stderr())
-        {
-            let prompt_display = format!(
-                "{} {} {} ",
-                style("›").for_stderr().color256(216).bold(),
-                style("Media URL  [u / s / h / d / c / q]")
-                    .for_stderr()
-                    .color256(183)
-                    .bold(),
-                style("·").for_stderr().color256(245)
-            );
-            let (wake_tx, wake_rx) = oneshot::channel();
-            let mut watch_rx = update_rx.clone();
-            let shown_clone = shown_identities.clone();
-            let bridge = tokio::spawn(async move {
-                loop {
-                    if has_unshown_upgrade(&watch_rx.borrow().clone(), &shown_clone) {
-                        let _ = wake_tx.send(());
-                        break;
-                    }
-                    if watch_rx.changed().await.is_err() {
-                        break;
-                    }
+        let prompt_display = format!(
+            "{} {} {} ",
+            style("›").for_stderr().color256(216).bold(),
+            style("Media URL  [u / s / h / d / c / q]")
+                .for_stderr()
+                .color256(183)
+                .bold(),
+            style("·").for_stderr().color256(245)
+        );
+        let (wake_tx, wake_rx) = oneshot::channel();
+        let mut watch_rx = update_rx.clone();
+        let shown_clone = shown_identities.clone();
+        let bridge = tokio::spawn(async move {
+            loop {
+                if has_unshown_upgrade(&watch_rx.borrow().clone(), &shown_clone) {
+                    let _ = wake_tx.send(());
+                    break;
                 }
-            });
-            let outcome = read_unix_raw_line_with_wake(prompt_display, wake_rx).await?;
-            bridge.abort();
-            return Ok(match outcome {
-                TtyPromptOutcome::Line(s) => PromptOutcome::Line(s),
-                TtyPromptOutcome::InterruptedByWake => PromptOutcome::UpdateReady,
-                TtyPromptOutcome::Quit => PromptOutcome::Quit,
-            });
+                if watch_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        let outcome = read_line_with_wake(prompt_display, wake_rx).await?;
+        bridge.abort();
+        match outcome {
+            TtyPromptOutcome::Line(s) => return Ok(PromptOutcome::Line(s)),
+            TtyPromptOutcome::InterruptedByWake => return Ok(PromptOutcome::UpdateReady),
+            TtyPromptOutcome::Quit => return Ok(PromptOutcome::Quit),
+            TtyPromptOutcome::FallbackToStandardPrompt => {}
         }
     }
 
@@ -1419,4 +1418,59 @@ fn truncate_single_line(s: &str, max_chars: usize) -> String {
     let keep = max_chars.saturating_sub(3);
     let prefix: String = single.chars().take(keep).collect();
     format!("{prefix}...")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_upgrade(
+        update_available: bool,
+        skipped: bool,
+        version: &str,
+        sha: &str,
+    ) -> crate::updater::UpdateCheckInfo {
+        crate::updater::UpdateCheckInfo {
+            current_version: crate::updater::CURRENT_VERSION.to_string(),
+            current_sha: "oldsha".to_string(),
+            available_version: Some(version.to_string()),
+            remote_sha: Some(sha.to_string()),
+            commit_message: None,
+            release_tag: Some("latest".to_string()),
+            release_notes: vec![],
+            update_available,
+            skipped,
+            offline: false,
+            rate_limited: false,
+            status_message: None,
+            binary_url: None,
+            sha256sums_url: None,
+            manifest_url: None,
+            expected_sha256: None,
+            expected_size_bytes: None,
+            can_self_update: false,
+            manual_instructions: vec![],
+            from_cache: false,
+            last_checked_at: None,
+        }
+    }
+
+    #[test]
+    fn test_has_unshown_upgrade_deduplicates_and_respects_skip() {
+        let mut shown = HashSet::new();
+        assert!(!has_unshown_upgrade(&None, &shown));
+
+        let no_update = Some(sample_upgrade(false, false, "0.1.4", "abc123"));
+        assert!(!has_unshown_upgrade(&no_update, &shown));
+
+        let skipped = Some(sample_upgrade(true, true, "0.1.4", "abc123"));
+        assert!(!has_unshown_upgrade(&skipped, &shown));
+
+        let ready = Some(sample_upgrade(true, false, "0.1.4", "abc123"));
+        assert!(has_unshown_upgrade(&ready, &shown));
+        if let Some(key) = ready.as_ref().and_then(|u| u.identity_key()) {
+            shown.insert(key);
+        }
+        assert!(!has_unshown_upgrade(&ready, &shown));
+    }
 }

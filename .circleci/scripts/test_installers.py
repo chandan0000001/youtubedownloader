@@ -30,6 +30,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_checksum_and_metadata(self):
         self.assertEqual(i.verify(self.payload, self.manifest, self.sums, self.asset, "0.1.4"), self.commit)
+        sha256_commit = {**self.manifest, "commit_sha": "b" * 64}
+        self.assertEqual(i.verify(self.payload, sha256_commit, self.sums, self.asset, "0.1.4"), "b" * 64)
         for payload, sums in [(b"corrupt", self.sums), (self.payload, ""), (self.payload, self.sums + "\n" + self.sums)]:
             with self.assertRaises(ValueError):
                 i.verify(payload, self.manifest, sums, self.asset, "0.1.4")

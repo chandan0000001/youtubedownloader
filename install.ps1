@@ -51,7 +51,7 @@ try {
         Get-HttpsFile $Assets[0].browser_download_url (Join-Path $Stage $Name)
     }
     $Manifest = Get-Content -LiteralPath (Join-Path $Stage "release-manifest.json") -Raw | ConvertFrom-Json
-    if ($Manifest.schema_version -ne 1 -or $Manifest.commit_sha -notmatch "^[a-fA-F0-9]{40}$") { throw "Invalid release manifest." }
+    if ($Manifest.schema_version -ne 1 -or $Manifest.commit_sha -notmatch "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$") { throw "Invalid release manifest." }
     if ($Release.tag_name -ne "latest" -and $Release.tag_name -ne "v$($Manifest.version)") { throw "Manifest/tag mismatch." }
     if ($Version -ne "latest" -and $Version -ne $Release.tag_name) { throw "Requested release mismatch." }
     $Binary = Join-Path $Stage $AssetName

@@ -43,7 +43,7 @@ def verify(payload, manifest, sums, asset, expected_version):
     if manifest.get("schema_version") != 1 or manifest.get("version") != expected_version:
         raise ValueError("Release manifest version mismatch")
     commit = manifest.get("commit_sha", "")
-    if not re.fullmatch(r"[a-fA-F0-9]{40}", commit):
+    if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", commit):
         raise ValueError("Invalid manifest commit identity")
     info = manifest["assets"][asset]
     entries = [line.split() for line in sums.splitlines()]

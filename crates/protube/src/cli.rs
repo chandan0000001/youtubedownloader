@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,10 @@ use protube_core::models::{
 };
 use protube_core::path_guard::{platform_subfolder_name, resolve_output_dir, RequestOrigin};
 use protube_core::store::default_downloads_dir;
+use protube_core::tty_prompt::{read_unix_raw_line_with_wake, TtyPromptOutcome};
 use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
+use tokio::sync::{oneshot, watch};
 
 use crate::ascii_art::{
     format_bytes_human, format_elapsed, print_contact_developer, print_info_card,
@@ -51,33 +54,75 @@ pub async fn run_interactive(
         eprintln!("Warning: `ffmpeg` not found in PATH.");
     }
 
+    let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
+    let (bg_update_tx, mut bg_update_rx) =
+        watch::channel::<Option<crate::updater::UpdateCheckInfo>>(None);
+    let mut bg_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut shown_update_identities: HashSet<String> = HashSet::new();
+
     if open_settings_first {
         run_settings_menu(&engine, &theme).await?;
         settings = engine.get_settings()?;
         print_protube_banner(&settings);
-    } else if initial_input.is_none()
+    }
+
+    if initial_input.is_none()
         && std::env::var_os("PROTUBE_NO_UPDATE_CHECK").is_none()
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
     {
-        if let Ok(Ok(info)) = tokio::time::timeout(
-            Duration::from_millis(1200),
-            crate::updater::check_for_update_with_store(&engine.store, 2),
-        )
-        .await
-        {
-            if info.update_available && !info.skipped {
-                prompt_startup_update(&engine, &theme, &info).await?;
+        let bg_store = engine.store.clone();
+        let tx = bg_update_tx.clone();
+        let rx = bg_shutdown_rx.clone();
+        bg_task = Some(tokio::spawn(async move {
+            if let Ok(info) = crate::updater::check_for_update_background_with_store(
+                Some(&bg_store),
+                false,
+                Some(rx),
+            )
+            .await
+            {
+                let _ = tx.send(Some(info));
             }
-        }
+        }));
     }
 
     let mut pending_input = initial_input;
     loop {
+        if pending_input.is_none() {
+            maybe_prompt_pending_update(
+                &engine,
+                &theme,
+                &mut bg_update_rx,
+                &mut shown_update_identities,
+            )
+            .await?;
+        }
+
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
-            _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Media URL  [u / s / h / d / c / q]")
-                .interact_text()?,
+            _ => match prompt_media_url_with_update_watch(
+                &theme,
+                &mut bg_update_rx,
+                &shown_update_identities,
+            )
+            .await?
+            {
+                PromptOutcome::Line(line) => line,
+                PromptOutcome::UpdateReady => {
+                    maybe_prompt_pending_update(
+                        &engine,
+                        &theme,
+                        &mut bg_update_rx,
+                        &mut shown_update_identities,
+                    )
+                    .await?;
+                    continue;
+                }
+                PromptOutcome::Quit => {
+                    println!("Bye!");
+                    break;
+                }
+            },
         };
 
         let trimmed = raw.trim();
@@ -156,6 +201,13 @@ pub async fn run_interactive(
             if let Err(err) = execute_and_watch(&engine, req).await {
                 eprintln!("\x1b[31mError:\x1b[0m {err}\n");
             }
+            maybe_prompt_pending_update(
+                &engine,
+                &theme,
+                &mut bg_update_rx,
+                &mut shown_update_identities,
+            )
+            .await?;
         } else {
             println!("  Cancelled — returning to URL entry.\n");
             continue;
@@ -170,7 +222,119 @@ pub async fn run_interactive(
         }
     }
 
+    let _ = bg_shutdown_tx.send(true);
+    if let Some(handle) = bg_task {
+        handle.abort();
+    }
+
     Ok(())
+}
+
+enum PromptOutcome {
+    Line(String),
+    UpdateReady,
+    Quit,
+}
+
+fn has_unshown_upgrade(
+    info_opt: &Option<crate::updater::UpdateCheckInfo>,
+    shown_identities: &HashSet<String>,
+) -> bool {
+    let Some(info) = info_opt.as_ref() else {
+        return false;
+    };
+    if !info.update_available || info.skipped {
+        return false;
+    }
+    match info.identity_key() {
+        Some(key) => !shown_identities.contains(&key),
+        None => true,
+    }
+}
+
+async fn maybe_prompt_pending_update(
+    engine: &ProTubeEngine,
+    theme: &ColorfulTheme,
+    update_rx: &mut watch::Receiver<Option<crate::updater::UpdateCheckInfo>>,
+    shown_identities: &mut HashSet<String>,
+) -> Result<()> {
+    let info_opt = update_rx.borrow().clone();
+    if !has_unshown_upgrade(&info_opt, shown_identities) {
+        return Ok(());
+    }
+    let Some(info) = info_opt else {
+        return Ok(());
+    };
+    if let Some(key) = info.identity_key() {
+        shown_identities.insert(key);
+    }
+    // Mark current value seen cleanly before rendering
+    let _ = update_rx.borrow_and_update();
+    prompt_startup_update(engine, theme, &info).await
+}
+
+async fn prompt_media_url_with_update_watch(
+    _theme: &ColorfulTheme,
+    update_rx: &mut watch::Receiver<Option<crate::updater::UpdateCheckInfo>>,
+    shown_identities: &HashSet<String>,
+) -> Result<PromptOutcome> {
+    if has_unshown_upgrade(&update_rx.borrow().clone(), shown_identities) {
+        return Ok(PromptOutcome::UpdateReady);
+    }
+
+    #[cfg(unix)]
+    {
+        if std::io::IsTerminal::is_terminal(&std::io::stdin())
+            && std::io::IsTerminal::is_terminal(&std::io::stderr())
+        {
+            let prompt_display = format!(
+                "{} {} {} ",
+                style("›").for_stderr().color256(216).bold(),
+                style("Media URL  [u / s / h / d / c / q]")
+                    .for_stderr()
+                    .color256(183)
+                    .bold(),
+                style("·").for_stderr().color256(245)
+            );
+            let (wake_tx, wake_rx) = oneshot::channel();
+            let mut watch_rx = update_rx.clone();
+            let shown_clone = shown_identities.clone();
+            let bridge = tokio::spawn(async move {
+                loop {
+                    if has_unshown_upgrade(&watch_rx.borrow().clone(), &shown_clone) {
+                        let _ = wake_tx.send(());
+                        break;
+                    }
+                    if watch_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let outcome = read_unix_raw_line_with_wake(prompt_display, wake_rx).await?;
+            bridge.abort();
+            return Ok(match outcome {
+                TtyPromptOutcome::Line(s) => PromptOutcome::Line(s),
+                TtyPromptOutcome::InterruptedByWake => PromptOutcome::UpdateReady,
+                TtyPromptOutcome::Quit => PromptOutcome::Quit,
+            });
+        }
+    }
+
+    let line = tokio::task::spawn_blocking(|| {
+        let accent = Style::new().for_stderr().color256(183);
+        let prompt_theme = ColorfulTheme {
+            prompt_style: accent.clone().bold(),
+            prompt_prefix: style("›".into()).for_stderr().color256(216).bold(),
+            active_item_style: accent.clone(),
+            values_style: accent,
+            ..ColorfulTheme::default()
+        };
+        Input::<String>::with_theme(&prompt_theme)
+            .with_prompt("Media URL  [u / s / h / d / c / q]")
+            .interact_text()
+    })
+    .await??;
+    Ok(PromptOutcome::Line(line))
 }
 
 async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Result<()> {

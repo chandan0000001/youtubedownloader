@@ -124,7 +124,7 @@ export default function App() {
       }
     }
     try {
-      const info = await checkForUpdate();
+      const info = await checkForUpdate(clearDismissed);
       setUpdateInfo(info);
     } catch {
       // keep startup non-blocking if update check fails

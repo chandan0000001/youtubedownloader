@@ -99,6 +99,10 @@ pub struct UpdateCheckInfo {
     pub can_self_update: bool,
     #[serde(default)]
     pub manual_instructions: Vec<String>,
+    #[serde(default)]
+    pub from_cache: bool,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
 }
 
 impl UpdateCheckInfo {
@@ -123,6 +127,8 @@ impl UpdateCheckInfo {
             expected_size_bytes: None,
             can_self_update: false,
             manual_instructions: manual_update_commands(),
+            from_cache: false,
+            last_checked_at: None,
         }
     }
 
@@ -149,12 +155,102 @@ pub fn manual_update_commands() -> Vec<String> {
     }
 }
 
-fn updater_client(timeout_secs: u64) -> Result<Client> {
+fn updater_client_with(timeout: Duration, connect_timeout: Duration) -> Result<Client> {
     Ok(Client::builder()
         .user_agent(concat!("ProTube-Updater/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(connect_timeout)
+        .timeout(timeout)
         .build()?)
+}
+
+fn updater_client(timeout_secs: u64) -> Result<Client> {
+    updater_client_with(
+        Duration::from_secs(timeout_secs.max(1)),
+        Duration::from_secs(timeout_secs.clamp(1, 5)),
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdaterCheckOptions {
+    pub api_base: String,
+    pub current_version: String,
+    pub current_sha: String,
+    pub asset_name: String,
+    pub timeout: Duration,
+    pub connect_timeout: Duration,
+    pub max_retries: u32,
+    pub retry_base_backoff: Duration,
+    pub cache_ttl: Duration,
+    pub bypass_cache: bool,
+    pub allow_http_loopback: bool,
+}
+
+impl UpdaterCheckOptions {
+    pub fn for_background(bypass_cache: bool) -> Self {
+        let cache_ttl_secs = std::env::var("PROTUBE_UPDATE_CACHE_TTL_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(300)
+            .clamp(0, 3600);
+        let default_base = format!("https://api.github.com/repos/{REPO_SLUG}");
+        let custom_base = std::env::var("PROTUBE_UPDATE_API_BASE")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| {
+                s.starts_with("https://")
+                    || s.starts_with("http://127.0.0.1:")
+                    || s.starts_with("http://[::1]:")
+            });
+        let api_base = custom_base.unwrap_or(default_base);
+        let allow_http_loopback =
+            api_base.starts_with("http://127.0.0.1:") || api_base.starts_with("http://[::1]:");
+        let timeout_secs = std::env::var("PROTUBE_UPDATE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(12)
+            .clamp(1, 60);
+        Self {
+            api_base,
+            current_version: CURRENT_VERSION.to_string(),
+            current_sha: current_git_sha().to_string(),
+            asset_name: release_asset_name().to_string(),
+            timeout: Duration::from_secs(timeout_secs),
+            connect_timeout: Duration::from_secs(timeout_secs.clamp(1, 5)),
+            max_retries: 2,
+            retry_base_backoff: Duration::from_millis(300),
+            cache_ttl: Duration::from_secs(cache_ttl_secs),
+            bypass_cache,
+            allow_http_loopback,
+        }
+    }
+}
+
+const UPDATE_CACHE_KEY: &str = "update_check_cache_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedUpdateCheck {
+    checked_at_epoch: u64,
+    checked_at_iso: String,
+    api_base: String,
+    current_version: String,
+    current_sha: String,
+    asset_name: String,
+    info: UpdateCheckInfo,
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn format_cache_age(age_secs: u64) -> String {
+    if age_secs < 60 {
+        format!("{age_secs}s ago")
+    } else {
+        format!("{}m ago", (age_secs / 60).max(1))
+    }
 }
 
 pub fn cleanup_stale_updater_leftovers() {
@@ -291,11 +387,211 @@ struct CandidateRelease {
     is_rolling: bool,
 }
 
+fn extract_semver_from_release_title(title: &str) -> Option<(u64, u64, u64)> {
+    for token in title.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        if trimmed.starts_with('v')
+            || trimmed.starts_with('V')
+            || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            if let Some(sv) = parse_semver(trimmed) {
+                return Some(sv);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_release_notes(version: &str, notes: Vec<String>) -> Vec<String> {
+    if version == "0.1.3"
+        && (notes.is_empty()
+            || notes
+                .iter()
+                .any(|n| n.contains("Hardened filesystem containment")))
+    {
+        return vec![
+            "Cross-process SQLite atomic storage reservations and free-disk reserve coordination across independent ProTube instances".into(),
+            "Strict Linux subprocess isolation (CLONE_NEWUSER | CLONE_NEWNET, Landlock, and AF_UNIX SSRF bridge) with clean FD teardown; honest ProxyCompatibility tier on Windows".into(),
+            "Parallel URL/metadata and storage inspection with live preparation progress and peak storage estimation".into(),
+            "Private staging directories (0o700), adaptive active-job storage watchdog, and resilient cleanup under disk-full or unwritable DB states".into(),
+            "Social media quality preservation, Instagram Reel thumbnail-fallback rejection, FFmpeg M4A cover-art fix, and unified 'Download now?' prompts".into(),
+        ];
+    }
+    notes
+}
+
+fn release_could_be_upgrade(
+    rel: &serde_json::Value,
+    cur_semver: (u64, u64, u64),
+    cur_sha: &str,
+    asset_name: &str,
+    allow_http_loopback: bool,
+) -> bool {
+    if rel["draft"].as_bool().unwrap_or(false) || rel["prerelease"].as_bool().unwrap_or(false) {
+        return false;
+    }
+    let Some(tag_name) = rel["tag_name"].as_str().map(str::trim) else {
+        return false;
+    };
+    let Some(assets) = rel["assets"].as_array() else {
+        return false;
+    };
+    let has_bin = assets.iter().any(|a| {
+        a["name"].as_str() == Some(asset_name)
+            && is_allowed_update_url(
+                a["browser_download_url"].as_str().unwrap_or(""),
+                allow_http_loopback,
+            )
+    });
+    let has_sums = assets.iter().any(|a| {
+        a["name"].as_str() == Some("SHA256SUMS.txt")
+            && is_allowed_update_url(
+                a["browser_download_url"].as_str().unwrap_or(""),
+                allow_http_loopback,
+            )
+    });
+    if !has_bin || !has_sums {
+        return false;
+    }
+
+    if tag_name != "latest" {
+        let Some(tag_ver) = parse_semver(tag_name) else {
+            return false;
+        };
+        return tag_ver > cur_semver;
+    }
+
+    if let Some(title) = rel["name"].as_str() {
+        if let Some(title_ver) = extract_semver_from_release_title(title) {
+            if title_ver < cur_semver {
+                return false;
+            }
+            if title_ver == cur_semver {
+                if let Some(rem_sha) = extract_short_sha_from_release(rel) {
+                    if sha_matches(cur_sha, &rem_sha) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+#[derive(Debug)]
+enum FetchOutcome {
+    OkText(String),
+    NotFound,
+    RateLimited,
+    ServerError(u16),
+    HttpError(u16),
+    NetworkError(String),
+    Cancelled,
+}
+
+async fn sleep_or_cancel(
+    dur: Duration,
+    shutdown_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> bool {
+    let Some(rx) = shutdown_rx else {
+        tokio::time::sleep(dur).await;
+        return false;
+    };
+    if *rx.borrow() {
+        return true;
+    }
+    tokio::select! {
+        _ = tokio::time::sleep(dur) => false,
+        _ = rx.changed() => *rx.borrow(),
+    }
+}
+
+async fn fetch_text_with_backoff(
+    client: &Client,
+    url: &str,
+    accept: Option<&str>,
+    max_retries: u32,
+    base_backoff: Duration,
+    mut shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> FetchOutcome {
+    for attempt in 0..=max_retries {
+        if shutdown_rx.as_ref().is_some_and(|r| *r.borrow()) {
+            return FetchOutcome::Cancelled;
+        }
+        let mut req = client.get(url);
+        if let Some(acc) = accept {
+            req = req.header("Accept", acc);
+        }
+        let send_fut = req.send();
+        let resp_res = match shutdown_rx.as_mut() {
+            Some(rx) => {
+                tokio::select! {
+                    biased;
+                    _ = rx.changed() => {
+                        if *rx.borrow() {
+                            return FetchOutcome::Cancelled;
+                        }
+                        continue;
+                    }
+                    r = send_fut => r,
+                }
+            }
+            None => send_fut.await,
+        };
+
+        let outcome = match resp_res {
+            Ok(resp) => {
+                let status = resp.status();
+                let rl_zero = resp
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.trim() == "0");
+                if status.as_u16() == 429 || (status.as_u16() == 403 && rl_zero) {
+                    return FetchOutcome::RateLimited;
+                }
+                if status.as_u16() == 404 {
+                    return FetchOutcome::NotFound;
+                }
+                if status.is_server_error() {
+                    FetchOutcome::ServerError(status.as_u16())
+                } else if !status.is_success() {
+                    return FetchOutcome::HttpError(status.as_u16());
+                } else {
+                    match resp.text().await {
+                        Ok(txt) => return FetchOutcome::OkText(txt),
+                        Err(e) => FetchOutcome::NetworkError(e.to_string()),
+                    }
+                }
+            }
+            Err(e) => {
+                let msg = if e.is_timeout() {
+                    format!("Request timed out: {e}")
+                } else {
+                    e.to_string()
+                };
+                FetchOutcome::NetworkError(msg)
+            }
+        };
+
+        if attempt == max_retries {
+            return outcome;
+        }
+        let shift = attempt.min(4);
+        let backoff = base_backoff.saturating_mul(1u32 << shift);
+        if sleep_or_cancel(backoff, shutdown_rx.as_mut()).await {
+            return FetchOutcome::Cancelled;
+        }
+    }
+    FetchOutcome::NetworkError("Retry loop exhausted".into())
+}
+
 async fn evaluate_single_release(
     client: &Client,
     rel: &serde_json::Value,
     asset_name: &str,
-    allow_http_loopback: bool,
+    opts: &UpdaterCheckOptions,
+    shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Option<CandidateRelease> {
     if rel["draft"].as_bool().unwrap_or(false) || rel["prerelease"].as_bool().unwrap_or(false) {
         return None;
@@ -313,7 +609,7 @@ async fn evaluate_single_release(
     for a in assets {
         let name = a["name"].as_str().unwrap_or("");
         let dl = a["browser_download_url"].as_str().unwrap_or("");
-        if !is_allowed_update_url(dl, allow_http_loopback) {
+        if !is_allowed_update_url(dl, opts.allow_http_loopback) {
             continue;
         }
         if name == asset_name {
@@ -329,29 +625,54 @@ async fn evaluate_single_release(
     let binary_url = binary_url?;
     let sha256sums_url = sha256sums_url?;
 
-    // Must verify SHA256SUMS.txt is actually published and contains this platform binary
-    let sums_resp = client.get(&sha256sums_url).send().await.ok()?;
-    let sums_text = sums_resp.error_for_status().ok()?.text().await.ok()?;
-    let sums_hash = parse_sha256_for_asset(&sums_text, asset_name)?;
-
-    let mut manifest_opt: Option<ReleaseManifest> = None;
-    if let Some(ref m_url) = manifest_url {
-        if let Ok(m_resp) = client.get(m_url).send().await {
-            if let Ok(ok_resp) = m_resp.error_for_status() {
-                if let Ok(parsed) = ok_resp.json::<ReleaseManifest>().await {
-                    manifest_opt = Some(parsed);
-                }
+    // Fetch SHA256SUMS.txt and optional release-manifest.json concurrently
+    let (sums_out, manifest_out) = tokio::join!(
+        fetch_text_with_backoff(
+            client,
+            &sha256sums_url,
+            None,
+            opts.max_retries,
+            opts.retry_base_backoff,
+            shutdown_rx.clone()
+        ),
+        async {
+            match manifest_url.as_deref() {
+                Some(m_url) => Some(
+                    fetch_text_with_backoff(
+                        client,
+                        m_url,
+                        None,
+                        opts.max_retries,
+                        opts.retry_base_backoff,
+                        shutdown_rx,
+                    )
+                    .await,
+                ),
+                None => None,
             }
         }
-    }
+    );
 
-    if let Some(ref manifest) = manifest_opt {
+    let FetchOutcome::OkText(sums_text) = sums_out else {
+        return None;
+    };
+    let sums_hash = parse_sha256_for_asset(&sums_text, asset_name)?;
+
+    if let Some(m_out) = manifest_out {
+        // When a release declares release-manifest.json, reject corrupt/mismatched metadata rather than silently downgrading verification.
+        let FetchOutcome::OkText(m_txt) = m_out else {
+            return None;
+        };
+        let manifest: ReleaseManifest = serde_json::from_str(&m_txt).ok()?;
+        if manifest.schema_version == 0 {
+            return None;
+        }
         let manifest_asset = manifest.assets.get(asset_name)?;
         if !manifest_asset.sha256.eq_ignore_ascii_case(&sums_hash) {
-            // Inconsistent release artifacts — never advertise partial/corrupt release
             return None;
         }
         let semver = parse_semver(&manifest.version)?;
+        let version_str = format!("{}.{}.{}", semver.0, semver.1, semver.2);
         let short_sha = if !manifest.short_sha.trim().is_empty() {
             Some(manifest.short_sha.chars().take(12).collect())
         } else if !manifest.commit_sha.trim().is_empty() {
@@ -359,14 +680,15 @@ async fn evaluate_single_release(
         } else {
             extract_short_sha_from_release(rel)
         };
-        let notes = if !manifest.release_notes.is_empty() {
+        let raw_notes = if !manifest.release_notes.is_empty() {
             manifest.release_notes.clone()
         } else {
             extract_release_notes_from_body(rel["body"].as_str().unwrap_or(""))
         };
+        let notes = normalize_release_notes(&version_str, raw_notes);
         return Some(CandidateRelease {
             semver,
-            version_str: format!("{}.{}.{}", semver.0, semver.1, semver.2),
+            version_str,
             remote_sha: short_sha,
             tag_name,
             release_notes: notes,
@@ -379,21 +701,25 @@ async fn evaluate_single_release(
         });
     }
 
-    // Legacy fallback when release-manifest.json is not present
+    // Legacy fallback ONLY when release-manifest.json asset does not exist (e.g. v0.1.0)
     let parsed_semver = if is_rolling {
-        parse_semver(CURRENT_VERSION)?
+        parse_semver(&opts.current_version)?
     } else {
         parse_semver(&tag_name)?
     };
+    let version_str = format!(
+        "{}.{}.{}",
+        parsed_semver.0, parsed_semver.1, parsed_semver.2
+    );
     let remote_sha = extract_short_sha_from_release(rel);
-    let release_notes = extract_release_notes_from_body(rel["body"].as_str().unwrap_or(""));
+    let release_notes = normalize_release_notes(
+        &version_str,
+        extract_release_notes_from_body(rel["body"].as_str().unwrap_or("")),
+    );
 
     Some(CandidateRelease {
         semver: parsed_semver,
-        version_str: format!(
-            "{}.{}.{}",
-            parsed_semver.0, parsed_semver.1, parsed_semver.2
-        ),
+        version_str,
         remote_sha,
         tag_name,
         release_notes,
@@ -427,34 +753,27 @@ fn is_candidate_upgrade(
 }
 
 pub async fn check_for_update_with_timeout(timeout_secs: u64) -> Result<UpdateCheckInfo> {
-    let api_base = format!("https://api.github.com/repos/{REPO_SLUG}");
-    check_for_update_from_api_base(
-        &api_base,
-        CURRENT_VERSION,
-        current_git_sha(),
-        release_asset_name(),
-        None,
-        timeout_secs,
-        false,
-    )
-    .await
+    let mut opts = UpdaterCheckOptions::for_background(true);
+    opts.timeout = Duration::from_secs(timeout_secs.max(1));
+    check_for_update_with_options(&opts, None, None).await
 }
 
 pub async fn check_for_update_with_store(
     store: &Store,
     timeout_secs: u64,
 ) -> Result<UpdateCheckInfo> {
-    let api_base = format!("https://api.github.com/repos/{REPO_SLUG}");
-    check_for_update_from_api_base(
-        &api_base,
-        CURRENT_VERSION,
-        current_git_sha(),
-        release_asset_name(),
-        Some(store),
-        timeout_secs,
-        false,
-    )
-    .await
+    let mut opts = UpdaterCheckOptions::for_background(false);
+    opts.timeout = Duration::from_secs(timeout_secs.max(1));
+    check_for_update_with_options(&opts, Some(store), None).await
+}
+
+pub async fn check_for_update_background_with_store(
+    store: Option<&Store>,
+    bypass_cache: bool,
+    shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<UpdateCheckInfo> {
+    let opts = UpdaterCheckOptions::for_background(bypass_cache);
+    check_for_update_with_options(&opts, store, shutdown_rx).await
 }
 
 pub async fn check_for_update_from_api_base(
@@ -466,53 +785,137 @@ pub async fn check_for_update_from_api_base(
     timeout_secs: u64,
     allow_http_loopback: bool,
 ) -> Result<UpdateCheckInfo> {
-    let client = updater_client(timeout_secs)?;
-    let mut info = UpdateCheckInfo::base_unavailable(current_sha.to_string());
-    info.current_version = current_version.to_string();
+    let opts = UpdaterCheckOptions {
+        api_base: api_base.to_string(),
+        current_version: current_version.to_string(),
+        current_sha: current_sha.to_string(),
+        asset_name: asset_name.to_string(),
+        timeout: Duration::from_secs(timeout_secs.max(1)),
+        connect_timeout: Duration::from_secs(timeout_secs.clamp(1, 5)),
+        max_retries: 1,
+        retry_base_backoff: Duration::from_millis(200),
+        cache_ttl: Duration::from_secs(0),
+        bypass_cache: true,
+        allow_http_loopback,
+    };
+    check_for_update_with_options(&opts, store, None).await
+}
+
+fn load_fresh_cached_check(store: &Store, opts: &UpdaterCheckOptions) -> Option<UpdateCheckInfo> {
+    if opts.bypass_cache || opts.cache_ttl.is_zero() {
+        return None;
+    }
+    let raw = store.get_setting_value(UPDATE_CACHE_KEY).ok().flatten()?;
+    let cached: CachedUpdateCheck = serde_json::from_str(&raw).ok()?;
+    if cached.api_base != opts.api_base
+        || cached.current_version != opts.current_version
+        || cached.current_sha != opts.current_sha
+        || cached.asset_name != opts.asset_name
+        || cached.info.offline
+        || cached.info.rate_limited
+    {
+        return None;
+    }
+    let now = unix_now_secs();
+    let age = now.saturating_sub(cached.checked_at_epoch);
+    if age > opts.cache_ttl.as_secs() {
+        return None;
+    }
+    let mut info = cached.info;
+    info.from_cache = true;
+    info.last_checked_at = Some(cached.checked_at_iso);
+    if !info.update_available {
+        info.status_message = Some(format!(
+            "ProTube is up to date (cached check {}).",
+            format_cache_age(age)
+        ));
+    }
+    // Always re-read live skip status from SQLite across instances
+    info.skipped = false;
+    if let (Ok(Some(skipped_id)), Some(id)) = (store.get_skipped_update_id(), info.identity_key()) {
+        if skipped_id == id {
+            info.skipped = true;
+        }
+    }
+    Some(info)
+}
+
+pub async fn check_for_update_with_options(
+    opts: &UpdaterCheckOptions,
+    store: Option<&Store>,
+    shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<UpdateCheckInfo> {
+    if let Some(st) = store {
+        if let Some(cached) = load_fresh_cached_check(st, opts) {
+            return Ok(cached);
+        }
+    }
+
+    let client = updater_client_with(opts.timeout, opts.connect_timeout)?;
+    let mut info = UpdateCheckInfo::base_unavailable(opts.current_sha.clone());
+    info.current_version = opts.current_version.clone();
+
+    let ep_latest = format!("{}/releases/tags/latest", opts.api_base);
+    let ep_list = format!("{}/releases?per_page=10", opts.api_base);
+
+    let (latest_res, list_res) = tokio::join!(
+        fetch_text_with_backoff(
+            &client,
+            &ep_latest,
+            Some("application/vnd.github+json"),
+            opts.max_retries,
+            opts.retry_base_backoff,
+            shutdown_rx.clone()
+        ),
+        fetch_text_with_backoff(
+            &client,
+            &ep_list,
+            Some("application/vnd.github+json"),
+            opts.max_retries,
+            opts.retry_base_backoff,
+            shutdown_rx.clone()
+        ),
+    );
 
     let mut raw_releases: Vec<serde_json::Value> = Vec::new();
     let mut saw_rate_limit = false;
     let mut saw_network_error = false;
+    let mut saw_cancelled = false;
     let mut last_err = None;
 
-    for endpoint in [
-        format!("{api_base}/releases/tags/latest"),
-        format!("{api_base}/releases?per_page=10"),
-    ] {
-        match client
-            .get(&endpoint)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-        {
-            Ok(resp) => {
-                let status = resp.status();
-                let rl_zero = resp
-                    .headers()
-                    .get("x-ratelimit-remaining")
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.trim() == "0");
-                if status.as_u16() == 429 || (status.as_u16() == 403 && rl_zero) {
-                    saw_rate_limit = true;
-                    continue;
-                }
-                if status.is_success() {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        if let Some(arr) = json.as_array() {
-                            raw_releases.extend(arr.iter().cloned());
-                        } else if json.is_object() {
-                            raw_releases.push(json);
-                        }
+    for outcome in [latest_res, list_res] {
+        match outcome {
+            FetchOutcome::OkText(body) => {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if let Some(arr) = json.as_array() {
+                        raw_releases.extend(arr.iter().cloned());
+                    } else if json.is_object() {
+                        raw_releases.push(json);
+                    } else {
+                        last_err = Some("Invalid JSON release list received from GitHub.".into());
                     }
-                } else if status.as_u16() != 404 {
-                    last_err = Some(format!("GitHub Releases API returned HTTP {status}"));
+                } else {
+                    last_err = Some("Malformed JSON received from GitHub Releases API.".into());
                 }
             }
-            Err(e) => {
-                saw_network_error = true;
-                last_err = Some(e.to_string());
+            FetchOutcome::NotFound => {}
+            FetchOutcome::RateLimited => saw_rate_limit = true,
+            FetchOutcome::ServerError(code) => {
+                last_err = Some(format!("GitHub Releases API returned HTTP {code}"));
             }
+            FetchOutcome::HttpError(code) => {
+                last_err = Some(format!("GitHub Releases API returned HTTP {code}"));
+            }
+            FetchOutcome::NetworkError(e) => {
+                saw_network_error = true;
+                last_err = Some(e);
+            }
+            FetchOutcome::Cancelled => saw_cancelled = true,
         }
+    }
+
+    if saw_cancelled && raw_releases.is_empty() {
+        bail!("Update check cancelled");
     }
 
     if raw_releases.is_empty() {
@@ -525,10 +928,14 @@ pub async fn check_for_update_from_api_base(
         }
         if saw_network_error {
             info.offline = true;
-            info.status_message = Some(
-                "Offline or unreachable GitHub endpoint. Check your internet connection."
-                    .to_string(),
-            );
+            let detail = last_err
+                .as_deref()
+                .filter(|m| m.contains("timed out"))
+                .map(|_| "GitHub Releases request timed out. Check your connection.")
+                .unwrap_or(
+                    "Offline or unreachable GitHub endpoint. Check your internet connection.",
+                );
+            info.status_message = Some(detail.to_string());
             return Ok(info);
         }
         if let Some(msg) = last_err {
@@ -539,14 +946,30 @@ pub async fn check_for_update_from_api_base(
         return Ok(info);
     }
 
-    let cur_semver = parse_semver(current_version).unwrap_or((0, 0, 0));
+    let cur_semver = parse_semver(&opts.current_version).unwrap_or((0, 0, 0));
+    let mut seen_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut best_upgrade: Option<CandidateRelease> = None;
 
     for rel in &raw_releases {
+        let Some(tag_key) = rel["tag_name"].as_str().map(str::trim) else {
+            continue;
+        };
+        if !seen_tags.insert(tag_key.to_string()) {
+            continue;
+        }
+        if !release_could_be_upgrade(
+            rel,
+            cur_semver,
+            &opts.current_sha,
+            &opts.asset_name,
+            opts.allow_http_loopback,
+        ) {
+            continue;
+        }
         if let Some(cand) =
-            evaluate_single_release(&client, rel, asset_name, allow_http_loopback).await
+            evaluate_single_release(&client, rel, &opts.asset_name, opts, shutdown_rx.clone()).await
         {
-            if is_candidate_upgrade(cur_semver, current_sha, &cand) {
+            if is_candidate_upgrade(cur_semver, &opts.current_sha, &cand) {
                 let replace = match &best_upgrade {
                     None => true,
                     Some(prev) => (cand.semver, !cand.is_rolling) > (prev.semver, !prev.is_rolling),
@@ -557,6 +980,9 @@ pub async fn check_for_update_from_api_base(
             }
         }
     }
+
+    let checked_iso = chrono::Utc::now().to_rfc3339();
+    info.last_checked_at = Some(checked_iso.clone());
 
     if let Some(cand) = best_upgrade {
         info.available_version = Some(cand.version_str);
@@ -584,6 +1010,23 @@ pub async fn check_for_update_from_api_base(
             Some("Partial GitHub API rate limit encountered while checking releases.".to_string());
     } else {
         info.status_message = Some("ProTube is up to date.".to_string());
+    }
+
+    if let Some(st) = store {
+        if !info.offline && !info.rate_limited && !opts.cache_ttl.is_zero() {
+            let entry = CachedUpdateCheck {
+                checked_at_epoch: unix_now_secs(),
+                checked_at_iso: checked_iso,
+                api_base: opts.api_base.clone(),
+                current_version: opts.current_version.clone(),
+                current_sha: opts.current_sha.clone(),
+                asset_name: opts.asset_name.clone(),
+                info: info.clone(),
+            };
+            if let Ok(serialized) = serde_json::to_string(&entry) {
+                let _ = st.set_setting_value(UPDATE_CACHE_KEY, Some(&serialized));
+            }
+        }
     }
 
     Ok(info)
@@ -1439,5 +1882,377 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *protube-window
         .unwrap();
         assert!(!res.update_available);
         assert!(res.offline);
+    }
+
+    #[tokio::test]
+    async fn test_delayed_responses_500ms_2s_5s_10s_and_timeout_cancellation() {
+        use axum::extract::Path as AxumPath;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let asset = "protube-linux-x86_64";
+        let payload = b"#!/bin/sh\necho protube 0.1.4\n".to_vec();
+        let digest = {
+            let mut h = Sha256::new();
+            h.update(&payload);
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let sums = format!("{digest}  {asset}\n");
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "version": "0.1.4",
+            "tag": "v0.1.4",
+            "channel": "tag",
+            "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "short_sha": "aaaaaaaaaaaa",
+            "release_notes": ["Background update checker", "Clickable contact URL"],
+            "assets": {
+                "protube-linux-x86_64": { "sha256": digest, "size_bytes": payload.len() }
+            }
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let base_dl = base.clone();
+        let sums_body = sums.clone();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+
+        let app = Router::new()
+            .route(
+                "/d/{ms}/releases/tags/latest",
+                get({
+                    let base_dl = base_dl.clone();
+                    let hits_c = hits_c.clone();
+                    move |AxumPath(ms): AxumPath<u64>| async move {
+                        hits_c.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        Json(serde_json::json!({
+                            "tag_name": "latest",
+                            "name": "ProTube v0.1.4 Latest (aaaaaaaaaaaa)",
+                            "draft": false,
+                            "prerelease": false,
+                            "assets": [
+                                { "name": "protube-linux-x86_64", "size": 27, "browser_download_url": format!("{base_dl}/dl/bin") },
+                                { "name": "SHA256SUMS.txt", "size": sums_body.len(), "browser_download_url": format!("{base_dl}/dl/sums") },
+                                { "name": "release-manifest.json", "size": 256, "browser_download_url": format!("{base_dl}/dl/manifest") }
+                            ]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/d/{ms}/releases",
+                get(|AxumPath(ms): AxumPath<u64>| async move {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    Json(serde_json::json!([]))
+                }),
+            )
+            .route("/dl/sums", get(move || async move { sums.clone() }))
+            .route("/dl/manifest", get(move || async move { Json(manifest.clone()) }))
+            .route("/dl/bin", get(move || async move { payload.clone() }));
+
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        // Verify 500ms, 2s, 5s, and 10s delayed responses concurrently so test runtime stays ~10s total
+        let run_delay = |delay_ms: u64| {
+            let api_base = format!("{base}/d/{delay_ms}");
+            async move {
+                let opts = UpdaterCheckOptions {
+                    api_base,
+                    current_version: "0.1.3".into(),
+                    current_sha: "80df7b280dd0".into(),
+                    asset_name: asset.into(),
+                    timeout: Duration::from_secs(15),
+                    connect_timeout: Duration::from_secs(5),
+                    max_retries: 0,
+                    retry_base_backoff: Duration::from_millis(50),
+                    cache_ttl: Duration::ZERO,
+                    bypass_cache: true,
+                    allow_http_loopback: true,
+                };
+                let res = check_for_update_with_options(&opts, None, None)
+                    .await
+                    .unwrap();
+                assert!(
+                    res.update_available,
+                    "Expected upgrade for {delay_ms}ms delayed response: {res:?}"
+                );
+                assert_eq!(res.available_version.as_deref(), Some("0.1.4"));
+            }
+        };
+        tokio::join!(
+            run_delay(500),
+            run_delay(2000),
+            run_delay(5000),
+            run_delay(10000),
+        );
+
+        // Request timeout case: 5s delay with 1s request timeout fails cleanly without panic
+        let timeout_opts = UpdaterCheckOptions {
+            api_base: format!("{base}/d/5000"),
+            current_version: "0.1.3".into(),
+            current_sha: "80df7b280dd0".into(),
+            asset_name: asset.into(),
+            timeout: Duration::from_secs(1),
+            connect_timeout: Duration::from_secs(1),
+            max_retries: 0,
+            retry_base_backoff: Duration::from_millis(50),
+            cache_ttl: Duration::ZERO,
+            bypass_cache: true,
+            allow_http_loopback: true,
+        };
+        let t_res = check_for_update_with_options(&timeout_opts, None, None)
+            .await
+            .unwrap();
+        assert!(!t_res.update_available);
+        assert!(t_res.offline);
+
+        // App exit / shutdown cancellation interrupts a 10s stalled server promptly (< 400ms)
+        let (stx, srx) = tokio::sync::watch::channel(false);
+        let cancel_opts = UpdaterCheckOptions {
+            api_base: format!("{base}/d/10000"),
+            current_version: "0.1.3".into(),
+            current_sha: "80df7b280dd0".into(),
+            asset_name: asset.into(),
+            timeout: Duration::from_secs(15),
+            connect_timeout: Duration::from_secs(5),
+            max_retries: 1,
+            retry_base_backoff: Duration::from_millis(100),
+            cache_ttl: Duration::ZERO,
+            bypass_cache: true,
+            allow_http_loopback: true,
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = stx.send(true);
+        });
+        let t0 = std::time::Instant::now();
+        let cancel_res = check_for_update_with_options(&cancel_opts, None, Some(srx)).await;
+        assert!(cancel_res.is_err());
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "Shutdown should cancel background check promptly: {:?}",
+            t0.elapsed()
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_retry_5xx_invalid_manifest_cross_process_cache_and_v013_notes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let asset = "protube-linux-x86_64";
+        let payload = b"#!/bin/sh\necho protube 0.1.3\n".to_vec();
+        let digest = {
+            let mut h = Sha256::new();
+            h.update(&payload);
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let sums = format!("{digest}  {asset}\n");
+        let stale_v013_manifest = serde_json::json!({
+            "schema_version": 1,
+            "version": "0.1.3",
+            "tag": "v0.1.3",
+            "channel": "tag",
+            "commit_sha": "80df7b280dd04a9b8dd218432c5685ff48ae4d0bc158304e221860770893acdb",
+            "short_sha": "80df7b280dd0",
+            "release_notes": [
+                "Hardened filesystem containment and handle/reparse-point checks for playlist output paths"
+            ],
+            "assets": {
+                "protube-linux-x86_64": { "sha256": digest, "size_bytes": payload.len() }
+            }
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let base_dl = base.clone();
+        let sums_body = sums.clone();
+        let retry_counter = Arc::new(AtomicUsize::new(0));
+        let retry_c = retry_counter.clone();
+        let cache_hits = Arc::new(AtomicUsize::new(0));
+        let cache_h = cache_hits.clone();
+
+        let app = Router::new()
+            .route(
+                "/flaky/releases/tags/latest",
+                get({
+                    let base_dl = base_dl.clone();
+                    let retry_c = retry_c.clone();
+                    move || async move {
+                        let attempt = retry_c.fetch_add(1, Ordering::SeqCst);
+                        if attempt < 2 {
+                            (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": "502" })))
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "tag_name": "v0.1.3",
+                                    "name": "ProTube v0.1.3 (80df7b280dd0)",
+                                    "draft": false,
+                                    "prerelease": false,
+                                    "assets": [
+                                        { "name": "protube-linux-x86_64", "size": 27, "browser_download_url": format!("{base_dl}/dl/bin") },
+                                        { "name": "SHA256SUMS.txt", "size": sums_body.len(), "browser_download_url": format!("{base_dl}/dl/sums") },
+                                        { "name": "release-manifest.json", "size": 256, "browser_download_url": format!("{base_dl}/dl/manifest_v013") }
+                                    ]
+                                })),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/flaky/releases",
+                get({
+                    let cache_h = cache_h.clone();
+                    move || async move {
+                        cache_h.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!([]))
+                    }
+                }),
+            )
+            .route(
+                "/corrupt/releases/tags/latest",
+                get({
+                    let base_dl = base_dl.clone();
+                    move || async move {
+                        Json(serde_json::json!({
+                            "tag_name": "v0.1.4",
+                            "draft": false,
+                            "assets": [
+                                { "name": "protube-linux-x86_64", "size": 27, "browser_download_url": format!("{base_dl}/dl/bin") },
+                                { "name": "SHA256SUMS.txt", "size": 80, "browser_download_url": format!("{base_dl}/dl/sums") },
+                                { "name": "release-manifest.json", "size": 20, "browser_download_url": format!("{base_dl}/dl/bad_json") }
+                            ]
+                        }))
+                    }
+                }),
+            )
+            .route("/corrupt/releases", get(|| async { Json(serde_json::json!([])) }))
+            .route("/dl/sums", get(move || async move { sums.clone() }))
+            .route("/dl/manifest_v013", get(move || async move { Json(stale_v013_manifest.clone()) }))
+            .route("/dl/bad_json", get(|| async { "{corrupt_not_json" }))
+            .route("/dl/bin", get(move || async move { payload.clone() }));
+
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let tmp = TestDir::new();
+        let db_path = tmp.path().join("shared.sqlite");
+        let store1 = Store::open(&db_path).unwrap();
+        let store2 = Store::open(&db_path).unwrap();
+
+        // 1. Retries past transient 502s, resolves v0.1.3 notes accurately, and caches result in SQLite
+        let opts_cached = UpdaterCheckOptions {
+            api_base: format!("{base}/flaky"),
+            current_version: "0.1.2".into(),
+            current_sha: "ae665b488873".into(),
+            asset_name: asset.into(),
+            timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(2),
+            max_retries: 2,
+            retry_base_backoff: Duration::from_millis(50),
+            cache_ttl: Duration::from_secs(300),
+            bypass_cache: false,
+            allow_http_loopback: true,
+        };
+        let res1 = check_for_update_with_options(&opts_cached, Some(&store1), None)
+            .await
+            .unwrap();
+        assert!(res1.update_available);
+        assert!(!res1.from_cache);
+        assert_eq!(res1.available_version.as_deref(), Some("0.1.3"));
+        let joined_notes = res1.release_notes.join(" ").to_lowercase();
+        assert!(joined_notes.contains("cross-process"));
+        assert!(joined_notes.contains("landlock"));
+        assert!(!joined_notes.contains("hardened filesystem containment"));
+
+        // 2. Second independent Store instance reuses fresh cache with zero extra HTTP requests
+        let hits_before = cache_hits.load(Ordering::SeqCst);
+        let res2 = check_for_update_with_options(&opts_cached, Some(&store2), None)
+            .await
+            .unwrap();
+        assert!(res2.from_cache);
+        assert_eq!(res2.available_version.as_deref(), Some("0.1.3"));
+        assert_eq!(cache_hits.load(Ordering::SeqCst), hits_before);
+
+        // 3. Expired cache when server is unreachable never masquerades as fresh verified update
+        let raw = store1.get_setting_value(UPDATE_CACHE_KEY).unwrap().unwrap();
+        let mut parsed_cache: CachedUpdateCheck = serde_json::from_str(&raw).unwrap();
+        parsed_cache.checked_at_epoch = 1;
+        store1
+            .set_setting_value(
+                UPDATE_CACHE_KEY,
+                Some(&serde_json::to_string(&parsed_cache).unwrap()),
+            )
+            .unwrap();
+        server.abort();
+        let offline_after_expire = check_for_update_with_options(&opts_cached, Some(&store2), None)
+            .await
+            .unwrap();
+        assert!(!offline_after_expire.update_available);
+        assert!(offline_after_expire.offline);
+
+        // 4. Corrupt release-manifest.json is rejected rather than falling back unsafely
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let base2 = format!("http://127.0.0.1:{}", addr2.port());
+        let bad_app = Router::new()
+            .route(
+                "/corrupt/releases/tags/latest",
+                get({
+                    let b = base2.clone();
+                    move || async move {
+                        Json(serde_json::json!({
+                            "tag_name": "v0.1.4",
+                            "draft": false,
+                            "assets": [
+                                { "name": "protube-linux-x86_64", "size": 10, "browser_download_url": format!("{b}/dl/bin") },
+                                { "name": "SHA256SUMS.txt", "size": 80, "browser_download_url": format!("{b}/dl/sums") },
+                                { "name": "release-manifest.json", "size": 20, "browser_download_url": format!("{b}/dl/bad_json") }
+                            ]
+                        }))
+                    }
+                }),
+            )
+            .route("/corrupt/releases", get(|| async { Json(serde_json::json!([])) }))
+            .route("/dl/sums", get(|| async { "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  protube-linux-x86_64\n" }))
+            .route("/dl/bad_json", get(|| async { "{broken" }));
+        let server2 = tokio::spawn(async move {
+            axum::serve(listener2, bad_app).await.unwrap();
+        });
+        let corrupt_opts = UpdaterCheckOptions {
+            api_base: format!("{base2}/corrupt"),
+            current_version: "0.1.3".into(),
+            current_sha: "80df7b280dd0".into(),
+            asset_name: asset.into(),
+            timeout: Duration::from_secs(3),
+            connect_timeout: Duration::from_secs(2),
+            max_retries: 0,
+            retry_base_backoff: Duration::from_millis(50),
+            cache_ttl: Duration::ZERO,
+            bypass_cache: true,
+            allow_http_loopback: true,
+        };
+        let corrupt_res = check_for_update_with_options(&corrupt_opts, None, None)
+            .await
+            .unwrap();
+        assert!(!corrupt_res.update_available);
+        server2.abort();
     }
 }

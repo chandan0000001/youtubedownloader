@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use axum::body::Body;
-use axum::extract::{Extension, Path as AxumPath, State};
+use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -318,12 +318,25 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
     })
 }
 
+#[derive(Deserialize)]
+struct UpdateQuery {
+    force: Option<bool>,
+}
+
 async fn api_check_update(
     State(state): State<WebState>,
     Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Query(q): Query<UpdateQuery>,
 ) -> Response {
     let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
-    match crate::updater::check_for_update_with_store(&state.engine.store, 5).await {
+    let bypass_cache = q.force.unwrap_or(false);
+    match crate::updater::check_for_update_background_with_store(
+        Some(&state.engine.store),
+        bypass_cache,
+        None,
+    )
+    .await
+    {
         Ok(mut info) => {
             info.can_self_update = peer_loopback && !state.lan_mode;
             Json(info).into_response()

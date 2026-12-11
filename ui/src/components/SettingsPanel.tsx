@@ -327,7 +327,7 @@ export function SettingsPanel({
           <span>
             ProTube{" "}
             <strong className="text-zinc-200">
-              v{health?.version || "0.1.3"}
+              v{health?.version || "0.1.4"}
             </strong>
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`
@@ -344,7 +344,7 @@ export function SettingsPanel({
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 transition"
           >
-            Contact Developer (@coder_chandan)
+            Contact Developer (@coder_chandan · https://t.me/coder_chandan)
           </a>
           {onCheckUpdate && (
             <button

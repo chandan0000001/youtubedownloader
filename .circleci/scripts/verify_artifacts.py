@@ -19,16 +19,41 @@ def read_workspace_version() -> str:
     return m.group(1).strip()
 
 
-def extract_release_notes(tag: str) -> list[str]:
-    notes = [
-        "Hardened filesystem containment and handle/reparse-point checks for playlist output paths",
-        "Strict URL/source server-side derivation, bounded metadata reads, and redirect credential stripping",
-        "SSRF-validating loopback proxy for yt-dlp plus hardened chunk Content-Range and ETag verification",
-        "Transfer-aware temp storage reservations, free-disk reserve checks, and safe startup cleanup",
-        "Web UI stale inspect request cancellation (AbortController) and Telegram Contact (@coder_chandan)",
-    ]
+def extract_release_notes(
+    version: str,
+    tag: str,
+    changelog_path: Path = Path("CHANGELOG.md"),
+) -> list[str]:
+    if not changelog_path.is_file():
+        raise RuntimeError(f"Missing required changelog file: {changelog_path}")
+
+    content = changelog_path.read_text(encoding="utf-8")
+    target = version.strip().lstrip("vV")
+    heading_re = re.compile(r"^##\s+\[?v?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)\]?(?:\s|$)")
+
+    in_target_section = False
+    notes: list[str] = []
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        m = heading_re.match(line)
+        if m:
+            sec_ver = m.group(1)
+            if in_target_section:
+                break
+            if sec_ver == target:
+                in_target_section = True
+            continue
+        if in_target_section and (line.startswith("- ") or line.startswith("* ")):
+            item = line[2:].strip()
+            if item:
+                notes.append(item)
+
+    if not in_target_section:
+        raise RuntimeError(f"CHANGELOG.md has no section for version '{target}'")
+    if not notes:
+        raise RuntimeError(f"CHANGELOG.md section for version '{target}' contains no release bullet items")
     if tag:
-        notes.append(f"Versioned security and reliability release {tag}")
+        notes.append(f"Versioned release {tag}")
     return notes
 
 
@@ -102,7 +127,7 @@ def main() -> int:
         "commit_sha": expected_sha,
         "short_sha": short_sha,
         "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "release_notes": extract_release_notes(tag),
+        "release_notes": extract_release_notes(version, tag),
         "assets": assets_manifest,
     }
     manifest_path = Path("verified/release-assets/release-manifest.json")

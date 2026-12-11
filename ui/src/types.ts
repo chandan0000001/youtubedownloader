@@ -293,6 +293,8 @@ export interface UpdateCheckInfo {
   expected_size_bytes?: number | null;
   can_self_update: boolean;
   manual_instructions: string[];
+  from_cache?: boolean;
+  last_checked_at?: string | null;
 }
 
 export interface ApplyUpdateResp {

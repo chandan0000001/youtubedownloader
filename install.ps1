@@ -26,7 +26,7 @@ function Get-Requirements([string]$Binary) {
     return @($Status | Where-Object { -not $_.ready } | ForEach-Object { $_.name })
 }
 function Invoke-ProTubeInstall {
-Write-Host "PROTUBE — Installation Assistant"
+Write-Host "PROTUBE - Installation Assistant"
 $Architecture = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITEW6432")
 if (-not $Architecture) { $Architecture = $env:PROCESSOR_ARCHITECTURE }
 if ($env:OS -ne "Windows_NT" -or $Architecture -ne "AMD64") {

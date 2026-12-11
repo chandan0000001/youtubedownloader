@@ -24,6 +24,10 @@ class InstallerTests(unittest.TestCase):
                              assets={self.asset: dict(sha256=self.sha, size_bytes=len(self.payload))})
         self.sums = self.sha + "  " + self.asset
 
+    def test_windows_scripts_are_compatible_with_powershell_51_decoding(self):
+        for name in ["install.ps1", "build.ps1", "uninstall.ps1", ".circleci/scripts/test_windows_installers.ps1"]:
+            (ROOT / name).read_bytes().decode("ascii")
+
     def test_checksum_and_metadata(self):
         self.assertEqual(i.verify(self.payload, self.manifest, self.sums, self.asset, "0.1.4"), self.commit)
         for payload, sums in [(b"corrupt", self.sums), (self.payload, ""), (self.payload, self.sums + "\n" + self.sums)]:

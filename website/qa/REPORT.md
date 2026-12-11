@@ -40,7 +40,7 @@ Normal browser video regressions use a synthetic four-second HLS fixture with re
 
 ## Performance and visual evidence
 
-The standalone production output is approximately **2.5 MiB total**, including the lazy HLS engine. Main JavaScript is about 128.1kB gzip; the separate HLS chunk is 180.5kB gzip and is not part of the initial request. Vite emits a size advisory for that deliberately lazy chunk; it is not a build failure. Video bytes come from Mux as adaptive segments.
+The standalone production output is approximately **1.7 MiB total**, including the lazy HLS engine. Main JavaScript is about 128.1kB gzip; the separate HLS chunk is 180.5kB gzip and is not part of the initial request. Vite emits a size advisory for that deliberately lazy chunk; it is not a build failure. Video bytes come from Mux as adaptive segments.
 
 A local mobile Lighthouse measurement with Mux integration scored **100 performance, 100 accessibility, 100 best practices and 66 SEO**. The SEO score reflects intentional preview `noindex` until an approved `VITE_SITE_URL` exists. This measurement preceded the small proximity-buffer/inline-link follow-up; it is not a hosted production score. No deployed-domain measurement is claimed.
 
@@ -113,3 +113,49 @@ exact clipboard contents, clipboard denial, responsive address wrapping and all
 favicon/manifest assets. This revision was visually reviewed at desktop and
 phone sizes. Screenshots include `support-1440.png`, `support-390.png` and
 `support-820.png`. No transaction was attempted.
+
+## Follow-up: immediate product value instead of an opening sequence
+
+The owner found the opening seconds wasteful for visitors who keep scrolling.
+Inspection showed a title sequence followed by problem framing before the
+terminal demo at 11 seconds. The homepage now starts there, including on repeat;
+the uploaded Mux asset itself remains untouched. HLS.js starts at that segment
+instead of fetching the intro; native HLS seeks when metadata becomes available.
+Pausing offscreen and resuming retain the current position. No click controls,
+transport buttons, forced wait or artificial progress were introduced.
+
+The section text explains the URL → format → local file workflow immediately.
+The loader uses the original owner-supplied “Confused Think About It GIF by Pudgy
+Penguins” (56,671 bytes, 21 frames, 960ms loop), replacing the larger jellyfish
+assets. A 10,204-byte still handles reduced motion, data saving and offscreen
+states. Loading media totals 66,875 bytes rather than 855,235 bytes in the prior
+revision. It remains lazy and only animates while a visible preview needs data.
+The other supplied GIFs were 3.5–8.8MB and less relevant to the download workflow,
+so they were not added to the runtime bundle.
+
+The HLS fixture is now 16 seconds so tests can verify the actual 11-second start,
+no introductory segment requests, and repeat behavior. All 24 targeted video
+checks passed in 11.4 seconds. All nine actual Mux start/preparation/handoff
+checks passed in 13.8 seconds across desktop, phone and tablet. Measured prepared
+start latency was 148ms desktop, 169ms phone and 28ms tablet; these are local
+measurements, not latency guarantees. Build, TypeScript, lint, formatting and
+all 12 unit tests passed. Final full-suite and accessibility results follow.
+
+The loading GIF is copied byte for byte from the supplied asset pack, with its
+source attribution recorded here and in DESIGN. The original MP4 and source
+assets remain untouched. Changes are confined to `website/` and do not touch
+CircleCI, application code, releases, tags or version numbers.
+
+The final full suite after this change passed **73 browser tests**, with two
+intentional project skips, in 1.5 minutes. The fresh accessibility audit covered
+36 route/theme/viewport combinations with zero violations. The standalone output
+is approximately 1.7MiB, down from 2.5MiB; video media remains streamed from Mux.
+The unchanged source GIF SHA-256 is
+`07d977e4f0f09891fe7b2958841ba8953f4363e97073bce345078d13574dcf38`.
+Updated screenshots show the terminal demo as the first video scene and the
+small penguin loading state at desktop, phone and tablet sizes.
+
+A separate test against the actual Mux stream sought near the end and verified
+that playback restarted at the terminal demo rather than zero, including media
+reload after the earlier buffer was discarded. That live replay check passed
+in 4.7 seconds. Combined live coverage for this revision is ten checks.

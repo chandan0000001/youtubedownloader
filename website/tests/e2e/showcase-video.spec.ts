@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
       const name = url.pathname.endsWith(".bin")
         ? url.pathname.split("/").pop()!
         : "fixture.m3u8";
-      if (!["fixture.m3u8", "segment00.bin", "segment01.bin"].includes(name)) {
+      if (name !== "fixture.m3u8" && !/^segment0[0-7]\.bin$/.test(name)) {
         await route.abort();
         return;
       }
@@ -66,6 +66,15 @@ test("showcase loads on view, plays muted, pauses offscreen and resumes", async 
       { timeout: 15000 },
     )
     .toBeTruthy();
+  await expect
+    .poll(() =>
+      video.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThanOrEqual(showcaseMedia.startAt);
+  if (!liveMux)
+    expect(
+      mediaRequests.some((url) => /segment0[0-4]\.bin/.test(url)),
+    ).toBeFalsy();
   await expect(video).toHaveJSProperty("muted", true);
   await expect(video).toHaveJSProperty("controls", false);
   await expect(page.locator(".showcase-section button")).toHaveCount(0);
@@ -152,10 +161,6 @@ test("reduced motion and save-data stay static and video clicks do nothing", asy
   await expect(video).toHaveJSProperty("paused", true);
   await expect(page.locator(".showcase-loading img")).toHaveAttribute(
     "src",
-    showcaseMedia.loadingStill,
-  );
-  await expect(page.locator(".showcase-loading source")).toHaveAttribute(
-    "srcset",
     showcaseMedia.loadingStill,
   );
   await expect(page.locator(".showcase-player")).not.toHaveAttribute(
@@ -265,7 +270,11 @@ test("showcase prepares a small buffer nearby without playing or loading on init
     ),
   ).toBeGreaterThan(await page.evaluate(() => innerHeight));
   await expect(video).toHaveJSProperty("paused", true);
-  await expect(video).toHaveJSProperty("currentTime", 0);
+  await expect
+    .poll(() =>
+      video.evaluate((element: HTMLVideoElement) => element.currentTime),
+    )
+    .toBeGreaterThanOrEqual(showcaseMedia.startAt);
   await video.scrollIntoViewIfNeeded();
   const start = Date.now();
   await expect
@@ -298,11 +307,7 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
   });
   const animationRequests: string[] = [];
   page.on("request", (request) => {
-    if (
-      [showcaseMedia.loadingAnimation, showcaseMedia.loadingGif].some((asset) =>
-        request.url().endsWith(asset),
-      )
-    )
+    if (request.url().endsWith(showcaseMedia.loadingGif))
       animationRequests.push(request.url());
   });
   try {
@@ -319,10 +324,6 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
     await expect(player).toHaveAttribute("data-ready", "false");
     await expect(loader).toBeVisible();
     await expect(image).toHaveAttribute("src", showcaseMedia.loadingGif);
-    await expect(loader.locator("source")).toHaveAttribute(
-      "srcset",
-      showcaseMedia.loadingAnimation,
-    );
     await expect
       .poll(() =>
         image.evaluate(
@@ -333,7 +334,7 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
       .toBeTruthy();
     expect(
       await image.evaluate((element: HTMLImageElement) => element.currentSrc),
-    ).toContain(showcaseMedia.loadingAnimation);
+    ).toContain(showcaseMedia.loadingGif);
     const before = await player.boundingBox();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
@@ -367,4 +368,39 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
   } finally {
     release();
   }
+});
+
+test("preview loops back to the terminal demo instead of replaying the opening", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await video.scrollIntoViewIfNeeded();
+  await expect
+    .poll(
+      () =>
+        video.evaluate(
+          (element: HTMLVideoElement) =>
+            !element.paused && element.currentTime >= 11,
+        ),
+      { timeout: 15000 },
+    )
+    .toBeTruthy();
+  await expect(video).toHaveJSProperty("loop", false);
+  await video.evaluate((element: HTMLVideoElement) => {
+    element.currentTime = element.duration - 0.12;
+  });
+  await expect
+    .poll(
+      () =>
+        video.evaluate(
+          (element: HTMLVideoElement) =>
+            !element.paused &&
+            element.currentTime >= 11 &&
+            element.currentTime < 13,
+        ),
+      { timeout: 10000 },
+    )
+    .toBeTruthy();
 });

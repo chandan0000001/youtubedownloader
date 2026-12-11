@@ -50,6 +50,14 @@ export function ShowcaseVideo() {
       setFailed(true);
       setAnimateLoader(false);
     };
+    const startPosition = () =>
+      Number.isFinite(video.duration)
+        ? Math.min(showcaseMedia.startAt, Math.max(0, video.duration - 1))
+        : showcaseMedia.startAt;
+    const onMetadata = () => {
+      if (video.currentTime < startPosition())
+        video.currentTime = startPosition();
+    };
     video.muted = true;
     video.defaultMuted = true;
 
@@ -69,6 +77,7 @@ export function ShowcaseVideo() {
       }
       hls = new HlsEngine({
         autoStartLoad: false,
+        startPosition: showcaseMedia.startAt,
         enableWorker: true,
         capLevelToPlayerSize: true,
         maxBufferLength: 4,
@@ -108,11 +117,12 @@ export function ShowcaseVideo() {
         }
         return;
       }
+      if (video.ended) video.currentTime = startPosition();
       if (hls) {
         hls.config.maxBufferLength = visible ? 12 : 4;
         hls.config.maxMaxBufferLength = visible ? 24 : 4;
         if (!loading) {
-          hls.startLoad();
+          hls.startLoad(Math.max(video.currentTime, startPosition()));
           loading = true;
         }
       }
@@ -146,7 +156,11 @@ export function ShowcaseVideo() {
     };
     const onFrameAvailable = () => {
       // loadeddata guarantees the first decoded frame, not merely a manifest.
-      if (disposed || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
+      if (
+        disposed ||
+        video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+        video.currentTime < startPosition()
+      )
         return;
       frameAvailable = true;
       setFrameReady(true);
@@ -161,6 +175,11 @@ export function ShowcaseVideo() {
       frameAvailable = false;
       setFrameReady(false);
       setAnimateLoader(true);
+    };
+    const onEnded = () => {
+      if (!shouldPlay()) return;
+      video.currentTime = startPosition();
+      syncPlayback();
     };
     const observer =
       typeof IntersectionObserver === "undefined"
@@ -195,7 +214,10 @@ export function ShowcaseVideo() {
       once: true,
     });
     video.addEventListener("error", fail);
+    video.addEventListener("loadedmetadata", onMetadata);
     video.addEventListener("loadeddata", onFrameAvailable);
+    video.addEventListener("seeked", onFrameAvailable);
+    video.addEventListener("ended", onEnded);
     video.addEventListener("playing", onFrameAvailable);
     video.addEventListener("waiting", onBuffering);
     document.addEventListener("visibilitychange", syncPlayback);
@@ -207,7 +229,10 @@ export function ShowcaseVideo() {
       warmObserver?.disconnect();
       window.removeEventListener("scroll", onFirstScroll);
       video.removeEventListener("error", fail);
+      video.removeEventListener("loadedmetadata", onMetadata);
       video.removeEventListener("loadeddata", onFrameAvailable);
+      video.removeEventListener("seeked", onFrameAvailable);
+      video.removeEventListener("ended", onEnded);
       video.removeEventListener("playing", onFrameAvailable);
       video.removeEventListener("waiting", onBuffering);
       document.removeEventListener("visibilitychange", syncPlayback);
@@ -230,8 +255,8 @@ export function ShowcaseVideo() {
           <h2 id="showcase-heading">See ProTube in motion.</h2>
         </div>
         <p>
-          A two-minute tour of the terminal, browser studio, and download
-          engine. A demonstration, with no live downloads.
+          Paste a supported link, choose video or audio, and save it locally.
+          See the terminal and browser workflow in this silent demonstration.
         </p>
       </div>
       <div className="showcase-player" data-ready={frameReady}>
@@ -244,36 +269,25 @@ export function ShowcaseVideo() {
           muted
           playsInline
           controls={false}
-          loop
           disablePictureInPicture
           disableRemotePlayback
           aria-hidden="true"
           onPlay={() => setBlocked(false)}
         />
         <div className="showcase-loading" aria-hidden="true">
-          <picture>
-            <source
-              type="image/webp"
-              srcSet={
-                animateLoader
-                  ? showcaseMedia.loadingAnimation
-                  : showcaseMedia.loadingStill
-              }
-            />
-            <img
-              src={
-                animateLoader
-                  ? showcaseMedia.loadingGif
-                  : showcaseMedia.loadingStill
-              }
-              width="160"
-              height="200"
-              alt=""
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-            />
-          </picture>
+          <img
+            src={
+              animateLoader
+                ? showcaseMedia.loadingGif
+                : showcaseMedia.loadingStill
+            }
+            width="480"
+            height="480"
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+          />
         </div>
       </div>
       <p className="sr-only" id="showcase-playback-help">

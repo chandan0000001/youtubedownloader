@@ -2,6 +2,14 @@
 
 All notable changes to ProTube are documented in this file.
 
+## [0.1.5] - 2026-12-11
+
+- Built unified native cross-platform dependency management and interactive `protube setup` (`--auto`, `--manual`, interactive 5-option assistant) with OS/distro/package-manager adapters for Windows WinGet, Arch/derivatives Pacman, Fedora DNF, Ubuntu/Debian APT, openSUSE Zypper, and macOS Homebrew source-build compatibility.
+- Fixed `protube --doctor` bug so satisfied environments report all dependencies ready without displaying missing-requirement repair instructions, distinguishing `Installed`, `Missing`, `Incompatible`, `Inaccessible`, and `Unverified` local `yt-dlp-ejs` states.
+- Integrated dependency checks across fresh `install.sh`/`install.ps1` runs, first launch, post-update binary inspection (`protube update`), and pre-download validation with Windows Registry/WinGet `PATH` refresh, SQLite skip persistence across upgrades, and exclusive `setup.lock` concurrency safety.
+- Added Dependency Manager card inside Browser UI Settings with OS/package-manager visibility, copyable manual repair commands, local recheck endpoint (`/api/dependencies/recheck`), and strict `403` remote/LAN guard on `/api/dependencies/setup`.
+- Extended `release-manifest.json` with backward-compatible `dependencies` metadata requirements (`yt_dlp`, `ffmpeg`, `ffprobe`, `deno`, `local_yt_dlp_ejs`).
+
 ## [0.1.4] - 2026-12-11
 
 - Forward both subprocess output streams to progress parsing and force non-terminal download progress. Show conversion, tagging and publication stages without fabricated processing percentages.

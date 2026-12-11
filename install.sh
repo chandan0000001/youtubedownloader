@@ -71,8 +71,24 @@ def requirements(binary):
     return [entry["name"] for entry in status if not entry["ready"]]
 
 def setup(binary, mode):
+    missing = requirements(binary)
+    if not missing:
+        return
+    binary_path = Path(binary)
+    if binary_path.is_file():
+        try:
+            help_out = subprocess.run([str(binary_path), "--help"], capture_output=True, text=True, timeout=15)
+            if "--setup" in (help_out.stdout + help_out.stderr):
+                cmd = [str(binary_path), "setup"]
+                if mode == "auto":
+                    cmd.append("--auto")
+                res = subprocess.run(cmd, timeout=1800)
+                if res.returncode != 0:
+                    raise RuntimeError("Dependency setup did not complete or requirements remain missing.")
+                return
+        except OSError:
+            pass
     while True:
-        missing = requirements(binary)
         if not missing:
             return
         manager = None
@@ -97,14 +113,16 @@ def setup(binary, mode):
             # Package installation can leave incompatible repositories or absent EJS.
             if mode == "auto" and requirements(binary):
                 raise RuntimeError("Requirements remain unavailable. Use Manual Setup with current packages.")
+            missing = requirements(binary)
         elif choice == "2":
             input("Install requirements in another terminal, then press Enter to recheck.")
+            missing = requirements(binary)
         else:
             raise RuntimeError("Invalid setup choice")
 
 def main():
     parser = argparse.ArgumentParser(description="ProTube binary Installation Assistant")
-    parser.add_argument("--version", default="latest", help="Published tag, for example v0.1.4")
+    parser.add_argument("--version", default="latest", help="Published tag, for example v0.1.5")
     parser.add_argument("--auto", action="store_true", help="Consent to install missing requirements using the package manager")
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64"):

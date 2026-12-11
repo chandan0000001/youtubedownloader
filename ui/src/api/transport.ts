@@ -3,6 +3,7 @@ import type {
   ApplyUpdateResp,
   AppSettings,
   AuthStatus,
+  DependencyReport,
   DiagnosticsInfo,
   DownloadRequest,
   HealthInfo,
@@ -147,6 +148,16 @@ export async function estimateStorage(
 
 export async function getDiagnostics(): Promise<DiagnosticsInfo> {
   return httpJson<DiagnosticsInfo>("/api/diagnostics");
+}
+
+export async function getDependencies(): Promise<DependencyReport> {
+  return httpJson<DependencyReport>("/api/dependencies");
+}
+
+export async function recheckDependencies(): Promise<DependencyReport> {
+  return httpJson<DependencyReport>("/api/dependencies/recheck", {
+    method: "POST",
+  });
 }
 
 export async function enqueueJob(request: DownloadRequest): Promise<JobRecord> {

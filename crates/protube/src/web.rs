@@ -113,6 +113,9 @@ pub fn build_app_router(state: WebState) -> Router {
         .route("/inspect/prepare", post(api_inspect_prepare))
         .route("/storage/estimate", post(api_storage_estimate))
         .route("/diagnostics", get(api_diagnostics))
+        .route("/dependencies", get(api_get_dependencies))
+        .route("/dependencies/recheck", post(api_recheck_dependencies))
+        .route("/dependencies/setup", post(api_setup_dependencies_guard))
         .route("/jobs", get(api_list_jobs).post(api_enqueue_job))
         .route("/jobs/{id}", delete(api_cancel_job))
         .route(
@@ -295,6 +298,53 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
 
 fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+async fn api_get_dependencies() -> Json<protube_core::dependencies::DependencyReport> {
+    Json(protube_core::dependencies::build_report().await)
+}
+
+async fn api_recheck_dependencies() -> Json<protube_core::dependencies::DependencyReport> {
+    let _ = protube_core::dependencies::refresh_process_path().await;
+    Json(protube_core::dependencies::build_report().await)
+}
+
+async fn api_setup_dependencies_guard(
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    State(state): State<WebState>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if !peer_loopback || state.lan_mode {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Host dependency installation cannot be initiated from remote or LAN clients. Run `protube setup` in the host terminal.",
+        );
+    }
+    let report = protube_core::dependencies::build_report().await;
+    if report.all_ready {
+        return Json(serde_json::json!({
+            "ok": true,
+            "message": "All runtime dependencies are already installed and compatible.",
+            "report": report,
+        }))
+        .into_response();
+    }
+    if report.setup_lock_active {
+        return err_resp(
+            StatusCode::CONFLICT,
+            "Another ProTube dependency setup process is currently active on the host.",
+        );
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "ok": false,
+            "requires_host_terminal": true,
+            "message": "Interactive package-manager setup requires explicit consent in your host terminal. Run `protube setup` locally.",
+            "report": report,
+        })),
+    )
+        .into_response()
 }
 
 async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {

@@ -70,6 +70,8 @@ pub struct ReleaseManifest {
     pub release_notes: Vec<String>,
     #[serde(default)]
     pub assets: HashMap<String, ManifestAssetInfo>,
+    #[serde(default)]
+    pub dependencies: Option<protube_core::dependencies::DependencyRequirementsMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +105,8 @@ pub struct UpdateCheckInfo {
     pub from_cache: bool,
     #[serde(default)]
     pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub dependencies: Option<protube_core::dependencies::DependencyRequirementsMeta>,
 }
 
 impl UpdateCheckInfo {
@@ -129,6 +133,7 @@ impl UpdateCheckInfo {
             manual_instructions: manual_update_commands(),
             from_cache: false,
             last_checked_at: None,
+            dependencies: None,
         }
     }
 
@@ -385,6 +390,7 @@ struct CandidateRelease {
     expected_sha256: String,
     expected_size_bytes: Option<u64>,
     is_rolling: bool,
+    dependencies: Option<protube_core::dependencies::DependencyRequirementsMeta>,
 }
 
 fn extract_semver_from_release_title(title: &str) -> Option<(u64, u64, u64)> {
@@ -698,6 +704,7 @@ async fn evaluate_single_release(
             expected_sha256: sums_hash,
             expected_size_bytes: Some(manifest_asset.size_bytes).or(binary_size),
             is_rolling,
+            dependencies: manifest.dependencies,
         });
     }
 
@@ -729,6 +736,7 @@ async fn evaluate_single_release(
         expected_sha256: sums_hash,
         expected_size_bytes: binary_size,
         is_rolling,
+        dependencies: None,
     })
 }
 
@@ -994,6 +1002,7 @@ pub async fn check_for_update_with_options(
         info.manifest_url = cand.manifest_url;
         info.expected_sha256 = Some(cand.expected_sha256);
         info.expected_size_bytes = cand.expected_size_bytes;
+        info.dependencies = cand.dependencies;
         info.update_available = true;
         if let Some(st) = store {
             if let (Ok(Some(skipped_id)), Some(id)) =
@@ -1110,12 +1119,15 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
             Ok(()) => {
                 if let Some(ref st) = store {
                     let _ = st.set_skipped_update_id(None);
+                    let _ = st.set_skipped_setup_fingerprint(None);
                 }
                 println!(
-                    "\nProTube binary updated to v{} ({})! Restart protube to use the new version.\n",
+                    "\nProTube binary updated to v{} ({})! Restart protube to use the new version.",
                     info.available_version.as_deref().unwrap_or(CURRENT_VERSION),
                     info.remote_sha.as_deref().unwrap_or("latest")
                 );
+                inspect_post_update_dependencies(&exe_path).await;
+                println!();
                 return Ok(());
             }
             Err(e) => {
@@ -1133,6 +1145,53 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
     );
     print_manual_update_instructions();
     Ok(())
+}
+
+pub fn parse_missing_deps_from_doctor_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<serde_json::Value>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| item.get("ready").and_then(|v| v.as_bool()) == Some(false))
+        .filter_map(|item| {
+            item.get("name")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
+        .collect()
+}
+
+async fn inspect_post_update_dependencies(updated_exe: &Path) {
+    let mut cmd = tokio::process::Command::new(updated_exe);
+    cmd.args(["--doctor", "--json"]).kill_on_drop(true);
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let missing = parse_missing_deps_from_doctor_json(&stdout);
+    if missing.is_empty() {
+        return;
+    }
+    println!(
+        "\nNotice: The updated ProTube release requires additional or newer runtime dependencies: {}",
+        missing.join(", ")
+    );
+    if std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stdout())
+    {
+        let run_now = dialoguer::Confirm::new()
+            .with_prompt("Launch the updated ProTube setup assistant now?")
+            .default(true)
+            .interact()
+            .unwrap_or(false);
+        if run_now {
+            let _ = tokio::process::Command::new(updated_exe)
+                .arg("setup")
+                .status()
+                .await;
+            return;
+        }
+    }
+    println!("Run `protube setup` before downloading to install or repair them.");
 }
 
 pub fn print_manual_update_instructions() {
@@ -2254,5 +2313,42 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *protube-window
             .unwrap();
         assert!(!corrupt_res.update_available);
         server2.abort();
+    }
+
+    #[test]
+    fn release_manifest_dependencies_backward_compat_and_post_update_detection() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "version": "0.1.4",
+            "commit_sha": "fcc69bea2ee4c85fa8616cfaa3f4b65b74c6fd238b6955c8a8d63635915ab944",
+            "assets": {}
+        }"#;
+        let parsed_legacy: ReleaseManifest = serde_json::from_str(legacy).unwrap();
+        assert!(parsed_legacy.dependencies.is_none());
+
+        let with_deps = r#"{
+            "schema_version": 1,
+            "version": "0.1.5",
+            "commit_sha": "1111111111111111111111111111111111111111",
+            "dependencies": {
+                "yt_dlp": "2025.11.12",
+                "ffmpeg": "4.4",
+                "ffprobe": "4.4",
+                "deno": "2.3.0",
+                "local_yt_dlp_ejs": true
+            },
+            "assets": {}
+        }"#;
+        let parsed_v015: ReleaseManifest = serde_json::from_str(with_deps).unwrap();
+        assert_eq!(parsed_v015.dependencies.unwrap().deno, "2.3.0");
+
+        let doctor_out = r#"[
+            {"name":"yt-dlp","ready":true},
+            {"name":"deno","ready":false}
+        ]"#;
+        assert_eq!(
+            parse_missing_deps_from_doctor_json(doctor_out),
+            vec!["deno".to_string()]
+        );
     }
 }

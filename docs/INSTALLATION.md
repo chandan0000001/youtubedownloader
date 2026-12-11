@@ -7,7 +7,7 @@ Published CircleCI release packaging targets:
 | Platform | Architecture | Precompiled Asset | Status |
 | :--- | :--- | :--- | :--- |
 | **Linux** | `x86_64` (`amd64`) | `protube-linux-x86_64` | Precompiled binary & installer supported (`install.sh`) |
-| **Windows** | `x86_64` (`AMD64`, Windows 11 x64) | `protube-windows-x86_64.exe` | Precompiled binary & installer supported (`install.ps1`); release candidate awaiting final interactive Windows 11 validation |
+| **Windows** | `x86_64` (`AMD64`, Windows 11 x64) | `protube-windows-x86_64.exe` | Precompiled binary & installer supported (`install.ps1`); `v0.1.5` release candidate pending final interactive validation |
 | **macOS** | Apple Silicon / Intel | None published | Source build via `build.sh` only (no precompiled binary; native macOS validation pending) |
 | **ARM / Other Linux** | `aarch64`, etc. | None published | Source build via `build.sh` only |
 
@@ -17,7 +17,7 @@ The installers automatically detect your OS, CPU architecture, Linux package man
 
 ## 2. Recommended: Precompiled Binary Installation
 
-> **Pre-Release Availability:** `install.sh` and `install.ps1` verify the published GitHub release asset against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and require a `v0.1.4+` executable supporting `--doctor --json`. **Until `v0.1.4` is published on GitHub Releases**, normal binary users can install the stable `v0.1.3` release manually from [GitHub Releases (`v0.1.3`)](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.3) or evaluate the `v0.1.4` installer on `fix/update-notification-and-contact` using the candidate workflow below.
+> **Pre-Release Availability:** `install.sh` and `install.ps1` verify the published GitHub release asset against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate setup directly to `protube setup` when supported (`v0.1.5+`). **Until `v0.1.5` is published on GitHub Releases**, normal binary users can install the currently published `v0.1.4` release from [GitHub Releases (`v0.1.4`)](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.4) or build the `v0.1.5` candidate from `feature/integrated-installation-assistant`.
 
 Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the same GitHub Release and provide integrity/corruption verification rather than independent cryptographic publisher signatures.
 
@@ -28,10 +28,10 @@ Run as your normal user (Python 3 is used only by the installer script for HTTPS
 ```bash
 curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.4
+bash install.sh --version v0.1.5
 ```
 
-- Pass `--auto` (`bash install.sh --auto --version v0.1.4`) to consent directly to installing missing requirements via your OS package manager (`pacman`, `apt-get`, `dnf`, `zypper`, or `apk`; `sudo` is requested only for package installation).
+- Pass `--auto` (`bash install.sh --auto --version v0.1.5`) to consent directly to installing missing requirements via `protube setup --auto`. Supported adapters: **Arch/derivatives (`pacman`), Fedora (`dnf`), Ubuntu/Debian (`apt-get`), openSUSE (`zypper`), and macOS `Homebrew` (source builds only)**; `sudo` is requested only for privileged system packages and skipped/denied cleanly in non-interactive sessions.
 - Installs atomically into `~/.local/bin/protube` via a same-filesystem temporary file so any working binary stays intact if verification or replacement fails.
 - If `~/.local/bin` is not already on `PATH`, the installer prints the exact `PATH` line to add to your shell profile.
 
@@ -42,11 +42,11 @@ Run PowerShell as your normal user:
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.4
+.\install.ps1 -Version v0.1.5
 ```
 
-- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.4`) to consent to installing missing requirements via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
-- **Windows PATH refresh:** After WinGet installs packages, `install.ps1` refreshes the current PowerShell process `$env:Path` (`Refresh-SessionPath`) from persistent Machine + User `Path` before rechecking `--doctor --json`.
+- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.5`) to run `protube.exe setup --auto` via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
+- **Windows PATH refresh:** After WinGet installs packages, `protube setup` reads `HKLM` and `HKCU` `Path` entries from the Windows Registry (plus `%LOCALAPPDATA%\Microsoft\WinGet\Links` and `%USERPROFILE%\.deno\bin`) and refreshes the current process `PATH` automatically before rechecking dependencies—no terminal restart or reboot required.
 - Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and appends `%LOCALAPPDATA%\ProTube\bin` once to User `Path`. If a previous `protube.exe` process is running during an upgrade, the old binary is moved to `.protube-backup-*.old` until the process exits.
 
 ---
@@ -68,14 +68,24 @@ Binary users do **not** need Rust, Cargo, Node.js, npm, CMake, or Visual Studio 
 - Compatible preinstalled dependencies are reused automatically.
 - **Application startup & pre-download guard:** Run `protube --doctor` or `protube --doctor --json` anytime (and `/api/health` in Browser UI). Before starting a download, `dependencies::require_for_source` verifies required executables so jobs fail clearly upfront rather than halfway through; unrelated Settings, History, Diagnostics, and Help commands stay usable even when tools are missing.
 
-### Auto Setup vs. Manual Setup
+### Integrated Setup Assistant (`protube setup`)
 
-When `install.sh` or `install.ps1` finds missing/outdated tools, it displays every check (`[OK]` / `[MISSING / INCOMPATIBLE]`) alongside the exact package plan and lets you choose:
-- **`[1] Auto Setup`:** Installs only missing/incompatible packages (`pacman -S --needed`, `apt-get install`, `dnf install`, `zypper install`, `apk add`, or `winget install`), refreshes `PATH` on Windows, and immediately rechecks `protube --doctor --json`.
-- **`[2] Manual Setup / recheck`:** Displays verified OS commands and official links without running package managers automatically, pauses while you install them manually, and rechecks `protube --doctor --json` when you press Enter.
-- **`[q] Cancel`:** Aborts cleanly and cleans temporary staging without altering your existing `protube` binary.
+Run `protube setup` directly anytime (also invoked automatically on first launch or after `protube update` introduces new runtime requirements such as Deno `>= 2.3.0`):
+- **`[1] Auto Setup`:** Shows the exact missing-only packages and structured subprocess commands, asks explicit confirmation, acquires `~/.local/share/protube/setup.lock` (`%LOCALAPPDATA%\protube\setup.lock`) to prevent concurrent setup runs, executes system installs, refreshes `PATH`, and rechecks all five dependencies.
+- **`[2] Manual Setup`:** Prints copyable OS/distro-specific commands and official upstream release URLs without invoking package managers, then pauses cleanly for a **Recheck Dependencies** pass.
+- **`[3] Recheck Dependencies`:** Refreshes `PATH` and reruns parallel 8-second local executable probes (`Installed`, `Missing`, `Incompatible`, `Inaccessible`, `Unverified`).
+- **`[4] Skip for Now`:** Saves `(version, missing_fingerprint)` in SQLite so ProTube stops interrupting startup until you upgrade to a newer version or your installed dependency set changes.
+- **`[5] Quit`:** Exits cleanly without altering your installation.
 
-If all mandatory requirements already pass, the setup menu is skipped automatically.
+CLI quick commands (`--doctor` reports all ready without repair instructions when healthy):
+```bash
+protube --doctor
+protube --doctor --json
+protube setup
+protube setup --auto
+protube setup --manual
+```
+And in Browser UI Settings, the **Dependency Manager** card displays statuses, versions, paths, copyable commands, and **Recheck Dependencies** (`/api/dependencies/recheck`, while blocking remote LAN setup execution with `403`).
 
 ---
 
@@ -159,6 +169,6 @@ From an existing git clone: `git pull --ff-only origin main` then re-run `bash b
 
 ---
 
-## 7. Release-Candidate Verification Gate (`v0.1.4`)
+## 7. Release-Candidate Verification Gate (`v0.1.5`)
 
-Before merging `fix/update-notification-and-contact` to `main` and publishing `v0.1.4`, CircleCI full `validate-only` must pass (`ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`), and interactive Windows 11 x64 runtime testing should confirm the exact `0.1.4` candidate's `--build-info`, `--doctor --json`, audio (`MP3`/`M4A`/`WAV`) & `MP4` download progress, friendly `C:\...` path display, `.protube_tmp` `Hidden` attribute, repeated `install.ps1` upgrades, and `uninstall.ps1` dependency preservation.
+Before merging `feature/integrated-installation-assistant` to `main` and publishing `v0.1.5`, CircleCI full `validate-only` must pass (`ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`), and interactive Windows 11 x64 runtime testing should confirm the exact `0.1.5` candidate's `protube --doctor` (all-ready & missing-Deno outputs), `protube setup` (Auto Setup WinGet + Registry `PATH` refresh, Manual Setup, Recheck, Skip across updates, Quit), `install.ps1 -Version v0.1.5`, Browser Settings Dependency Manager + LAN `403` guard, and `uninstall.ps1` shared-dependency preservation.

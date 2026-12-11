@@ -2,6 +2,7 @@ pub mod ascii_art;
 pub mod auth;
 pub mod cli;
 pub mod range;
+pub mod setup;
 pub mod tls;
 pub mod updater;
 pub mod web;
@@ -94,33 +95,43 @@ struct CliArgs {
     /// Output dependency diagnostics as JSON
     #[arg(long, requires = "doctor")]
     json: bool,
+
+    /// Launch interactive dependency Installation & Repair Assistant (or pass `protube setup`)
+    #[arg(long, default_value_t = false)]
+    setup: bool,
+
+    /// Automatically install missing runtime dependencies during `protube setup`
+    #[arg(long, default_value_t = false)]
+    auto: bool,
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
     let args = CliArgs::parse();
 
-    if args.doctor || args.input.as_deref() == Some("doctor") {
-        let status = protube_core::dependencies::check().await;
-        let ready = status.iter().all(|d| d.ready);
-        if args.json {
-            println!("{}", serde_json::to_string(&status)?);
+    if args.doctor
+        || args
+            .input
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("doctor"))
+    {
+        return setup::run_doctor_cli(args.json).await;
+    }
+
+    if args.setup
+        || args
+            .input
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("setup"))
+    {
+        let mode = if args.auto {
+            setup::SetupMode::Auto
+        } else if args.manual {
+            setup::SetupMode::Manual
         } else {
-            for d in &status {
-                println!(
-                    "[{}] {} ({})  {}",
-                    if d.ready {
-                        "OK"
-                    } else {
-                        "MISSING / INCOMPATIBLE"
-                    },
-                    d.name,
-                    d.feature,
-                    d.detail
-                );
-            }
-            println!("Run the ProTube installation assistant to repair missing requirements.");
-        }
-        if !ready {
+            setup::SetupMode::Interactive
+        };
+        let outcome = setup::run_setup_cli(mode, true).await?;
+        if matches!(outcome, setup::SetupOutcome::Incomplete) {
             std::process::exit(1);
         }
         return Ok(());

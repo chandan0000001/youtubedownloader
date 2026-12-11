@@ -2,7 +2,7 @@
 
 > Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — precompiled releases for **Linux (`x86_64`)** and **Windows (`x86_64`)**, with developer source-build support on compatible Unix/macOS hosts.
 >
-> **Release candidate:** `v0.1.4` (`v0.1.3` is the currently published stable release on `main`)
+> **Release candidate:** `v0.1.5` (`v0.1.4` is the currently published stable release on `main`)
 
 ## Download studio
 
@@ -20,11 +20,11 @@ Use the arrows below the browser artwork to switch between two illustrated loops
 | **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, automatic highest-available quality fallback per track, concurrent batch queue |
 | **YouTube Music** | `music.youtube.com` links, `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with FFmpeg conversion stages and embedded cover art |
 | **Instagram & X (Twitter)** | Reels, posts, photos, MP4 animations, and multi-item carousels preserving best available source quality with SSRF-protected HTTP extraction + `yt-dlp` fallback |
-| **Dependency Diagnostics (`--doctor`)** | Offline executable & version probe (`protube --doctor`, `--doctor --json`, and `/api/health`) checking `yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, and local `yt-dlp-ejs` |
+| **Dependency Assistant (`protube setup`)** | Native OS/distro/package-manager assistant (`--auto`, `--manual`, `--doctor`, `--doctor --json`) + Browser Settings Dependency Manager checking `yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, and local `yt-dlp-ejs` |
 | **Parallel Inspection & Peak Estimation** | Inspects media metadata concurrently with host disk capacity, cleanly separating **Est. media**, **Est. peak**, reserved space, available storage, and actual final size |
 | **Cross-Process Storage Coordination** | Shared SQLite lease & atomic reservation ledger (`storage_coord.rs`) prevents concurrent ProTube processes from overcommitting the same disk space |
 | **OS Subprocess Sandboxing** | Linux uses `CLONE_NEWUSER \| CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF bridge proxy (`StrictOs`); Windows uses Job Objects + SSRF proxy (`ProxyCompatibility`, clearly labeled in diagnostics) |
-| **Terminal Mode (`protube`)** | RGB Fade/Aurora/Purple/Monochrome banner, async background update notifications, `[s]` Settings, `[h]` History, `[d]` Diagnostics, `[c]` Contact (`https://t.me/coder_chandan` OSC 8 hyperlink), `[u]` Update, `[q]` Quit, and animated cassette HUD |
+| **Terminal Mode (`protube`)** | RGB Fade/Aurora/Purple/Monochrome banner, async background update notifications, `[s]` Settings, `[h]` History, `[d]` Diagnostics, `[c]` Contact (`https://t.me/coder_chandan` OSC 8 hyperlink), `setup`, `[u]` Update, `[q]` Quit, and animated cassette HUD |
 | **Organized Storage (`ProDownloader`)** | Saves to `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders; Windows displays friendly `C:\...` paths and sets `Hidden` on `.protube_tmp`) |
 | **Secure LAN & Mobile (`--lan`)** | Mandatory 8-char cryptographic pairing codes, `HttpOnly; SameSite=Strict; Secure` session cookies, CSRF tokens, brute-force lockout, and auto-generated **LAN HTTPS** TLS certificates |
 | **Resumable Delivery (RFC 9110)** | Full `Range`, `If-Range`, `HEAD`, suffix ranges, >4 GB ZIP64 streaming, and lifecycle-aware temp cleanup protecting active transfers |
@@ -59,7 +59,7 @@ For full module maps, sequence diagrams, Linux vs. Windows sandbox matrices, and
 
 Normal users do **not** need Rust, Cargo, Node.js, CMake, or Visual Studio Build Tools. Published release packaging targets **Linux `x86_64`** and **Windows `x86_64`** (`protube-linux-x86_64`, `protube-windows-x86_64.exe`, `SHA256SUMS.txt`, `release-manifest.json`).
 
-> **Pre-Release Note:** `install.sh --version v0.1.4` and `.\install.ps1 -Version v0.1.4` require the `v0.1.4` release to be published on GitHub Releases. Until `v0.1.4` is published, normal binary users can install the currently published `v0.1.3` binary directly from [GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.3), or run the installers from the `fix/update-notification-and-contact` checkout as documented in the **[Installation Guide](docs/INSTALLATION.md)**.
+> **Pre-Release Note:** `install.sh --version v0.1.5` and `.\install.ps1 -Version v0.1.5` require `v0.1.5` to be published on GitHub Releases. Until `v0.1.5` is published, normal binary users can install the currently published `v0.1.4` release from [GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.4), or build/test `feature/integrated-installation-assistant` via `build.sh` / `build.ps1`.
 
 ### Linux (`x86_64`)
 
@@ -68,11 +68,10 @@ Download, inspect, and run the assistant as your normal user:
 ```bash
 curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.4
+bash install.sh --version v0.1.5
 ```
 
-- Detects Linux OS/arch and existing installation; checks `protube --doctor --json` (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, local `yt-dlp-ejs`).
-- Choose `[1] Auto Setup` (or pass `--auto`) to consent to package installation (`pacman`, `apt-get`, `dnf`, `zypper`, `apk`), `[2] Manual Setup` to install yourself and recheck, or `[q]` to cancel safely.
+- Detects Linux OS/arch, distribution (`/etc/os-release`), and existing installation, then delegates interactive/auto dependency setup to staged `protube setup` (`pacman`, `apt-get`, `dnf`, `zypper`).
 - Verifies SHA-256, `release-manifest.json`, and `--build-info`, then atomically installs to `~/.local/bin/protube`.
 
 ### Windows (`x86_64`, PowerShell)
@@ -82,11 +81,10 @@ Download, inspect, and run as your normal user:
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.4
+.\install.ps1 -Version v0.1.5
 ```
 
-- Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`.
-- Offers `[1] Auto Setup` (`-Auto`, using `winget` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`) with automatic session `PATH` refresh, `[2] Manual Setup` with recheck, or `[q]` to cancel.
+- Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`, then launches `protube.exe setup` (`WinGet` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`) with automatic Registry/session `PATH` refresh.
 - Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and adds that dedicated directory to User `PATH` once.
 
 ### Developer Source Builds & Safe Uninstall
@@ -107,13 +105,16 @@ See the **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.m
 
 ### 1. Terminal Mode & Diagnostics
 ```bash
-protube                 # Interactive terminal studio
-protube --doctor        # Check yt-dlp, ffmpeg, ffprobe, deno & local yt-dlp-ejs
+protube                 # Interactive terminal studio (runs first-launch/upgrade setup check if needed)
+protube setup           # Interactive 5-option Installation & Dependency Assistant
+protube setup --auto    # Consent-gated automatic install of missing dependencies
+protube setup --manual  # Print OS/distro copyable commands without running package managers
+protube --doctor        # Offline dependency & platform diagnostics
 protube --doctor --json # Machine-readable dependency report
 protube --version       # Application version
 protube --build-info    # Version, embedded 12-char commit SHA & platform asset
 ```
-- Interactive shortcuts: `[s]` Settings, `[h]` History, `[d]` Sandbox & Storage Diagnostics, `[c]` Contact Developer (`https://t.me/coder_chandan`), `[u]` Update, `[q]` Quit.
+- Interactive shortcuts: `[s]` Settings, `[h]` History, `[d]` Sandbox & Storage Diagnostics, `[c]` Contact Developer (`https://t.me/coder_chandan`), `setup` (Dependency Assistant), `[u]` Update, `[q]` Quit.
 - Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders).
 - Direct invocation:
   ```bash
@@ -139,7 +140,7 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 
 ---
 
-## Known Security & Resource Limitations (`v0.1.4`)
+## Known Security & Resource Limitations (`v0.1.5`)
 
 - **Soft Storage Quotas:** Cross-process SQLite leases and ~400 ms directory polling bound active storage consumption and abort over-limit transfers, rather than enforcing OS kernel block quotas (`cgroups`/`setrlimit`); fast bursts may briefly overshoot before process termination completes.
 - **Windows vs. Linux Isolation:** On supported Linux hosts, `StrictOs` confines `yt-dlp` via `CLONE_NEWUSER | CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF proxy bridge, while `ffmpeg` runs airgapped. On Windows (`ProxyCompatibility`), Job Objects manage process trees alongside proxy flags/env vars, which is not equivalent to OS-enforced network namespace isolation.
@@ -152,4 +153,4 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 - **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)**
 - **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**
 - **[Changelog](CHANGELOG.md)**
-- **Release Notes:** [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
+- **Release Notes:** [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)

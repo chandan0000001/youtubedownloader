@@ -8,12 +8,12 @@ $OriginalLocal = $env:LOCALAPPDATA
 $OriginalPath = $env:Path
 try {
     $env:LOCALAPPDATA = $Scratch
-    . (Join-Path $Root "install.ps1") -Version v0.1.4 -Auto
+    . (Join-Path $Root "install.ps1") -Version v0.1.5 -Auto
     $Hash = (Get-FileHash $Candidate -Algorithm SHA256).Hash.ToLowerInvariant()
     $Size = (Get-Item $Candidate).Length
     $Commit = (& git -C $Root rev-parse HEAD).Trim()
-    $script:Manifest = @{schema_version=1; version="0.1.4"; commit_sha=$Commit; assets=@{"protube-windows-x86_64.exe"=@{sha256=$Hash;size_bytes=$Size}}}
-    function Invoke-RestMethod { return @{tag_name="v0.1.4";draft=$false;prerelease=$false;assets=@(
+    $script:Manifest = @{schema_version=1; version="0.1.5"; commit_sha=$Commit; assets=@{"protube-windows-x86_64.exe"=@{sha256=$Hash;size_bytes=$Size}}}
+    function Invoke-RestMethod { return @{tag_name="v0.1.5";draft=$false;prerelease=$false;assets=@(
         @{name="protube-windows-x86_64.exe";browser_download_url="https://fixture/binary"},
         @{name="SHA256SUMS.txt";browser_download_url="https://fixture/sums"},
         @{name="release-manifest.json";browser_download_url="https://fixture/manifest"}

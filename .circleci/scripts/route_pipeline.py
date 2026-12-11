@@ -56,6 +56,13 @@ def is_non_app_release_path(path: str) -> bool:
 
 WINDOWS_SENSITIVE_PATHS = {
     "install.ps1",
+    "install.sh",
+    "build.sh",
+    "build.ps1",
+    "uninstall.sh",
+    "crates/core/src/dependencies.rs",
+    "crates/core/src/ytdlp.rs",
+    "crates/protube/src/cli.rs",
     "uninstall.ps1",
     "crates/core/src/process.rs",
     "crates/core/src/path_guard.rs",

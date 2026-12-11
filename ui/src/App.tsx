@@ -1,3 +1,4 @@
+import { displayPath } from "./utils/format";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -124,7 +125,7 @@ export default function App() {
       }
     }
     try {
-      const info = await checkForUpdate();
+      const info = await checkForUpdate(clearDismissed);
       setUpdateInfo(info);
     } catch {
       // keep startup non-blocking if update check fails
@@ -577,6 +578,9 @@ export default function App() {
         )}
 
         {tab === "download" && <StudioScreen status={studioStatus} />}
+        {health?.dependencies?.some(d => !d.ready) && <p role="status" className="text-amber-200 text-sm">
+          Runtime setup needed: {health.dependencies.filter(d => !d.ready).map(d => d.name).join(", ")}. Run protube --doctor on the host for details.
+        </p>}
         {/* System warning if missing yt-dlp / ffmpeg */}
         {health && (!health.ytdlp_ok || !health.ffmpeg_ok) && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
@@ -689,7 +693,7 @@ export default function App() {
                   {delivery === "send_to_device"
                     ? "Save through this browser"
                     : settings
-                      ? settings.output_dir +
+                      ? displayPath(settings.output_dir) +
                         (settings.organize_by_platform ? "/<Platform>" : "")
                       : "Host downloads folder"}
                 </span>

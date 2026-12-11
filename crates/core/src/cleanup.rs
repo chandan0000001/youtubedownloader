@@ -274,6 +274,7 @@ impl CleanupManager {
         let safe_id = sanitize_job_id(job_id)?;
         if prefer_dest_volume {
             let staging_root = approved_root.join(".protube_tmp");
+            crate::path_guard::ensure_private_staging_dir(&staging_root)?;
             if !is_path_symlink_or_reparse(&staging_root) {
                 let candidate = staging_root
                     .join("instances")

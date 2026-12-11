@@ -1,3 +1,4 @@
+import { displayPath } from "../utils/format";
 import { useEffect, useState } from "react";
 import { RefreshCw, Save, ShieldCheck } from "lucide-react";
 import { getDiagnostics } from "../api/transport";
@@ -80,7 +81,7 @@ export function SettingsPanel({
           </label>
           <input
             type="text"
-            value={form.output_dir}
+            value={displayPath(form.output_dir)}
             onChange={(e) => setForm({ ...form, output_dir: e.target.value })}
             placeholder="~/Downloads/ProDownloader"
             className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-lilac-500"
@@ -145,7 +146,7 @@ export function SettingsPanel({
             </label>
             <input
               type="text"
-              value={form.cookie_file_path}
+              value={displayPath(form.cookie_file_path)}
               onChange={(e) => setForm({ ...form, cookie_file_path: e.target.value })}
               placeholder="/home/chandan/cookies.txt"
               className="w-full px-3 py-2 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100 focus:outline-none focus:border-lilac-500"
@@ -327,7 +328,7 @@ export function SettingsPanel({
           <span>
             ProTube{" "}
             <strong className="text-zinc-200">
-              v{health?.version || "0.1.3"}
+              v{health?.version || "0.1.4"}
             </strong>
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`
@@ -344,7 +345,7 @@ export function SettingsPanel({
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 transition"
           >
-            Contact Developer (@coder_chandan)
+            Contact Developer (@coder_chandan · https://t.me/coder_chandan)
           </a>
           {onCheckUpdate && (
             <button

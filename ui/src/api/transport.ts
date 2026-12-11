@@ -1,3 +1,4 @@
+import { displayPath } from "../utils/format";
 import type {
   ApplyUpdateResp,
   AppSettings,
@@ -52,7 +53,7 @@ async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
       const txt = await resp.text().catch(() => "");
       if (txt) msg = txt;
     }
-    throw new Error(msg);
+    throw new Error(displayPath(msg));
   }
   return resp.json() as Promise<T>;
 }
@@ -61,8 +62,8 @@ export async function getHealth(): Promise<HealthInfo> {
   return httpJson<HealthInfo>("/api/health");
 }
 
-export async function checkForUpdate(): Promise<UpdateCheckInfo> {
-  return httpJson<UpdateCheckInfo>("/api/update");
+export async function checkForUpdate(force = false): Promise<UpdateCheckInfo> {
+  return httpJson<UpdateCheckInfo>(force ? "/api/update?force=true" : "/api/update");
 }
 
 export async function skipUpdate(identity: string | null): Promise<void> {

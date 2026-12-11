@@ -398,6 +398,21 @@ pub fn ensure_private_staging_dir(dir: &Path) -> Result<PathBuf> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .with_context(|| format!("restrict staging directory permissions {:?}", dir))?;
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, INVALID_FILE_ATTRIBUTES,
+        };
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        // Add Hidden while retaining all other attributes.
+        let attributes = unsafe { GetFileAttributesW(path.as_ptr()) };
+        if attributes == INVALID_FILE_ATTRIBUTES
+            || unsafe { SetFileAttributesW(path.as_ptr(), attributes | FILE_ATTRIBUTE_HIDDEN) } == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
     let _handle = open_verified_dir(dir)?;
     canonicalize_with_ancestors(dir)
 }

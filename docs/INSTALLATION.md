@@ -1,119 +1,164 @@
-# Installation, Dependencies & Configuration Guide
+# ProTube Installation, Dependencies & Removal Guide
 
-## 1. Prerequisites
+## 1. Binary Platforms & Support Matrix
 
-`ProTube` uses two runtime media tools and three build-time components:
+Published CircleCI release packaging targets:
 
-| Dependency | Purpose | When Needed |
-| :--- | :--- | :--- |
-| **`yt-dlp`** | Extracts YouTube, Playlist, YT Music, and fallback Instagram/X streams | Runtime only |
-| **`ffmpeg`** | Remuxes 1080p/4K video+audio into MP4, encodes MP3/M4A/WAV, embeds cover art | Runtime only |
-| **Rust (`cargo` / `rustc`)** | Compiles `crates/core` and `crates/protube` | Build from source only |
-| **C/C++ Toolchain (`gcc` / VS C++ Build Tools) + `cmake`** | Links bundled SQLite (`libsqlite3-sys`) and TLS crypto (`aws-lc-sys`) | Build from source only |
-| **Node.js + `npm`** | Installs React/Vite/Tailwind packages and builds `ui/dist` | Build from source only |
+| Platform | Architecture | Precompiled Asset | Status |
+| :--- | :--- | :--- | :--- |
+| **Linux** | `x86_64` (`amd64`) | `protube-linux-x86_64` | Precompiled binary & installer supported (`install.sh`) |
+| **Windows** | `x86_64` (`AMD64`, Windows 11 x64) | `protube-windows-x86_64.exe` | Precompiled binary & installer supported (`install.ps1`); release candidate awaiting final interactive Windows 11 validation |
+| **macOS** | Apple Silicon / Intel | None published | Source build via `build.sh` only (no precompiled binary; native macOS validation pending) |
+| **ARM / Other Linux** | `aarch64`, etc. | None published | Source build via `build.sh` only |
 
-Once compiled, `ui/dist`, SQLite, and TLS crypto are embedded directly inside the single `protube` / `protube.exe` binary. Prebuilt GitHub Release binaries do **not** require Rust, Node.js, or a C++ compiler on the target machine.
+The installers automatically detect your OS, CPU architecture, Linux package manager, and any existing ProTube binary on `PATH`, and refuse incompatible architectures cleanly without downloading mismatched executables.
 
 ---
 
-## 2. Automated Install, Version Check & Uninstall
+## 2. Recommended: Precompiled Binary Installation
 
-### Linux / macOS
+> **Pre-Release Availability:** `install.sh` and `install.ps1` verify the published GitHub release asset against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and require a `v0.1.4+` executable supporting `--doctor --json`. **Until `v0.1.4` is published on GitHub Releases**, normal binary users can install the stable `v0.1.3` release manually from [GitHub Releases (`v0.1.3`)](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.3) or evaluate the `v0.1.4` installer on `fix/update-notification-and-contact` using the candidate workflow below.
+
+Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the same GitHub Release and provide integrity/corruption verification rather than independent cryptographic publisher signatures.
+
+### Linux (`x86_64`)
+
+Run as your normal user (Python 3 is used only by the installer script for HTTPS, JSON, and SHA-256 verification; do **not** run the whole script as root):
+
+```bash
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.sh -o install.sh
+less install.sh
+bash install.sh --version v0.1.4
+```
+
+- Pass `--auto` (`bash install.sh --auto --version v0.1.4`) to consent directly to installing missing requirements via your OS package manager (`pacman`, `apt-get`, `dnf`, `zypper`, or `apk`; `sudo` is requested only for package installation).
+- Installs atomically into `~/.local/bin/protube` via a same-filesystem temporary file so any working binary stays intact if verification or replacement fails.
+- If `~/.local/bin` is not already on `PATH`, the installer prints the exact `PATH` line to add to your shell profile.
+
+### Windows (`x86_64`, PowerShell)
+
+Run PowerShell as your normal user:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.ps1 -OutFile install.ps1
+Get-Content .\install.ps1
+.\install.ps1 -Version v0.1.4
+```
+
+- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.4`) to consent to installing missing requirements via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
+- **Windows PATH refresh:** After WinGet installs packages, `install.ps1` refreshes the current PowerShell process `$env:Path` (`Refresh-SessionPath`) from persistent Machine + User `Path` before rechecking `--doctor --json`.
+- Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and appends `%LOCALAPPDATA%\ProTube\bin` once to User `Path`. If a previous `protube.exe` process is running during an upgrade, the old binary is moved to `.protube-backup-*.old` until the process exits.
+
+---
+
+## 3. Runtime Requirements & Dependency Checking (`--doctor`)
+
+Binary users do **not** need Rust, Cargo, Node.js, npm, CMake, or Visual Studio Build Tools.
+
+| Requirement | Minimum Verified | Feature / Purpose | Package Examples |
+| :--- | :--- | :--- | :--- |
+| **`yt-dlp`** | `2025.11.12` | Core extraction & downloads | `yt-dlp` / `winget install --id yt-dlp.yt-dlp` |
+| **`ffmpeg`** | `4.4` | Merging 720p+/4K streams, MP3/M4A/WAV encoding, cover-art tagging | `ffmpeg` / `winget install --id Gyan.FFmpeg` |
+| **`ffprobe`** | `4.4` | Stream verification (bundled with `ffmpeg` on standard packages) | Included in `ffmpeg` / `Gyan.FFmpeg` |
+| **`deno`** | `2.3.0` | Local JavaScript challenge solving for full YouTube extraction | `deno` / `winget install --id DenoLand.Deno` |
+| **Local `yt-dlp-ejs`** | Detected in `yt-dlp --ignore-config --no-remote-components --verbose --simulate` | Challenge scripts for YouTube JS extraction | Bundled in official `yt-dlp` releases / distro `yt-dlp-ejs` |
+
+- ProTube checks actual executable launch capability and parsed versions—not merely package manager database records—with bounded 8-second local probes and **zero** network requests or unrestricted `--remote-components`.
+- Installing Node.js alone does **not** satisfy ProTube's Deno/EJS YouTube JavaScript check. Consult the official [yt-dlp Dependencies](https://github.com/yt-dlp/yt-dlp#dependencies) and [yt-dlp EJS Guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) if your Linux distribution packages `yt-dlp` without `yt-dlp-ejs`.
+- Compatible preinstalled dependencies are reused automatically.
+- **Application startup & pre-download guard:** Run `protube --doctor` or `protube --doctor --json` anytime (and `/api/health` in Browser UI). Before starting a download, `dependencies::require_for_source` verifies required executables so jobs fail clearly upfront rather than halfway through; unrelated Settings, History, Diagnostics, and Help commands stay usable even when tools are missing.
+
+### Auto Setup vs. Manual Setup
+
+When `install.sh` or `install.ps1` finds missing/outdated tools, it displays every check (`[OK]` / `[MISSING / INCOMPATIBLE]`) alongside the exact package plan and lets you choose:
+- **`[1] Auto Setup`:** Installs only missing/incompatible packages (`pacman -S --needed`, `apt-get install`, `dnf install`, `zypper install`, `apk add`, or `winget install`), refreshes `PATH` on Windows, and immediately rechecks `protube --doctor --json`.
+- **`[2] Manual Setup / recheck`:** Displays verified OS commands and official links without running package managers automatically, pauses while you install them manually, and rechecks `protube --doctor --json` when you press Enter.
+- **`[q] Cancel`:** Aborts cleanly and cleans temporary staging without altering your existing `protube` binary.
+
+If all mandatory requirements already pass, the setup menu is skipped automatically.
+
+---
+
+## 4. Developer Source Compilation (`build.sh` / `build.ps1`)
+
+Compiling from source is separate from end-user binary installation and requires Rust (`cargo`), Node.js + `npm`, `cmake`, and a C/C++ toolchain (`gcc`/`base-devel` on Linux; Visual Studio C++ Build Tools on Windows):
+
+### Linux / macOS (From Source Checkout)
 ```bash
 git clone https://github.com/chandan0000001/youtubedownloader.git
 cd youtubedownloader
-chmod +x install.sh
-./install.sh
+bash build.sh
 ```
-Verify installation and inspect the embedded commit SHA:
-```bash
-protube --version
-protube --build-info
-```
-To uninstall cleanly (preserving your SQLite database, settings, and download history):
-```bash
-./uninstall.sh
-```
+*(Installers also support `--from-source` / `-FromSource`, which delegates to `build.sh` / `build.ps1` inside a source checkout.)*
 
-### Windows (PowerShell)
+### Windows (PowerShell, From Source Checkout)
 ```powershell
 git clone https://github.com/chandan0000001/youtubedownloader.git
 cd youtubedownloader
-.\install.ps1
+.\build.ps1
 ```
-Verify installation:
-```powershell
+
+#### OS-Specific Manual Build Packages
+- **Arch Linux:** `sudo pacman -S --needed base-devel cmake rust nodejs npm yt-dlp ffmpeg deno git`
+- **Fedora:** `sudo dnf install -y @development-tools cmake gcc gcc-c++ git nodejs npm yt-dlp ffmpeg deno && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+- **Ubuntu / Debian:** `sudo apt update && sudo apt install -y curl git ffmpeg nodejs npm build-essential cmake pkg-config`, install official `yt-dlp` (with EJS) & `deno` (`>= 2.3.0`), and install Rust via `rustup`.
+- **Windows Manual Toolchain:** `Microsoft.VisualStudio.2022.BuildTools` (C++ Desktop workload), `Kitware.CMake`, `OpenJS.NodeJS.LTS`, `Rustlang.Rustup`, plus `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`.
+
+---
+
+## 5. Updating & Safe Uninstallation
+
+### Updating ProTube
+```bash
 protube --version
 protube --build-info
+protube --check-update
+protube update           # Verified release download + SHA-256 staging + rollback
+protube update --manual  # Explicit source rebuild from clean official git checkout
 ```
-To uninstall cleanly (preserving `%LOCALAPPDATA%\protube` settings and history):
-```powershell
-.\uninstall.ps1
-```
+From an existing git clone: `git pull --ff-only origin main` then re-run `bash build.sh` (or `.\build.ps1`).
+
+### Safe Uninstallation (Application-Only)
+
+- **Linux / macOS:** `bash uninstall.sh`
+- **Windows:** `.\uninstall.ps1`
+
+**What is removed vs. preserved:**
+- Removes **only** `~/.local/bin/protube` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\protube.exe` plus its empty `ProTube\bin` folder & dedicated User `PATH` entry (Windows). Shared `~/.local/bin` is never deleted.
+- **Explicitly preserves** every shared system dependency—including **`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `Python`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, and `Visual Studio Build Tools`**—even if originally installed via ProTube Auto Setup.
+- **Explicitly preserves** all downloaded media (`~/Downloads/ProDownloader`), settings, download history, and cookies. If you ever choose to remove ProTube app data manually, inspect `~/.local/share/protube`, `~/.config/protube`, `~/.cache/protube` (Linux) or `%LOCALAPPDATA%\protube` (Windows).
 
 ---
 
-## 3. Manual Setup by OS
+## 6. Staging (`.protube_tmp`), Storage Numbers & Environment Variables
 
-### Arch Linux
-```bash
-sudo pacman -S --needed base-devel cmake rust nodejs npm yt-dlp ffmpeg git
-npm --prefix ui install && npm --prefix ui run build
-cargo build --release --locked
-cp target/release/protube ~/.local/bin/protube
-```
-
-### Fedora
-```bash
-sudo dnf install -y @development-tools cmake gcc gcc-c++ git nodejs npm yt-dlp ffmpeg
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-npm --prefix ui install && npm --prefix ui run build
-cargo build --release --locked
-cp target/release/protube ~/.local/bin/protube
-```
-
-### Ubuntu / Debian
-```bash
-sudo apt update
-sudo apt install -y curl git ffmpeg nodejs npm python3-pip build-essential cmake pkg-config
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-python3 -m pip install --user -U yt-dlp
-npm --prefix ui install && npm --prefix ui run build
-cargo build --release --locked
-cp target/release/protube ~/.local/bin/protube
-```
-
-### Windows (Manual)
-```powershell
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --quiet --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-winget install Kitware.CMake yt-dlp.yt-dlp Gyan.FFmpeg OpenJS.NodeJS.LTS Rustlang.Rustup
-npm --prefix ui install
-npm --prefix ui run build
-cargo build --release --locked
-```
-
----
-
-## 4. Environment Variables (`PROTUBE_*`)
+- **Purpose of `.protube_tmp`:** Created inside your destination root (with `0o700` on Unix and the `FILE_ATTRIBUTE_HIDDEN` attribute preserved alongside existing attributes on Windows) so multi-part streams and FFmpeg merges stay on the same filesystem for atomic final publication (`rename`). Successful jobs remove temporary job files immediately; failed/cancelled transfers are cleaned or deferred cleanly when Windows holds temporary locks, while preserving active sibling instances and lock/ownership markers. An empty `.protube_tmp` root or active lock marker is normal and not a leak.
+- **Storage Estimates vs. Reservations:** ProTube intentionally displays **Est. media** (predicted final size), **Est. peak** (simultaneous temp + mux overhead before publication), **Reserved** (active cross-process SQLite leases), **Available** (excluding `PROTUBE_MIN_FREE_DISK_BYTES`), and actual final file sizes separately.
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `PROTUBE_DATA_DIR` | `~/.local/share/protube` (`%LOCALAPPDATA%\protube`) | SQLite database, cross-process lease state, and LAN TLS certificates |
 | `PROTUBE_CONFIG_DIR` | `~/.config/protube` | Configuration directory |
-| `PROTUBE_CACHE_DIR` | `~/.cache/protube` | Managed instance temporary/staging directory (`protube_inst_*`) |
+| `PROTUBE_CACHE_DIR` | `~/.cache/protube` | Fallback instance temp/cache directory |
 | `PROTUBE_MAX_PENDING` | `32` | Maximum bounded pending-job queue depth |
 | `PROTUBE_TEMP_TTL_SECS` | `1800` (30 min) | Retention period for interrupted/resumable temp files |
 | `PROTUBE_SERVED_TTL_SECS` | `600` (10 min) | Post-delivery retention before eviction eligibility |
-| `PROTUBE_TEMP_MAX_BYTES` | `4294967296` (4 GiB) | Cross-process temporary storage ceiling before rejecting/evicting |
-| `PROTUBE_MIN_FREE_DISK_BYTES` | `1073741824` (1 GiB) | Minimum host filesystem reserve maintained during capacity checks |
-| `PROTUBE_UNKNOWN_SIZE_RESERVATION_BYTES` | `268435456` (256 MiB) | Conservative reservation floor when stream size metadata is absent |
-| `PROTUBE_MAX_METADATA_BYTES` | `8388608` (8 MiB) | Maximum streamed metadata payload size (`net_guard.rs`) |
-| `PROTUBE_METADATA_TIMEOUT_SECS` | `45` | Timeout for `yt-dlp` metadata inspection |
-| `PROTUBE_INACTIVITY_TIMEOUT_SECS` | `120` | Stall watchdog for active downloads (resets on byte progress) |
+| `PROTUBE_TEMP_MAX_BYTES` | `4294967296` (4 GiB) | Cross-process temporary storage ceiling |
+| `PROTUBE_MIN_FREE_DISK_BYTES` | `1073741824` (1 GiB) | Minimum host free-disk reserve during admission checks |
+| `PROTUBE_UNKNOWN_SIZE_RESERVATION_BYTES` | `268435456` (256 MiB) | Conservative floor when size metadata is unavailable |
+| `PROTUBE_MAX_METADATA_BYTES` | `8388608` (8 MiB) | Max metadata payload size (`net_guard.rs`) |
+| `PROTUBE_METADATA_TIMEOUT_SECS` | `45` | Metadata inspection timeout |
+| `PROTUBE_INACTIVITY_TIMEOUT_SECS` | `120` | Active transfer inactivity stall timeout |
 | `PROTUBE_DISABLE_YTDLP_PROXY` | unset (`0`) | Set `1` to bypass ProTube's SSRF proxy (compatibility opt-out; lowers isolation) |
 | `PROTUBE_INSECURE_HTTP` | `0` | Opt-in to plain HTTP in `--lan` mode (`1` to enable) |
 | `PROTUBE_BANNER_THEME` | `rgb_fade` | Override terminal banner gradient (`rgb_fade`, `aurora`, `classic_purple`, `monochrome`) |
-| `PROTUBE_NO_UPDATE_CHECK` | unset | Set to skip interactive startup update check |
-| `PROTUBE_UPDATE_TIMEOUT_SECS` | *(v0.1.4+, unreleased)* | HTTP request timeout for background update checks |
-| `PROTUBE_UPDATE_CACHE_TTL_SECS` | *(v0.1.4+, unreleased)* | SQLite shared update-check cache TTL (default `300` seconds) |
+| `PROTUBE_NO_UPDATE_CHECK` | unset | Set to disable startup background update checks |
+| `PROTUBE_UPDATE_TIMEOUT_SECS` | `12` | Background HTTP request timeout for update discovery |
+| `PROTUBE_UPDATE_CACHE_TTL_SECS` | `300` (5 min) | Shared SQLite update-check cache TTL |
 | `NO_COLOR` | unset | Disable terminal ANSI color & OSC 8 hyperlink escapes (`no-color.org` standard) |
+
+---
+
+## 7. Release-Candidate Verification Gate (`v0.1.4`)
+
+Before merging `fix/update-notification-and-contact` to `main` and publishing `v0.1.4`, CircleCI full `validate-only` must pass (`ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`), and interactive Windows 11 x64 runtime testing should confirm the exact `0.1.4` candidate's `--build-info`, `--doctor --json`, audio (`MP3`/`M4A`/`WAV`) & `MP4` download progress, friendly `C:\...` path display, `.protube_tmp` `Hidden` attribute, repeated `install.ps1` upgrades, and `uninstall.ps1` dependency preservation.

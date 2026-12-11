@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,10 @@ use protube_core::models::{
 };
 use protube_core::path_guard::{platform_subfolder_name, resolve_output_dir, RequestOrigin};
 use protube_core::store::default_downloads_dir;
+use protube_core::tty_prompt::{read_line_with_wake, supports_async_prompt_wake, TtyPromptOutcome};
 use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
+use tokio::sync::{oneshot, watch};
 
 use crate::ascii_art::{
     format_bytes_human, format_elapsed, print_contact_developer, print_info_card,
@@ -51,33 +54,75 @@ pub async fn run_interactive(
         eprintln!("Warning: `ffmpeg` not found in PATH.");
     }
 
+    let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
+    let (bg_update_tx, mut bg_update_rx) =
+        watch::channel::<Option<crate::updater::UpdateCheckInfo>>(None);
+    let mut bg_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut shown_update_identities: HashSet<String> = HashSet::new();
+
     if open_settings_first {
         run_settings_menu(&engine, &theme).await?;
         settings = engine.get_settings()?;
         print_protube_banner(&settings);
-    } else if initial_input.is_none()
+    }
+
+    if initial_input.is_none()
         && std::env::var_os("PROTUBE_NO_UPDATE_CHECK").is_none()
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
     {
-        if let Ok(Ok(info)) = tokio::time::timeout(
-            Duration::from_millis(1200),
-            crate::updater::check_for_update_with_store(&engine.store, 2),
-        )
-        .await
-        {
-            if info.update_available && !info.skipped {
-                prompt_startup_update(&engine, &theme, &info).await?;
+        let bg_store = engine.store.clone();
+        let tx = bg_update_tx.clone();
+        let rx = bg_shutdown_rx.clone();
+        bg_task = Some(tokio::spawn(async move {
+            if let Ok(info) = crate::updater::check_for_update_background_with_store(
+                Some(&bg_store),
+                false,
+                Some(rx),
+            )
+            .await
+            {
+                let _ = tx.send(Some(info));
             }
-        }
+        }));
     }
 
     let mut pending_input = initial_input;
     loop {
+        if pending_input.is_none() {
+            maybe_prompt_pending_update(
+                &engine,
+                &theme,
+                &mut bg_update_rx,
+                &mut shown_update_identities,
+            )
+            .await?;
+        }
+
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
-            _ => Input::<String>::with_theme(&theme)
-                .with_prompt("Media URL  [u / s / h / d / c / q]")
-                .interact_text()?,
+            _ => match prompt_media_url_with_update_watch(
+                &theme,
+                &mut bg_update_rx,
+                &shown_update_identities,
+            )
+            .await?
+            {
+                PromptOutcome::Line(line) => line,
+                PromptOutcome::UpdateReady => {
+                    maybe_prompt_pending_update(
+                        &engine,
+                        &theme,
+                        &mut bg_update_rx,
+                        &mut shown_update_identities,
+                    )
+                    .await?;
+                    continue;
+                }
+                PromptOutcome::Quit => {
+                    println!("Bye!");
+                    break;
+                }
+            },
         };
 
         let trimmed = raw.trim();
@@ -129,7 +174,10 @@ pub async fn run_interactive(
         let prep = match prep_res {
             Ok(res) => res,
             Err(err) => {
-                eprintln!("\x1b[31mError:\x1b[0m {err}\n");
+                eprintln!(
+                    "\x1b[31mError:\x1b[0m {}\n",
+                    protube_core::paths::display_path(&err.to_string())
+                );
                 continue;
             }
         };
@@ -154,8 +202,18 @@ pub async fn run_interactive(
                 }
             }
             if let Err(err) = execute_and_watch(&engine, req).await {
-                eprintln!("\x1b[31mError:\x1b[0m {err}\n");
+                eprintln!(
+                    "\x1b[31mError:\x1b[0m {}\n",
+                    protube_core::paths::display_path(&err.to_string())
+                );
             }
+            maybe_prompt_pending_update(
+                &engine,
+                &theme,
+                &mut bg_update_rx,
+                &mut shown_update_identities,
+            )
+            .await?;
         } else {
             println!("  Cancelled — returning to URL entry.\n");
             continue;
@@ -170,7 +228,118 @@ pub async fn run_interactive(
         }
     }
 
+    let _ = bg_shutdown_tx.send(true);
+    if let Some(handle) = bg_task {
+        handle.abort();
+    }
+
     Ok(())
+}
+
+enum PromptOutcome {
+    Line(String),
+    UpdateReady,
+    Quit,
+}
+
+fn has_unshown_upgrade(
+    info_opt: &Option<crate::updater::UpdateCheckInfo>,
+    shown_identities: &HashSet<String>,
+) -> bool {
+    let Some(info) = info_opt.as_ref() else {
+        return false;
+    };
+    if !info.update_available || info.skipped {
+        return false;
+    }
+    match info.identity_key() {
+        Some(key) => !shown_identities.contains(&key),
+        None => true,
+    }
+}
+
+async fn maybe_prompt_pending_update(
+    engine: &ProTubeEngine,
+    theme: &ColorfulTheme,
+    update_rx: &mut watch::Receiver<Option<crate::updater::UpdateCheckInfo>>,
+    shown_identities: &mut HashSet<String>,
+) -> Result<()> {
+    let info_opt = update_rx.borrow().clone();
+    if !has_unshown_upgrade(&info_opt, shown_identities) {
+        return Ok(());
+    }
+    let Some(info) = info_opt else {
+        return Ok(());
+    };
+    if let Some(key) = info.identity_key() {
+        shown_identities.insert(key);
+    }
+    // Mark current value seen cleanly before rendering
+    let _ = update_rx.borrow_and_update();
+    prompt_startup_update(engine, theme, &info).await
+}
+
+async fn prompt_media_url_with_update_watch(
+    _theme: &ColorfulTheme,
+    update_rx: &mut watch::Receiver<Option<crate::updater::UpdateCheckInfo>>,
+    shown_identities: &HashSet<String>,
+) -> Result<PromptOutcome> {
+    if has_unshown_upgrade(&update_rx.borrow().clone(), shown_identities) {
+        return Ok(PromptOutcome::UpdateReady);
+    }
+
+    if supports_async_prompt_wake()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
+    {
+        let prompt_display = format!(
+            "{} {} {} ",
+            style("›").for_stderr().color256(216).bold(),
+            style("Media URL  [u / s / h / d / c / q]")
+                .for_stderr()
+                .color256(183)
+                .bold(),
+            style("·").for_stderr().color256(245)
+        );
+        let (wake_tx, wake_rx) = oneshot::channel();
+        let mut watch_rx = update_rx.clone();
+        let shown_clone = shown_identities.clone();
+        let bridge = tokio::spawn(async move {
+            loop {
+                if has_unshown_upgrade(&watch_rx.borrow().clone(), &shown_clone) {
+                    let _ = wake_tx.send(());
+                    break;
+                }
+                if watch_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        let outcome = read_line_with_wake(prompt_display, wake_rx).await?;
+        bridge.abort();
+        match outcome {
+            TtyPromptOutcome::Line(s) => return Ok(PromptOutcome::Line(s)),
+            TtyPromptOutcome::InterruptedByWake => return Ok(PromptOutcome::UpdateReady),
+            TtyPromptOutcome::Quit => return Ok(PromptOutcome::Quit),
+            TtyPromptOutcome::FallbackToStandardPrompt => {}
+        }
+    }
+
+    let line = tokio::task::spawn_blocking(|| {
+        let accent = Style::new().for_stderr().color256(183);
+        let prompt_theme = ColorfulTheme {
+            prompt_style: accent.clone().bold(),
+            prompt_prefix: style("›".into()).for_stderr().color256(216).bold(),
+            active_item_style: accent.clone(),
+            values_style: accent,
+            ..ColorfulTheme::default()
+        };
+        Input::<String>::with_theme(&prompt_theme)
+            .with_prompt("Media URL  [u / s / h / d / c / q]")
+            .interact_text()
+    })
+    .await??;
+    Ok(PromptOutcome::Line(line))
 }
 
 async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Result<()> {
@@ -190,7 +359,10 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
         };
 
         let items = vec![
-            format!("1. Download Root Folder   : {}", s.output_dir),
+            format!(
+                "1. Download Root Folder   : {}",
+                protube_core::paths::display_path(&s.output_dir)
+            ),
             format!("2. Platform Subfolders    : {}", org_str),
             format!("3. Max Concurrent Jobs    : {}", s.max_concurrent_jobs),
             format!("4. Default Video Quality  : {}", s.default_video_quality),
@@ -225,7 +397,7 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
             0 => {
                 let new_dir: String = Input::with_theme(theme)
                     .with_prompt("Enter download root folder path")
-                    .default(s.output_dir.clone())
+                    .default(protube_core::paths::display_path(&s.output_dir))
                     .interact_text()?;
                 let default_root = default_downloads_dir();
                 match resolve_output_dir(&default_root, Some(new_dir.trim()), RequestOrigin::Local)
@@ -325,7 +497,7 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 if s.cookie_source == "file" {
                     let path: String = Input::with_theme(theme)
                         .with_prompt("Path to cookies.txt")
-                        .default(s.cookie_file_path.clone())
+                        .default(protube_core::paths::display_path(&s.cookie_file_path))
                         .interact_text()?;
                     s.cookie_file_path = path.trim().to_string();
                 }
@@ -586,7 +758,10 @@ fn build_request_from_prompt(
                     .default(def_res)
                     .interact()?;
                 let chosen = &video_formats[sel];
-                println!("Destination: {}", preview_destination(settings, source));
+                println!(
+                    "Destination: {}",
+                    protube_core::paths::display_path(&preview_destination(settings, source))
+                );
                 Ok(Some(DownloadRequest {
                     url,
                     title: Some(title),
@@ -626,7 +801,10 @@ fn build_request_from_prompt(
                     .default(def_aud)
                     .interact()?;
                 let chosen = &audio_formats[sel];
-                println!("Destination: {}", preview_destination(settings, source));
+                println!(
+                    "Destination: {}",
+                    protube_core::paths::display_path(&preview_destination(settings, source))
+                );
                 Ok(Some(DownloadRequest {
                     url,
                     title: Some(title),
@@ -974,14 +1152,14 @@ fn print_storage_preflight_card(p: &StoragePreflight) {
         "STORAGE PREFLIGHT",
         &[
             (
-                "Media Size",
+                "Est. media",
                 format!(
                     "{} ({conf})",
                     format_bytes_human(p.estimate.estimated_media_bytes)
                 ),
             ),
             (
-                "Peak Required",
+                "Est. peak",
                 format!(
                     "{} · {fs_label}",
                     format_bytes_human(p.estimate.peak_staging_bytes)
@@ -1187,7 +1365,14 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
                     )
                 {
-                    pb.set_position(latest.progress_percent.round().clamp(0.0, 100.0) as u64);
+                    let indeterminate = matches!(latest.status, JobStatus::Muxing | JobStatus::Packaging)
+                        || latest.total_bytes.is_none();
+                    pb.set_style(ProgressStyle::with_template(if indeterminate {
+                        "  {prefix:.magenta}  {wide_msg}"
+                    } else {
+                        "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}"
+                    })?.progress_chars("━╸─"));
+                    pb.set_position(latest.progress_percent.floor().clamp(0.0, 99.0) as u64);
                     pb.set_message(truncate_single_line(
                         &latest.message.clone().unwrap_or_default(),
                         48,
@@ -1211,7 +1396,7 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                             latest.files.len()
                         );
                         for f in &latest.files {
-                            println!("    → {} ({})", f.path, format_bytes_human(f.size_bytes));
+                            println!("    → {} ({})", protube_core::paths::display_path(&f.path), format_bytes_human(f.size_bytes));
                         }
                         println!();
                         break;
@@ -1223,7 +1408,7 @@ async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Resu
                         mp.clear().ok();
                         eprintln!(
                             "\x1b[31mDownload failed:\x1b[0m {}\n",
-                            latest.error.unwrap_or_else(|| "Unknown error".into())
+                            protube_core::paths::display_path(&latest.error.unwrap_or_else(|| "Unknown error".into()))
                         );
                         break;
                     }
@@ -1255,4 +1440,59 @@ fn truncate_single_line(s: &str, max_chars: usize) -> String {
     let keep = max_chars.saturating_sub(3);
     let prefix: String = single.chars().take(keep).collect();
     format!("{prefix}...")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_upgrade(
+        update_available: bool,
+        skipped: bool,
+        version: &str,
+        sha: &str,
+    ) -> crate::updater::UpdateCheckInfo {
+        crate::updater::UpdateCheckInfo {
+            current_version: crate::updater::CURRENT_VERSION.to_string(),
+            current_sha: "oldsha".to_string(),
+            available_version: Some(version.to_string()),
+            remote_sha: Some(sha.to_string()),
+            commit_message: None,
+            release_tag: Some("latest".to_string()),
+            release_notes: vec![],
+            update_available,
+            skipped,
+            offline: false,
+            rate_limited: false,
+            status_message: None,
+            binary_url: None,
+            sha256sums_url: None,
+            manifest_url: None,
+            expected_sha256: None,
+            expected_size_bytes: None,
+            can_self_update: false,
+            manual_instructions: vec![],
+            from_cache: false,
+            last_checked_at: None,
+        }
+    }
+
+    #[test]
+    fn test_has_unshown_upgrade_deduplicates_and_respects_skip() {
+        let mut shown = HashSet::new();
+        assert!(!has_unshown_upgrade(&None, &shown));
+
+        let no_update = Some(sample_upgrade(false, false, "0.1.4", "abc123"));
+        assert!(!has_unshown_upgrade(&no_update, &shown));
+
+        let skipped = Some(sample_upgrade(true, true, "0.1.4", "abc123"));
+        assert!(!has_unshown_upgrade(&skipped, &shown));
+
+        let ready = Some(sample_upgrade(true, false, "0.1.4", "abc123"));
+        assert!(has_unshown_upgrade(&ready, &shown));
+        if let Some(key) = ready.as_ref().and_then(|u| u.identity_key()) {
+            shown.insert(key);
+        }
+        assert!(!has_unshown_upgrade(&ready, &shown));
+    }
 }

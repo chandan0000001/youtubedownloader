@@ -1,85 +1,129 @@
+param(
+    [string]$Version = "latest",
+    [switch]$Auto,
+    [switch]$FromSource
+)
 $ErrorActionPreference = "Stop"
-
-$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location $RootDir
-
-Write-Host "=== ProTube Windows Installer ===" -ForegroundColor Cyan
-
+if ($FromSource) { & (Join-Path $PSScriptRoot "build.ps1"); exit $LASTEXITCODE }
+Set-StrictMode -Version Latest
 function Refresh-SessionPath {
-    $MachinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $env:Path = "$MachinePath;$UserPath"
+    # Retain process-specific paths and add persistent package-manager updates.
+    $Parts = @($env:Path -split ";") + @([Environment]::GetEnvironmentVariable("Path", "Machine") -split ";") + @([Environment]::GetEnvironmentVariable("Path", "User") -split ";")
+    $env:Path = ($Parts | Where-Object { $_ } | Select-Object -Unique) -join ";"
 }
-
-function Ensure-Command {
-    param([string]$Cmd, [string]$WingetId, [string]$ExtraArgs = "")
-    if (-not (Get-Command $Cmd -ErrorAction SilentlyContinue)) {
-        if (Get-Command winget -ErrorAction SilentlyContinue) {
-            Write-Host "Installing $Cmd via winget ($WingetId)..."
-            if ($ExtraArgs) {
-                winget install --id $WingetId --exact --accept-source-agreements --accept-package-agreements --override $ExtraArgs
-            } else {
-                winget install --id $WingetId --exact --accept-source-agreements --accept-package-agreements
+function Get-HttpsFile([string]$Url, [string]$Path) {
+    if (-not $Url.StartsWith("https://")) { throw "Only HTTPS release downloads are accepted." }
+    Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
+}
+function Get-Requirements([string]$Binary) {
+    $Raw = & $Binary --doctor --json
+    if ($LASTEXITCODE -notin @(0, 1)) { throw "Dependency diagnostics failed." }
+    $Status = @($Raw | ConvertFrom-Json)
+    foreach ($Entry in $Status) {
+        $Label = if ($Entry.ready) { "OK" } else { "MISSING / INCOMPATIBLE" }
+        Write-Host "[$Label] $($Entry.name)  $($Entry.detail)"
+    }
+    return @($Status | Where-Object { -not $_.ready } | ForEach-Object { $_.name })
+}
+function Invoke-ProTubeInstall {
+Write-Host "PROTUBE - Installation Assistant"
+$Architecture = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITEW6432")
+if (-not $Architecture) { $Architecture = $env:PROCESSOR_ARCHITECTURE }
+if ($env:OS -ne "Windows_NT" -or $Architecture -ne "AMD64") {
+    throw "A Windows x86_64 release is required. Other architectures need a supported source build."
+}
+Write-Host "Operating system: $([Environment]::OSVersion.VersionString)"
+Write-Host "Architecture: x86_64"
+$Existing = Get-Command protube -ErrorAction SilentlyContinue
+if ($Existing) { Write-Host "Existing installation: $($Existing.Source)" }
+$TagPath = if ($Version -eq "latest") { "latest" } else { "tags/$Version" }
+$Release = Invoke-RestMethod -Uri "https://api.github.com/repos/chandan0000001/youtubedownloader/releases/$TagPath"
+if ($Release.draft -or $Release.prerelease) { throw "Refusing a draft or prerelease." }
+$Stage = Join-Path ([IO.Path]::GetTempPath()) ("protube-install-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $Stage | Out-Null
+$Pending = $null
+$Backup = $null
+try {
+    $AssetName = "protube-windows-x86_64.exe"
+    foreach ($Name in @($AssetName, "SHA256SUMS.txt", "release-manifest.json")) {
+        $Assets = @($Release.assets | Where-Object { $_.name -ceq $Name })
+        if ($Assets.Count -ne 1) { throw "Missing or duplicate release asset $Name" }
+        Get-HttpsFile $Assets[0].browser_download_url (Join-Path $Stage $Name)
+    }
+    $Manifest = Get-Content -LiteralPath (Join-Path $Stage "release-manifest.json") -Raw | ConvertFrom-Json
+    if ($Manifest.schema_version -ne 1 -or $Manifest.commit_sha -notmatch "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$") { throw "Invalid release manifest." }
+    if ($Release.tag_name -ne "latest" -and $Release.tag_name -ne "v$($Manifest.version)") { throw "Manifest/tag mismatch." }
+    if ($Version -ne "latest" -and $Version -ne $Release.tag_name) { throw "Requested release mismatch." }
+    $Binary = Join-Path $Stage $AssetName
+    $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLowerInvariant()
+    $Info = $Manifest.assets.$AssetName
+    $ChecksumLines = @(Get-Content -LiteralPath (Join-Path $Stage "SHA256SUMS.txt") | Where-Object { $_ -match "^[a-fA-F0-9]{64}\s+\*?protube-windows-x86_64\.exe$" })
+    if ($ChecksumLines.Count -ne 1 -or $ChecksumLines[0].Split(" ", [StringSplitOptions]::RemoveEmptyEntries)[0].ToLowerInvariant() -ne $Hash -or $Info.sha256 -ne $Hash -or $Info.size_bytes -ne (Get-Item -LiteralPath $Binary).Length) {
+        throw "Release checksum, size or manifest mismatch."
+    }
+    $Build = & $Binary --build-info
+    if ($LASTEXITCODE -ne 0 -or ($Build -join " ") -notlike "*v$($Manifest.version)*" -or ($Build -join " ") -notlike "*$($Manifest.commit_sha.Substring(0,12))*") { throw "Executable identity mismatch." }
+    while ($true) {
+        $Missing = @(Get-Requirements $Binary)
+        if ($Missing.Count -eq 0) { break }
+        $Packages = @($Missing | ForEach-Object {
+            switch ($_) {
+                "yt-dlp" { "yt-dlp.yt-dlp" }
+                "yt-dlp-ejs" { "yt-dlp.yt-dlp" }
+                "ffmpeg" { "Gyan.FFmpeg" }
+                "ffprobe" { "Gyan.FFmpeg" }
+                "deno" { "DenoLand.Deno" }
+                default { throw "Unknown dependency $_" }
+            }
+        } | Select-Object -Unique)
+        Write-Host "Required packages: $($Packages -join ', ')"
+        foreach ($Package in $Packages) { Write-Host "winget install --id $Package --exact" }
+        Write-Host "EJS guide: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
+        $Choice = if ($Auto) { "1" } else { Read-Host "[1] Auto Setup  [2] Manual Setup / recheck  [q] Cancel" }
+        if ($Choice -eq "q") { throw "Installation cancelled." }
+        if ($Choice -eq "1") {
+            if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "WinGet unavailable. Use Manual Setup." }
+            foreach ($Package in $Packages) {
+                & winget install --id $Package --exact --accept-source-agreements --accept-package-agreements
+                if ($LASTEXITCODE -ne 0) { throw "Package installation failed or elevation was declined." }
             }
             Refresh-SessionPath
-        } else {
-            Write-Error "Missing '$Cmd'. Please install $WingetId and re-run install.ps1."
-        }
+            if ($Auto -and @(Get-Requirements $Binary).Count -gt 0) { throw "Requirements remain unavailable. Use Manual Setup." }
+        } elseif ($Choice -eq "2") {
+            Read-Host "Install the displayed requirements, then press Enter to recheck" | Out-Null
+            Refresh-SessionPath
+        } else { throw "Invalid setup choice." }
     }
-}
-
-# 1. Check Visual Studio C++ Build Tools (required by Rust MSVC linker & bundled C crates)
-$VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$HasCppTools = $false
-if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
-    $HasCppTools = $true
-} elseif (Test-Path $VsWhere) {
-    $VsInstall = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if ($VsInstall) { $HasCppTools = $true }
-}
-
-if (-not $HasCppTools) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host "Installing Microsoft Visual Studio C++ Build Tools (required for Rust MSVC)..."
-        winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --accept-source-agreements --accept-package-agreements --override "--wait --quiet --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-        Refresh-SessionPath
-    } else {
-        Write-Error "Missing Microsoft C++ Build Tools. Install Visual Studio Build Tools (Desktop development with C++) and re-run install.ps1."
+    $BinDir = Join-Path $env:LOCALAPPDATA "ProTube\bin"
+    New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+    if ((Get-Item -LiteralPath $BinDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing installation into a reparse point." }
+    $Target = Join-Path $BinDir "protube.exe"
+    $Pending = Join-Path $BinDir (".protube-install-" + [Guid]::NewGuid().ToString("N") + ".tmp")
+    Copy-Item -LiteralPath $Binary -Destination $Pending
+    if (Test-Path -LiteralPath $Target) {
+        if ((Get-Item -LiteralPath $Target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing an executable reparse point." }
+        $Backup = Join-Path $BinDir (".protube-backup-" + [Guid]::NewGuid().ToString("N") + ".old")
+        Move-Item -LiteralPath $Target -Destination $Backup
     }
-}
-
-# 2. Ensure CMake, yt-dlp, FFmpeg, Node.js, and Rustup
-Ensure-Command -Cmd "cmake" -WingetId "Kitware.CMake"
-Ensure-Command -Cmd "yt-dlp" -WingetId "yt-dlp.yt-dlp"
-Ensure-Command -Cmd "ffmpeg" -WingetId "Gyan.FFmpeg"
-Ensure-Command -Cmd "node" -WingetId "OpenJS.NodeJS.LTS"
-Ensure-Command -Cmd "cargo" -WingetId "Rustlang.Rustup"
-
-if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    $CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-    if (Test-Path $CargoBin) {
-        $env:Path = "$CargoBin;$env:Path"
+    try { Move-Item -LiteralPath $Pending -Destination $Target }
+    catch {
+        if ($Backup) { Move-Item -LiteralPath $Backup -Destination $Target }
+        throw
     }
+    $UserPath = [string][Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not @($UserPath -split ";" | Where-Object { $_.TrimEnd("\") -ieq $BinDir.TrimEnd("\") }).Count) {
+        [Environment]::SetEnvironmentVariable("Path", (($UserPath.TrimEnd(";") + ";" + $BinDir).TrimStart(";")), "User")
+    }
+    Refresh-SessionPath
+    if ($Backup) {
+        try { Remove-Item -LiteralPath $Backup -Force }
+        catch { Write-Host "An active process holds the previous binary at $Backup. Close ProTube before removing this backup." }
+    }
+    Write-Host "Installed ProTube $($Manifest.version) at $Target"
+} finally {
+    if ($Pending -and (Test-Path -LiteralPath $Pending)) { Remove-Item -LiteralPath $Pending -Force }
+    Remove-Item -LiteralPath $Stage -Recurse -Force
 }
 
-Write-Host "[1/3] Building frontend UI bundle..."
-npm --prefix "$RootDir\ui" install
-npm --prefix "$RootDir\ui" run build
-
-Write-Host "[2/3] Compiling ProTube release binary..."
-cargo build --release --manifest-path "$RootDir\Cargo.toml"
-
-$BinDir = Join-Path $env:LOCALAPPDATA "ProTube\bin"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-Copy-Item "$RootDir\target\release\protube.exe" (Join-Path $BinDir "protube.exe") -Force
-
-$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not ($UserPath -split ";" | Where-Object { $_ -eq $BinDir })) {
-    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$BinDir", "User")
-    Write-Host "Added $BinDir to User PATH. Restart your terminal to use 'protube'."
 }
-
-Write-Host "Done! Installed to $BinDir\protube.exe" -ForegroundColor Green
-Write-Host "Run terminal mode:    protube"
-Write-Host "Run browser mode:     protube --port 5050"
-Write-Host "Run secure phone LAN: protube --port 5050 --lan"
+if ($MyInvocation.InvocationName -ne ".") { Invoke-ProTubeInstall }

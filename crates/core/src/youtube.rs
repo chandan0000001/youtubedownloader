@@ -265,7 +265,7 @@ pub async fn download_youtube_media_staged<F>(
     settings: &AppSettings,
     cancel_rx: watch::Receiver<bool>,
     shutdown_rx: watch::Receiver<bool>,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<PathBuf>
 where
     F: FnMut(YtDlpProgress),
@@ -375,7 +375,7 @@ where
         ro_paths,
         cancel_rx,
         shutdown_rx,
-        on_progress,
+        &mut on_progress,
     )
     .await;
 
@@ -384,6 +384,16 @@ where
         return Err(e);
     }
 
+    on_progress(YtDlpProgress {
+        percent: 0.0,
+        downloaded_bytes: None,
+        total_bytes: None,
+        remaining_bytes: None,
+        speed: None,
+        eta: None,
+        stage: "muxing".into(),
+        stream_phase: "Verifying and publishing final file".into(),
+    });
     let produced = find_newest_created_file(&job_stage_dir)
         .context("download finished but output file was not found")?;
     if !produced.exists() {

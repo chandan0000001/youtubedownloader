@@ -992,6 +992,7 @@ impl JobQueue {
         settings: &crate::models::AppSettings,
         cancel_rx: watch::Receiver<bool>,
     ) -> Result<BatchDownloadOutcome> {
+        crate::dependencies::require_for_source(req.source).await?;
         let queue_ref = self.clone();
         let jid = job_id.to_string();
         let rt = tokio::runtime::Handle::current();
@@ -1084,7 +1085,7 @@ impl JobQueue {
                         let id = jid.clone();
                         rt.spawn(async move {
                             q.update_active_progress(&id, |j| {
-                                j.progress_percent = p.percent;
+                                j.progress_percent = p.percent.min(99.9);
                                 j.downloaded_bytes = p.downloaded_bytes;
                                 j.total_bytes = p.total_bytes;
                                 j.remaining_bytes = p.remaining_bytes;
@@ -1113,7 +1114,7 @@ impl JobQueue {
                         let id = jid.clone();
                         rt.spawn(async move {
                             q.update_active_progress(&id, |j| {
-                                j.progress_percent = p.percent;
+                                j.progress_percent = p.percent.min(99.9);
                                 j.downloaded_bytes = p.downloaded_bytes;
                                 j.total_bytes = p.total_bytes;
                                 j.remaining_bytes = p.remaining_bytes;
@@ -1152,7 +1153,7 @@ impl JobQueue {
                                 } else {
                                     JobStatus::Downloading
                                 };
-                                j.progress_percent = p.percent;
+                                j.progress_percent = p.percent.min(99.9);
                                 if p.downloaded_bytes.is_some() {
                                     j.downloaded_bytes = p.downloaded_bytes;
                                 }
@@ -1166,7 +1167,7 @@ impl JobQueue {
                                 j.speed = p.speed;
                                 j.eta = p.eta;
                                 j.message = Some(if p.stage == "muxing" {
-                                    "Merging / converting with FFmpeg...".into()
+                                    p.stream_phase.clone()
                                 } else {
                                     format!("{} {:.1}%", p.stream_phase, p.percent)
                                 });

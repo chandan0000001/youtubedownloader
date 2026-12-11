@@ -253,11 +253,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn get_skipped_update_id(&self) -> Result<Option<String>> {
+    pub fn get_setting_value(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut stmt =
-            conn.prepare("SELECT value FROM settings WHERE key = 'skipped_update_id'")?;
-        let mut rows = stmt.query([])?;
+        let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+        let mut rows = stmt.query(params![key])?;
         if let Some(row) = rows.next()? {
             let val: String = row.get(0)?;
             let trimmed = val.trim();
@@ -268,20 +267,28 @@ impl Store {
         Ok(None)
     }
 
-    pub fn set_skipped_update_id(&self, id: Option<&str>) -> Result<()> {
+    pub fn set_setting_value(&self, key: &str, value: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        match id.map(str::trim).filter(|s| !s.is_empty()) {
+        match value.map(str::trim).filter(|s| !s.is_empty()) {
             Some(val) => {
                 conn.execute(
-                    "INSERT INTO settings (key, value) VALUES ('skipped_update_id', ?1)
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![val],
+                    params![key, val],
                 )?;
             }
             None => {
-                conn.execute("DELETE FROM settings WHERE key = 'skipped_update_id'", [])?;
+                conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
             }
         }
         Ok(())
+    }
+
+    pub fn get_skipped_update_id(&self) -> Result<Option<String>> {
+        self.get_setting_value("skipped_update_id")
+    }
+
+    pub fn set_skipped_update_id(&self, id: Option<&str>) -> Result<()> {
+        self.set_setting_value("skipped_update_id", id)
     }
 }

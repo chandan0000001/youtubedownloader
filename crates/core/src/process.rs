@@ -466,6 +466,7 @@ where
                     Ok(Some(text)) => {
                         deadline.as_mut().reset(tokio::time::Instant::now() + inactivity_timeout);
                         err_tail.push_line(&text);
+                        on_stdout_line(&text);
                     }
                     Ok(None) => err_closed = true,
                     Err(_) => err_closed = true,
@@ -584,5 +585,37 @@ mod tests {
         let (out, err) = res.unwrap();
         assert!(out.contains("\"ok\":true"));
         assert!(err.len() <= MAX_STDERR_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod progress_stream_tests {
+    #[tokio::test]
+    async fn stdout_and_stderr_are_both_delivered() {
+        let mut command;
+        #[cfg(unix)]
+        {
+            command = tokio::process::Command::new("sh");
+            command.args(["-c", "echo OUT; echo DL_PROG >&2"]);
+        }
+        #[cfg(windows)]
+        {
+            command = tokio::process::Command::new("cmd");
+            command.args(["/C", "echo OUT & echo DL_PROG 1>&2"]);
+        }
+        let (_cancel, cancel) = tokio::sync::watch::channel(false);
+        let (_shutdown, shutdown) = tokio::sync::watch::channel(false);
+        let mut lines = Vec::new();
+        super::run_streaming_lines(
+            command,
+            std::time::Duration::from_secs(5),
+            cancel,
+            shutdown,
+            |line| lines.push(line.to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(lines.iter().any(|line| line.trim() == "OUT"));
+        assert!(lines.iter().any(|line| line.trim() == "DL_PROG"));
     }
 }

@@ -1,3 +1,4 @@
+import { displayPath } from "../utils/format";
 import { Download, Laptop, Smartphone, X } from "lucide-react";
 import { getJobDownloadUrl } from "../api/transport";
 import type { JobRecord } from "../types";
@@ -121,7 +122,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
                   })()}
                 </span>
                 <span className="font-mono shrink-0 text-zinc-300">
-                  {job.progress_percent.toFixed(1)}%
+                  {job.status === "muxing" || job.status === "packaging" ? "Processing…" : `${Math.min(job.status === "completed" ? 100 : 99.9, job.progress_percent).toFixed(1)}%`}
                   {job.speed ? ` · ${job.speed}` : ""}
                   {job.eta ? ` · ETA ${job.eta}` : ""}
                 </span>
@@ -140,7 +141,7 @@ export function QueuePanel({ jobs, onCancel }: Props) {
               job.delivery === "save_to_pc" &&
               job.files.length > 0 && (
                 <p className="text-xs text-zinc-500 truncate">
-                  Saved to: {job.files[0].path}
+                  Saved to: {displayPath(job.files[0].path)}
                   {job.files.length > 1 ? ` (+${job.files.length - 1} more)` : ""}
                 </p>
               )}

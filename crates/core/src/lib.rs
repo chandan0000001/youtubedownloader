@@ -1,5 +1,6 @@
 pub mod chunked;
 pub mod cleanup;
+pub mod dependencies;
 pub mod detector;
 pub mod estimator;
 pub mod ffmpeg;
@@ -14,6 +15,7 @@ pub mod queue;
 pub mod sandbox;
 pub mod storage_coord;
 pub mod store;
+pub mod tty_prompt;
 pub mod twitter;
 pub mod youtube;
 pub mod ytdlp;

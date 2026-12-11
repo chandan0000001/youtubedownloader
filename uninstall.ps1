@@ -1,16 +1,18 @@
 $ErrorActionPreference = "Stop"
-
-Write-Host "=== ProTube Windows Uninstaller ===" -ForegroundColor Cyan
 $BinDir = Join-Path $env:LOCALAPPDATA "ProTube\bin"
-if (Test-Path $BinDir) {
-    Remove-Item -Recurse -Force $BinDir
-    Write-Host "Removed $BinDir"
+$Exe = Join-Path $BinDir "protube.exe"
+if (Test-Path -LiteralPath $Exe) {
+    $Item = Get-Item -LiteralPath $Exe -Force
+    if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Inspect the executable reparse point before removing it." }
+    Remove-Item -LiteralPath $Exe -Force
 }
-
-$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($UserPath) {
-    $Cleaned = ($UserPath -split ";" | Where-Object { $_ -and $_ -ne $BinDir }) -join ";"
-    [Environment]::SetEnvironmentVariable("Path", $Cleaned, "User")
+# Remove the dedicated directory and PATH entry only when no other files remain.
+if ((Test-Path -LiteralPath $BinDir) -and @(Get-ChildItem -LiteralPath $BinDir -Force).Count -eq 0) {
+    Remove-Item -LiteralPath $BinDir
 }
-
-Write-Host "User data preserved in $env:LOCALAPPDATA\protube."
+if (-not (Test-Path -LiteralPath $BinDir)) {
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $Clean = ($UserPath -split ";" | Where-Object { $_ -and $_.TrimEnd("\") -ine $BinDir.TrimEnd("\") }) -join ";"
+    [Environment]::SetEnvironmentVariable("Path", $Clean, "User")
+}
+Write-Host "ProTube removed. Shared dependencies, settings, history, cookies and downloads are preserved."

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use axum::body::Body;
-use axum::extract::{Extension, Path as AxumPath, State};
+use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -14,15 +14,12 @@ use chrono::{DateTime, Utc};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as HyperBuilder;
 use hyper_util::service::TowerToHyperService;
-use protube_core::ffmpeg::check_ffmpeg_available;
 use protube_core::models::{AppSettings, DownloadRequest};
 use protube_core::queue::QueueFullError;
-use protube_core::ytdlp::check_ytdlp_available;
 use protube_core::ProTubeEngine;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
-use tokio::sync::OnceCell;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
@@ -64,6 +61,7 @@ struct HealthResp {
     app: &'static str,
     version: &'static str,
     git_sha: &'static str,
+    dependencies: Vec<protube_core::dependencies::Dependency>,
     ytdlp_ok: bool,
     ffmpeg_ok: bool,
     auth_required: bool,
@@ -95,8 +93,6 @@ pub struct ServerOptions {
     pub tls_key: Option<PathBuf>,
     pub allow_remote_settings: bool,
 }
-
-static DEPENDENCY_HEALTH: OnceCell<(bool, bool)> = OnceCell::const_new();
 
 pub fn build_app_router(state: WebState) -> Router {
     let mw_state = AuthMiddlewareState {
@@ -302,14 +298,15 @@ fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
-    let (ytdlp_ok, ffmpeg_ok) = *DEPENDENCY_HEALTH
-        .get_or_init(|| async { tokio::join!(check_ytdlp_available(), check_ffmpeg_available()) })
-        .await;
+    let dependencies = protube_core::dependencies::check().await;
+    let ytdlp_ok = dependencies.iter().any(|d| d.name == "yt-dlp" && d.ready);
+    let ffmpeg_ok = dependencies.iter().any(|d| d.name == "ffmpeg" && d.ready);
     Json(HealthResp {
         ok: true,
         app: "ProTube",
         version: crate::updater::CURRENT_VERSION,
         git_sha: crate::updater::current_git_sha(),
+        dependencies,
         ytdlp_ok,
         ffmpeg_ok,
         auth_required: state.auth.is_auth_required(),
@@ -318,12 +315,25 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
     })
 }
 
+#[derive(Deserialize)]
+struct UpdateQuery {
+    force: Option<bool>,
+}
+
 async fn api_check_update(
     State(state): State<WebState>,
     Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Query(q): Query<UpdateQuery>,
 ) -> Response {
     let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
-    match crate::updater::check_for_update_with_store(&state.engine.store, 5).await {
+    let bypass_cache = q.force.unwrap_or(false);
+    match crate::updater::check_for_update_background_with_store(
+        Some(&state.engine.store),
+        bypass_cache,
+        None,
+    )
+    .await
+    {
         Ok(mut info) => {
             info.can_self_update = peer_loopback && !state.lan_mode;
             Json(info).into_response()

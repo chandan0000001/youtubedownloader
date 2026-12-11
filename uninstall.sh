@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-echo "=== ProTube Uninstaller ==="
-rm -f "$HOME/.local/bin/protube"
-echo "Removed ProTube binary from ~/.local/bin/protube."
-echo "Note: Your download history and settings remain intact in ~/.local/share/protube/."
-echo "Remove them manually if desired: rm -rf ~/.local/share/protube ~/.cache/protube"
+target="$HOME/.local/bin/protube"
+if [ -L "$target" ]; then
+  echo "Refusing to remove a symlink. Inspect $target manually."
+  exit 1
+fi
+if [ -f "$target" ]; then
+  # Remove only the application executable. Keep the shared bin directory.
+  rm -- "$target"
+fi
+echo "ProTube removed. Shared dependencies, settings, history, cookies and downloads are preserved."

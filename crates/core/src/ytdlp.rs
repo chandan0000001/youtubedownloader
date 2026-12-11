@@ -163,6 +163,7 @@ pub async fn run_ytdlp_json_sandboxed(
 
     let mut cmd = Command::new("yt-dlp");
     cmd.arg("--ignore-config")
+        .arg("--no-remote-components")
         .arg("--no-warnings")
         .arg("--no-exec");
     let proxy_guard =
@@ -220,7 +221,9 @@ where
     let mut cmd = Command::new("yt-dlp");
     let is_audio_extract = args.iter().any(|a| a == "-x");
     cmd.arg("--ignore-config")
+        .arg("--no-remote-components")
         .arg("--newline")
+        .arg("--progress")
         .arg("--no-colors")
         .arg("--no-exec");
     let proxy_guard =
@@ -271,7 +274,7 @@ where
             } else if text.contains("[Merger]") {
                 current_phase = "FFmpeg Merging".into();
                 on_progress(YtDlpProgress {
-                    percent: 99.0,
+                    percent: 0.0,
                     downloaded_bytes: None,
                     total_bytes: None,
                     remaining_bytes: Some(0),
@@ -281,10 +284,35 @@ where
                     stream_phase: current_phase.clone(),
                 });
                 return;
-            } else if text.contains("[ExtractAudio]") || text.contains("[ffmpeg]") {
-                current_phase = "FFmpeg Audio Encode".into();
+            } else if text.contains("[EmbedThumbnail]") || text.contains("[Metadata]") {
+                current_phase = if text.contains("[EmbedThumbnail]") {
+                    "Embedding thumbnail"
+                } else {
+                    "Writing metadata"
+                }
+                .into();
                 on_progress(YtDlpProgress {
-                    percent: 99.0,
+                    percent: 0.0,
+                    downloaded_bytes: None,
+                    total_bytes: None,
+                    remaining_bytes: None,
+                    speed: None,
+                    eta: None,
+                    stage: "muxing".into(),
+                    stream_phase: current_phase.clone(),
+                });
+                return;
+            } else if text.contains("[ExtractAudio]") || text.contains("[ffmpeg]") {
+                current_phase = if args.iter().any(|a| a == "wav") {
+                    "WAV conversion"
+                } else if args.iter().any(|a| a == "m4a") {
+                    "M4A conversion"
+                } else {
+                    "MP3 conversion"
+                }
+                .into();
+                on_progress(YtDlpProgress {
+                    percent: 0.0,
                     downloaded_bytes: None,
                     total_bytes: None,
                     remaining_bytes: Some(0),

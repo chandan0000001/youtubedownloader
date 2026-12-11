@@ -2,12 +2,16 @@
 
 All notable changes to ProTube are documented in this file.
 
-## [0.1.4] - Unreleased
+## [0.1.4] - 2026-12-11
 
-- Non-blocking asynchronous background update checker (removes the 1.2s startup cutoff) with bounded HTTP timeouts, backoff retries, and persistent SQLite check cache
-- Safe terminal update prompt timing that avoids interrupting active typing or download progress bars, plus clean exit cancellation
-- Ctrl+Click OSC 8 clickable Telegram contact URL (`https://t.me/coder_chandan`) in interactive terminals with plain-text fallback
-- Version-specific release changelog parsing in CI release manifests so every release displays its own accurate notes
+- Forward both subprocess output streams to progress parsing and force non-terminal download progress. Show conversion, tagging and publication stages without fabricated processing percentages.
+- Present friendly Windows paths while retaining canonical filesystem paths internally. Mark private Windows staging directories Hidden without clearing existing attributes.
+- Separate verified binary installation from developer builds. Add local dependency diagnostics (`protube --doctor` / `--doctor --json`), consent-based Auto Setup, Manual Setup and application-only uninstall.
+- Add isolated installer regression checks and route installer changes through Windows compatibility validation.
+- Non-blocking asynchronous background update checker (no 1.2s startup cutoff) with bounded HTTP timeouts, backoff retries, and persistent SQLite check cache.
+- Safe terminal update prompt timing that avoids interrupting active typing or download progress bars, plus immediate cancellation on exit and Windows prompt fallback.
+- Ctrl+Click OSC 8 clickable Telegram contact URL (`https://t.me/coder_chandan`) in interactive terminals with plain-text fallback.
+- Version-specific release changelog parsing in CI release manifests so every release displays its own accurate notes.
 
 ## [0.1.3] - 2026-12-11
 

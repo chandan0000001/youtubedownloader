@@ -337,7 +337,7 @@ pub fn print_protube_banner(settings: &AppSettings) {
     println!(
         "  {}  {}",
         style("Save to").color256(183),
-        settings.output_dir
+        protube_core::paths::display_path(&settings.output_dir)
     );
     let layout = if settings.organize_by_platform {
         "platform folders"
@@ -372,16 +372,50 @@ pub fn print_protube_banner(settings: &AppSettings) {
     );
 }
 
+pub fn supports_osc8_links_for(is_tty: bool, no_color: Option<&str>, term: Option<&str>) -> bool {
+    if !is_tty || no_color.is_some() {
+        return false;
+    }
+    !term.is_some_and(|t| t.trim().eq_ignore_ascii_case("dumb"))
+}
+
+pub fn supports_osc8_links() -> bool {
+    let no_color = std::env::var("NO_COLOR").ok();
+    let term = std::env::var("TERM").ok();
+    supports_osc8_links_for(
+        std::io::stdout().is_terminal(),
+        no_color.as_deref(),
+        term.as_deref(),
+    )
+}
+
+pub fn format_terminal_link(url: &str, label: &str, osc8_enabled: bool) -> String {
+    if osc8_enabled {
+        format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
+    } else {
+        label.to_string()
+    }
+}
+
+pub fn contact_developer_entries(osc8_enabled: bool) -> Vec<(&'static str, String)> {
+    const TELEGRAM_URL: &str = "https://t.me/coder_chandan";
+    vec![
+        (
+            "Telegram",
+            format_terminal_link(TELEGRAM_URL, "@coder_chandan", osc8_enabled),
+        ),
+        (
+            "Contact URL",
+            format_terminal_link(TELEGRAM_URL, TELEGRAM_URL, osc8_enabled),
+        ),
+        ("App", format!("ProTube v{}", env!("CARGO_PKG_VERSION"))),
+    ]
+}
+
 pub fn print_contact_developer() {
+    let osc8 = supports_osc8_links();
     println!();
-    print_info_card(
-        "Contact Developer",
-        &[
-            ("Telegram", "@coder_chandan".to_string()),
-            ("Direct URL", "https://t.me/coder_chandan".to_string()),
-            ("App", format!("ProTube v{}", env!("CARGO_PKG_VERSION"))),
-        ],
-    );
+    print_info_card("Contact Developer", &contact_developer_entries(osc8));
 }
 
 pub fn print_info_card(badge: &str, lines: &[(&str, String)]) {
@@ -391,6 +425,7 @@ pub fn print_info_card(badge: &str, lines: &[(&str, String)]) {
         style(badge).color256(183).bold()
     );
     for (label, value) in lines {
+        let value = protube_core::paths::display_path(value);
         println!(
             "    {}  {value}",
             style(format!("{label:<11}")).color256(183)
@@ -591,5 +626,35 @@ mod tests {
         assert!(narrow.contains("ProTube"));
         assert!(narrow.contains("=^..^="));
         assert!(narrow.contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn test_contact_developer_osc8_and_plain_fallback() {
+        assert!(supports_osc8_links_for(true, None, Some("xterm-256color")));
+        assert!(!supports_osc8_links_for(
+            false,
+            None,
+            Some("xterm-256color")
+        ));
+        assert!(!supports_osc8_links_for(
+            true,
+            Some("1"),
+            Some("xterm-256color")
+        ));
+        assert!(!supports_osc8_links_for(true, None, Some("dumb")));
+        assert!(supports_osc8_links_for(true, None, None));
+
+        let interactive = contact_developer_entries(true);
+        let plain = contact_developer_entries(false);
+
+        let i_url = &interactive[1].1;
+        assert!(i_url.contains("https://t.me/coder_chandan"));
+        assert!(i_url.starts_with("\x1b]8;;https://t.me/coder_chandan\x1b\\"));
+        assert!(i_url.ends_with("\x1b]8;;\x1b\\"));
+
+        let p_url = &plain[1].1;
+        assert_eq!(p_url, "https://t.me/coder_chandan");
+        assert!(!p_url.contains('\x1b'));
+        assert!(!plain[0].1.contains('\x1b'));
     }
 }

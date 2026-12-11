@@ -2,7 +2,7 @@
 
 > Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — precompiled releases for **Linux (`x86_64`)** and **Windows (`x86_64`)**, with developer source-build support on compatible Unix/macOS hosts.
 >
-> **Release candidate:** `v0.1.5` (`v0.1.4` is the currently published stable release on `main`)
+> **Latest release:** `v0.1.5` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest))
 
 ## Download studio
 
@@ -59,7 +59,7 @@ For full module maps, sequence diagrams, Linux vs. Windows sandbox matrices, and
 
 Normal users do **not** need Rust, Cargo, Node.js, CMake, or Visual Studio Build Tools. Published release packaging targets **Linux `x86_64`** and **Windows `x86_64`** (`protube-linux-x86_64`, `protube-windows-x86_64.exe`, `SHA256SUMS.txt`, `release-manifest.json`).
 
-> **Pre-Release Note:** `install.sh --version v0.1.5` and `.\install.ps1 -Version v0.1.5` require `v0.1.5` to be published on GitHub Releases. Until `v0.1.5` is published, normal binary users can install the currently published `v0.1.4` release from [GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.4), or build/test `feature/integrated-installation-assistant` via `build.sh` / `build.ps1`.
+> **Verified Binary Releases:** Both `install.sh` and `install.ps1` verify the published release asset against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`). Checksums and manifests verify integrity and avoid mismatched downloads rather than acting as independent cryptographic publisher signatures.
 
 ### Linux (`x86_64`)
 

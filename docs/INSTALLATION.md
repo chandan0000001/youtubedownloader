@@ -7,7 +7,7 @@ Published CircleCI release packaging targets:
 | Platform | Architecture | Precompiled Asset | Status |
 | :--- | :--- | :--- | :--- |
 | **Linux** | `x86_64` (`amd64`) | `protube-linux-x86_64` | Precompiled binary & installer supported (`install.sh`) |
-| **Windows** | `x86_64` (`AMD64`, Windows 11 x64) | `protube-windows-x86_64.exe` | Precompiled binary & installer supported (`install.ps1`); `v0.1.5` release candidate pending final interactive validation |
+| **Windows** | `x86_64` (`AMD64`, Windows 11 x64) | `protube-windows-x86_64.exe` | Precompiled binary & installer supported (`install.ps1`, CircleCI `build-windows` + `windows-compat` unit tests verified; interactive Windows 11 desktop QA pending) |
 | **macOS** | Apple Silicon / Intel | None published | Source build via `build.sh` only (no precompiled binary; native macOS validation pending) |
 | **ARM / Other Linux** | `aarch64`, etc. | None published | Source build via `build.sh` only |
 
@@ -17,7 +17,7 @@ The installers automatically detect your OS, CPU architecture, Linux package man
 
 ## 2. Recommended: Precompiled Binary Installation
 
-> **Pre-Release Availability:** `install.sh` and `install.ps1` verify the published GitHub release asset against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate setup directly to `protube setup` when supported (`v0.1.5+`). **Until `v0.1.5` is published on GitHub Releases**, normal binary users can install the currently published `v0.1.4` release from [GitHub Releases (`v0.1.4`)](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.4) or build the `v0.1.5` candidate from `feature/integrated-installation-assistant`.
+> **Release Integrity & Setup Handoff:** `install.sh` and `install.ps1` verify the published GitHub release asset ([`v0.1.5`](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) or rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`).
 
 Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the same GitHub Release and provide integrity/corruption verification rather than independent cryptographic publisher signatures.
 
@@ -169,6 +169,6 @@ From an existing git clone: `git pull --ff-only origin main` then re-run `bash b
 
 ---
 
-## 7. Release-Candidate Verification Gate (`v0.1.5`)
+## 7. Release Verification Status (`v0.1.5`)
 
-Before merging `feature/integrated-installation-assistant` to `main` and publishing `v0.1.5`, CircleCI full `validate-only` must pass (`ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`), and interactive Windows 11 x64 runtime testing should confirm the exact `0.1.5` candidate's `protube --doctor` (all-ready & missing-Deno outputs), `protube setup` (Auto Setup WinGet + Registry `PATH` refresh, Manual Setup, Recheck, Skip across updates, Quit), `install.ps1 -Version v0.1.5`, Browser Settings Dependency Manager + LAN `403` guard, and `uninstall.ps1` shared-dependency preservation.
+ProTube `v0.1.5` has passed CircleCI `ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`, `windows-compat` (`win-setup`), and live Arch Linux binary smoke checks (`protube --version`, `protube --doctor`, `protube setup --manual`, `v0.1.4` → `v0.1.5` upgrade discovery). Package-manager installs across WinGet/Pacman/DNF/APT/Zypper/Homebrew were exercised in isolated Rust/Python tests; interactive Windows 11 x64 desktop verification of `install.ps1 -Version v0.1.5`, `protube setup --auto` WinGet installation + live Registry `PATH` refresh, and `uninstall.ps1` remains to be run interactively on Windows 11.

@@ -122,15 +122,117 @@ pub struct DownloadRequest {
     pub delivery: DeliveryMode,
     /// Optional explicit destination folder override (used in SaveToPc mode)
     pub output_dir: Option<String>,
+    /// Pre-inspected media size in bytes when available (used for instant admission estimation)
+    #[serde(default)]
+    pub estimated_media_bytes: Option<u64>,
+    #[serde(default)]
+    pub size_confidence: Option<SizeConfidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SizeConfidence {
+    Exact,
+    Estimated,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationTier {
+    StrictOs,
+    FilesystemAndProxy,
+    #[default]
+    ProxyCompatibility,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationMode {
+    #[default]
+    Auto,
+    Strict,
+    BestEffort,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageRequirement {
+    pub label: String,
+    pub bytes: u64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageEstimate {
+    pub estimated_media_bytes: u64,
+    pub peak_staging_bytes: u64,
+    pub final_output_bytes: u64,
+    pub processing_overhead_bytes: u64,
+    pub confidence: SizeConfidence,
+    pub same_filesystem: bool,
+    pub staging_volume_id: String,
+    pub dest_volume_id: String,
+    pub stages: Vec<StageRequirement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeSnapshot {
+    pub volume_id: String,
+    pub path: String,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+    pub other_reserved_bytes: u64,
+    pub usable_bytes: u64,
+    pub min_free_reserve_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoragePreflight {
+    pub ready: bool,
+    pub reason: Option<String>,
+    pub estimate: StorageEstimate,
+    pub staging_volume: VolumeSnapshot,
+    pub dest_volume: Option<VolumeSnapshot>,
+    pub temp_quota_max_bytes: u64,
+    pub temp_quota_used_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrepareStepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrepareStep {
+    pub id: String,
+    pub label: String,
+    pub status: PrepareStepStatus,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectWithStorage {
+    pub inspect: InspectResult,
+    pub preflight: StoragePreflight,
+    pub steps: Vec<PrepareStep>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    Preparing,
     Queued,
     Downloading,
     Muxing,
     Packaging,
+    Publishing,
     Completed,
     Failed,
     Cancelled,
@@ -182,6 +284,14 @@ pub struct JobRecord {
     pub files: Vec<JobFile>,
     pub download_file_name: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub estimated_peak_bytes: Option<u64>,
+    #[serde(default)]
+    pub size_confidence: Option<SizeConfidence>,
+    #[serde(default)]
+    pub isolation_tier: Option<IsolationTier>,
+    #[serde(default)]
+    pub cleanup_verified: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -199,6 +309,22 @@ fn default_banner_theme() -> String {
     "rgb_fade".to_string()
 }
 
+fn default_temp_max_gb() -> u32 {
+    4
+}
+
+fn default_min_free_reserve_mb() -> u64 {
+    256
+}
+
+fn default_unknown_size_default_mb() -> u64 {
+    256
+}
+
+fn default_staging_on_dest_volume() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub output_dir: String,
@@ -213,6 +339,16 @@ pub struct AppSettings {
     pub embed_thumbnail: bool,
     #[serde(default = "default_banner_theme")]
     pub banner_theme: String, // "rgb_fade" | "aurora" | "classic_purple" | "monochrome"
+    #[serde(default = "default_temp_max_gb")]
+    pub temp_max_gb: u32,
+    #[serde(default = "default_min_free_reserve_mb")]
+    pub min_free_reserve_mb: u64,
+    #[serde(default = "default_unknown_size_default_mb")]
+    pub unknown_size_default_mb: u64,
+    #[serde(default)]
+    pub isolation_mode: IsolationMode,
+    #[serde(default = "default_staging_on_dest_volume")]
+    pub staging_on_dest_volume: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

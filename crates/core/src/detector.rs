@@ -359,6 +359,22 @@ pub fn format_duration(seconds: Option<u64>) -> String {
     }
 }
 
+pub fn format_bytes_compact(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0} KB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Parse playlist selection expressions such as "all", "1-5,8,10-12" into 1-based sorted unique indices.
 pub fn parse_index_selection(expr: &str, max_len: usize) -> Result<Vec<usize>> {
     let trimmed = expr.trim().to_lowercase();

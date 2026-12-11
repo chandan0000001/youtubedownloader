@@ -10,7 +10,7 @@ Reviewed locally on December 11, 2026. Scope: the standalone `website/` frontend
 - The terminal simulation advances every 900ms, cycles video/audio/setup/update flows, and stops offscreen or in hidden tabs. No transport buttons are present.
 - The homepage streams the supplied video through public Mux Playback ID `62K3CqmYlzu8CBTsp01eLxXKr9200bwWhVVfExxmO6oxA`. No iframe, Mux player UI, analytics SDK, click-to-pause, native controls, timeline or three-dot menu is included.
 - Video is muted/inline; initial page view requests neither stream nor playback engine. After scrolling toward it, a 600px proximity observer prepares a small four-second buffer. Playback begins at 35% visibility, pauses outside view/hidden tabs, resumes its position, and releases HLS resources on route departure. Reduced-motion and Save-Data preferences remain static.
-- Large local MP4 derivatives are removed from the site. The original root MP4 and showcase workspace remain untouched and excluded. An opening-frame poster avoids presenting the closing title while buffering.
+- Large local MP4 derivatives are removed from the site. The original root MP4 and showcase workspace remain untouched and excluded. The supplied jellyfish clip now supplies an animated loading state until decoded video data is ready.
 - CSP permits only the additional Mux playback domains and blob workers/media required by HLS; uploads and analytics domains are not granted. The privacy draft discloses provider media requests/access logs. No API credential is needed.
 
 ## Actual streaming investigation
@@ -23,24 +23,24 @@ A subsequent owner screenshot showed the closing-title poster holding during sta
 
 ## Local validation
 
-| Check                                         | Result                                                                  |
-| --------------------------------------------- | ----------------------------------------------------------------------- |
-| Production build                              | Passed; independent Vite output, no video binaries                      |
-| TypeScript                                    | Passed, including tests/configuration                                   |
-| ESLint                                        | Passed                                                                  |
-| Prettier                                      | Passed                                                                  |
-| Unit tests                                    | 12 passed: release selection/OS/network, metadata and push guard        |
-| Full browser suite                            | Final rerun recorded below                                              |
-| Actual public Mux playback/pre-buffer         | 6 passed across desktop, phone and tablet in 10.2 seconds               |
-| Accessibility                                 | Final rerun recorded below                                              |
-| Local CircleCI/installer/artifact regressions | All 24 Python tests passed; no remote pipeline triggered by these tests |
-| Runtime npm advisory audit                    | Zero known advisories at installation time; not a security guarantee    |
+| Check                                         | Result                                                                                                                                        |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Production build                              | Passed; independent Vite output, no video binaries                                                                                            |
+| TypeScript                                    | Passed, including tests/configuration                                                                                                         |
+| ESLint                                        | Passed                                                                                                                                        |
+| Prettier                                      | Passed                                                                                                                                        |
+| Unit tests                                    | 12 passed: release selection/OS/network, metadata and push guard                                                                              |
+| Full browser suite                            | Final rerun recorded below                                                                                                                    |
+| Actual public Mux playback/pre-buffer         | 3 current delayed-loader/re-entry checks passed across desktop, phone and tablet in 7.6 seconds; earlier warm-start checks are recorded above |
+| Accessibility                                 | Final rerun recorded below                                                                                                                    |
+| Local CircleCI/installer/artifact regressions | All 24 Python tests passed; no remote pipeline triggered by these tests                                                                       |
+| Runtime npm advisory audit                    | Zero known advisories at installation time; not a security guarantee                                                                          |
 
 Normal browser video regressions use a synthetic four-second HLS fixture with real decoding. Explicit `PROTUBE_LIVE_MUX=1` checks use the public uploaded video. Tests include stream 404, denied autoplay, noninteractive preferences, cleanup on navigation, no initial stream requests and buffered startup without offscreen playback. The full suite also covers all 18 routes, every copyable command, docs filters/search/navigation, release failure/rate limit/timeout, unsafe metadata/Markdown, keyboard focus, theme/storage failures, and a 72-combination route/mobile-width overflow sweep.
 
 ## Performance and visual evidence
 
-The standalone production output is approximately **1.4 MiB total**, including the lazy HLS engine. Main JavaScript is about 127.8kB gzip; the separate HLS chunk is 180.5kB gzip and is not part of the initial request. Vite emits a size advisory for that deliberately lazy chunk; it is not a build failure. Video bytes come from Mux as adaptive segments.
+The standalone production output is approximately **2.5 MiB total**, including the lazy HLS engine. Main JavaScript is about 128.1kB gzip; the separate HLS chunk is 180.5kB gzip and is not part of the initial request. Vite emits a size advisory for that deliberately lazy chunk; it is not a build failure. Video bytes come from Mux as adaptive segments.
 
 A local mobile Lighthouse measurement with Mux integration scored **100 performance, 100 accessibility, 100 best practices and 66 SEO**. The SEO score reflects intentional preview `noindex` until an approved `VITE_SITE_URL` exists. This measurement preceded the small proximity-buffer/inline-link follow-up; it is not a hosted production score. No deployed-domain measurement is claimed.
 
@@ -59,3 +59,57 @@ The owner authorized a coherent GitHub push after validation. The initial push i
 CircleCI path routing runs after setup, so it cannot prevent setup execution by itself. The latest push commit must include `[skip ci]` to prevent a normal GitHub push pipeline before execution. The initial CI-exclusion bootstrap is reviewed explicitly; the strict `verify:website-push` command remains for future website-only ranges and intentionally rejects mixed CI/application changes. No force-push, tags, release publication, manual triggers or remote settings changes are part of this task.
 
 A public read-only CircleCI API baseline was obtained before pushing. Verification after push will compare the main branch revision on GitHub and confirm the pipeline list has no entry for the website commit. Existing pipeline #48 is unrelated to these local changes. Custom webhook/schedule/fork exceptions to CI-skip remain documented.
+
+## Follow-up: supplied loading animation and larger presentation
+
+The owner requested the supplied six-second clip as a looping loading GIF, then requested a larger presentation. The loader is now up to **420px tall**, 50% taller than its first 280px presentation, and remains proportional on narrow screens.
+
+- Converted the source to a six-second, 12 FPS GIF (451,193 bytes), with a sharper 288×360 animated WebP preferred by modern browsers (400,370 bytes) and a static 3,672-byte fallback.
+- Lazy-loaded the image, while retaining lazy HLS engine/stream preparation. The animation is requested only while the preview is visible and waiting. It changes to a still offscreen, in hidden tabs, after the first frame, or when motion/data preferences disable playback.
+- Replaced the frozen poster with the new animation. `loadeddata`/`playing` confirm decoded media before a 160ms opacity handoff. No fixed loading delay, fake percentage, visible controls or click handlers were added. The stage dimensions do not jump.
+- Deliberately delayed the manifest, scrolled away and returned. This reproduced an existing race: `stopLoad()` aborted the pending manifest while the ready check prevented any restart. Re-entering now reissues a cancelled manifest before waiting for metadata.
+- Production build, TypeScript, lint, formatting and all 12 unit tests passed. **27 targeted browser regressions passed** on desktop, phone and tablet in 13.6 seconds. **Three checks against the actual uploaded Mux stream passed** in 7.6 seconds, including the delayed load/re-entry and decoded-frame handoff. These complement the earlier full-suite baseline; no new full-suite run is claimed.
+- Screenshot evidence: `loading-placeholder-1440.png`, `loading-placeholder-390.png`, `loading-placeholder-820.png`. The original media source is not copied into the repository. The obsolete video-title poster is removed. Application and CircleCI files remain unchanged in this follow-up.
+
+## Follow-up: custom generated favicon
+
+Generated the owner-requested RGB P/play favicon using the built-in imagegen tool.
+The master and exact prompt are saved under `assets/branding/` outside the shipped
+bundle. Public assets include 16/32/64px PNG favicons, a multi-size ICO, a 180px
+Apple icon and 192/512px manifest icons. Hashed PNG names avoid the old SVG's
+browser cache. Vercel excludes icons, ICO and webmanifest from SPA rewrites.
+No application or pipeline file is touched by this follow-up.
+
+The supplied donation QR was decoded locally with temporary jsQR tooling (not a
+website dependency). It encodes `chandanx86@fam`, whereas the typed ID was
+`chandan86@fam`. The owner confirmed `chandanx86@fam`; the website and both READMEs use that verified recipient.
+The supplied Solana address decodes to the expected 32 bytes; this is a format
+check, not proof of control or a transaction test. No payment was initiated.
+
+## Follow-up: optional donations
+
+The owner confirmed `chandanx86@fam`, matching the original supplied QR. The
+Contact page now has a proportional, lazy-loaded QR, copyable UPI ID and copyable
+SOL address (`AaBsnrCH31ScYcPbQnMtjy36eas2bjTheQDnPDzEWZq3`), with a footer link.
+Both root `README.md` and `website/README.md` include the same verified details
+and QR. Copy denial leaves selectable text. Address wrapping avoids horizontal
+scrolling on phones. The copy describes support for continued development in
+the open without inventing a software license. Privacy documentation explains
+that payment takes place in the user's chosen external app; no payment backend,
+wallet SDK, keys or transaction submission is introduced. The supplied QR PNG
+is preserved byte for byte.
+
+This follow-up changes only `README.md` and `website/`; no `.circleci` or
+application file is modified. The owner requested a push with CI skipped; the
+outgoing scope and final commit marker will be checked before pushing.
+
+Final candidate validation after adding donations and the favicon: **70 browser
+tests passed, with two intentional project skips**, in 1.5 minutes. All 12 unit
+tests, production build, TypeScript, ESLint and formatting checks passed.
+The accessibility rerun covered 36 route/theme/viewport combinations with zero
+violations. The donation QR decoded to the confirmed UPI ID both at its original
+362px size and at the rendered 220px size. Browser tests checked both READMEs,
+exact clipboard contents, clipboard denial, responsive address wrapping and all
+favicon/manifest assets. This revision was visually reviewed at desktop and
+phone sizes. Screenshots include `support-1440.png`, `support-390.png` and
+`support-820.png`. No transaction was attempted.

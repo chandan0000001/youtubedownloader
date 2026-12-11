@@ -64,7 +64,9 @@ The owner-provided public Playback ID is `62K3CqmYlzu8CBTsp01eLxXKr9200bwWhVVfEx
 https://stream.mux.com/62K3CqmYlzu8CBTsp01eLxXKr9200bwWhVVfExxmO6oxA.m3u8
 ```
 
-No video or playback library is requested on the initial page view. After scrolling toward the preview, a 600px proximity observer prepares a small four-second buffer before it enters view; playback begins at 35% visibility. HLS.js loads as a separate chunk, adapts quality to bandwidth and player dimensions, and uses bounded forward/back buffers. Segment loading stops outside view or in a hidden tab. Playback resumes from its current position when visible again. Browsers without supported Media Source Extensions use native HLS where available; native buffering remains browser-managed. Reduced-motion and Save-Data preferences keep the self-hosted opening-frame poster without requesting the stream.
+No video or playback library is requested on the initial page view. After scrolling toward the preview, a 600px proximity observer prepares a small four-second buffer before it enters view; playback begins at 35% visibility. HLS.js loads as a separate chunk, adapts quality to bandwidth and player dimensions, and uses bounded forward/back buffers. Segment loading stops outside view or in a hidden tab. Playback resumes from its current position when visible again. Browsers without supported Media Source Extensions use native HLS where available; native buffering remains browser-managed. Reduced-motion and Save-Data preferences keep a static version of the supplied loading artwork without requesting the stream.
+
+The loading placeholder derives from the owner's supplied six-second jellyfish clip. Modern browsers use a 400,370-byte looping animated WebP; the requested GIF fallback is 451,193 bytes. Both remain local and silent. The image is lazy-loaded and animates only while the visible preview awaits decoded video data; offscreen, denied playback and motion/data preferences use a 3,672-byte still. The loader is up to 420px tall on desktop and scales proportionally on phones. It fades out over 160ms when `loadeddata` confirms an actual frame, with no minimum wait or fabricated progress. Interrupted manifest requests restart safely when the section re-enters view.
 
 The preview is muted, inline and noninteractive. It has no iframe, controls, timeline, timestamp, three-dot menu, transport buttons or click/tap/keyboard playback toggle. Autoplay denial or an unavailable stream fails safely without adding controls. No Mux Player or analytics SDK is included, and no provider API token is required or stored. Mux and its CDN still process media requests, as described on the privacy page.
 
@@ -176,3 +178,32 @@ PROTUBE_LIVE_MUX=1 npm run test:e2e -- --grep 'showcase loads on view'
 ```
 
 This command makes public media requests and records screenshots under `qa/`. The supplied Playback ID is checked in as public configuration, not an API credential. Native Safari and physical-device testing remain separate checks.
+
+## Custom favicon
+
+The owner-requested RGB P/play monogram was generated with the built-in imagegen
+tool. Browser PNG favicons (16/32/64px), a multi-size ICO, an Apple touch icon
+(180px), and manifest icons (192/512px) are self-hosted. The manifest keeps the
+normal browser display; it does not introduce an offline application or service
+worker. Icon assets bypass SPA fallback, and PNG filenames carry a source digest
+for clean cache updates. The source artwork and exact generation prompt are in
+[`assets/branding/`](assets/branding/README.md); the master is excluded from the
+production bundle.
+
+## Support continued development
+
+Your support helps us keep building ProTube in the open, maintaining it and
+improving it for everyone. Contributions are optional and go directly to the
+developer.
+
+- **UPI ID:** `chandanx86@fam`
+- **Solana (SOL):** `AaBsnrCH31ScYcPbQnMtjy36eas2bjTheQDnPDzEWZq3` — Solana network.
+
+<img src="public/images/support-upi-f0c794b164a5.png" alt="UPI donation QR for chandanx86@fam" width="220" height="220" />
+
+The website's Contact page includes the original QR, copyable addresses and a
+footer entry. The owner confirmed the UPI ID after local decoding verified that
+the QR points to the same recipient. Wallet addresses are public configuration
+in `src/support.ts`; no payment API, tracking SDK, wallet connection, private
+key or transaction handling is added. Support does not introduce a new software
+license; the existing licensing caveat remains accurate.

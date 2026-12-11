@@ -154,3 +154,16 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 - **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**
 - **[Changelog](CHANGELOG.md)**
 - **Release Notes:** [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
+
+---
+
+## Support ProTube
+
+We need your support to keep building ProTube in the open, maintaining it and improving it for everyone. Contributions are optional and go directly to the developer.
+
+- **UPI ID:** `chandanx86@fam`
+- **Solana (SOL):** `AaBsnrCH31ScYcPbQnMtjy36eas2bjTheQDnPDzEWZq3` — use the Solana network.
+
+Scan this QR code with your UPI app:
+
+<img src="website/public/images/support-upi-f0c794b164a5.png" alt="UPI donation QR for chandanx86@fam" width="220" height="220" />

@@ -6,6 +6,8 @@ export function ShowcaseVideo() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
+  const [animateLoader, setAnimateLoader] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -24,6 +26,7 @@ export function ShowcaseVideo() {
     let stopped = false;
     let ready = false;
     let loading = false;
+    let frameAvailable = false;
     let initialization: Promise<void> | undefined;
     let hls: Hls | undefined;
     const allowed = () =>
@@ -45,6 +48,7 @@ export function ShowcaseVideo() {
       stopped = true;
       pause();
       setFailed(true);
+      setAnimateLoader(false);
     };
     video.muted = true;
     video.defaultMuted = true;
@@ -74,15 +78,18 @@ export function ShowcaseVideo() {
       });
       hls.on(HlsEngine.Events.MANIFEST_PARSED, () => {
         ready = true;
+        loading = false;
         syncPlayback();
       });
       hls.on(HlsEngine.Events.ERROR, (_event, data) => {
         if (data.fatal) fail();
       });
       hls.attachMedia(video);
+      loading = true;
       hls.loadSource(showcaseMedia.stream);
     };
     const syncPlayback = () => {
+      setAnimateLoader(shouldPlay() && !frameAvailable);
       if (!shouldPrepare()) {
         pause();
         return;
@@ -92,7 +99,15 @@ export function ShowcaseVideo() {
         void initialization.then(syncPlayback).catch(fail);
         return;
       }
-      if (!ready) return;
+      if (!ready) {
+        // stopLoad() also aborts an in-flight manifest. Re-entering must restart
+        // that request instead of waiting forever on the cancelled source.
+        if (hls && !loading) {
+          loading = true;
+          hls.loadSource(showcaseMedia.stream);
+        }
+        return;
+      }
       if (hls) {
         hls.config.maxBufferLength = visible ? 12 : 4;
         hls.config.maxMaxBufferLength = visible ? 24 : 4;
@@ -125,8 +140,27 @@ export function ShowcaseVideo() {
             stopped = true;
             pause();
             setBlocked(true);
+            setAnimateLoader(false);
           } else fail();
         });
+    };
+    const onFrameAvailable = () => {
+      // loadeddata guarantees the first decoded frame, not merely a manifest.
+      if (disposed || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
+        return;
+      frameAvailable = true;
+      setFrameReady(true);
+      setAnimateLoader(false);
+    };
+    const onBuffering = () => {
+      if (
+        !shouldPlay() ||
+        video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+      )
+        return;
+      frameAvailable = false;
+      setFrameReady(false);
+      setAnimateLoader(true);
     };
     const observer =
       typeof IntersectionObserver === "undefined"
@@ -161,6 +195,9 @@ export function ShowcaseVideo() {
       once: true,
     });
     video.addEventListener("error", fail);
+    video.addEventListener("loadeddata", onFrameAvailable);
+    video.addEventListener("playing", onFrameAvailable);
+    video.addEventListener("waiting", onBuffering);
     document.addEventListener("visibilitychange", syncPlayback);
     reducedMotion.addEventListener("change", syncPlayback);
     connection?.addEventListener?.("change", syncPlayback);
@@ -170,6 +207,9 @@ export function ShowcaseVideo() {
       warmObserver?.disconnect();
       window.removeEventListener("scroll", onFirstScroll);
       video.removeEventListener("error", fail);
+      video.removeEventListener("loadeddata", onFrameAvailable);
+      video.removeEventListener("playing", onFrameAvailable);
+      video.removeEventListener("waiting", onBuffering);
       document.removeEventListener("visibilitychange", syncPlayback);
       reducedMotion.removeEventListener("change", syncPlayback);
       connection?.removeEventListener?.("change", syncPlayback);
@@ -194,12 +234,12 @@ export function ShowcaseVideo() {
           engine. A demonstration, with no live downloads.
         </p>
       </div>
-      <div className="showcase-player">
+      <div className="showcase-player" data-ready={frameReady}>
         <video
           ref={videoRef}
           width="1920"
           height="1080"
-          poster={showcaseMedia.poster}
+          poster={showcaseMedia.loadingStill}
           preload="none"
           muted
           playsInline
@@ -210,6 +250,31 @@ export function ShowcaseVideo() {
           aria-hidden="true"
           onPlay={() => setBlocked(false)}
         />
+        <div className="showcase-loading" aria-hidden="true">
+          <picture>
+            <source
+              type="image/webp"
+              srcSet={
+                animateLoader
+                  ? showcaseMedia.loadingAnimation
+                  : showcaseMedia.loadingStill
+              }
+            />
+            <img
+              src={
+                animateLoader
+                  ? showcaseMedia.loadingGif
+                  : showcaseMedia.loadingStill
+              }
+              width="160"
+              height="200"
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+            />
+          </picture>
+        </div>
       </div>
       <p className="sr-only" id="showcase-playback-help">
         {failed

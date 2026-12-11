@@ -1,0 +1,22 @@
+{
+  "name": "ProTube \u2014 Official Website",
+  "short_name": "ProTube",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#111113",
+  "theme_color": "#111113",
+  "icons": [
+    {
+      "src": "/icons/protube-192-ae5ace5590.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/protube-512-ae5ace5590.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

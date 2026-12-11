@@ -269,6 +269,7 @@ function Layout() {
             <Link to="/privacy">Privacy</Link>
             <Link to="/terms">Terms</Link>
             <Link to="/contact">Contact</Link>
+            <Link to="/contact">Support ProTube</Link>
             <External href={TELEGRAM}>
               Telegram <ArrowUpRight size={12} />
             </External>

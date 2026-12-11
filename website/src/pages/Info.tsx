@@ -2,6 +2,7 @@ import { useLocation, Link } from "react-router-dom";
 import { ArrowRight, Bug, Github, Send, ShieldCheck } from "lucide-react";
 import { Meta } from "../components/Meta";
 import { Command } from "../components/Command";
+import { SupportProject } from "../components/SupportProject";
 import { External } from "../App";
 import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
@@ -294,6 +295,16 @@ export default function Info({
             </p>
           </section>
           <section>
+            <h2>Optional project support</h2>
+            <p>
+              The contact page displays a self-hosted UPI QR code and public
+              payment addresses. Copying an address does not initiate a payment
+              or contact a payment provider. Donations happen in the payment or
+              wallet app you choose, under that provider’s privacy practices.
+              This website has no payment backend or wallet connection.
+            </p>
+          </section>
+          <section>
             <h2>Browser storage</h2>
             <p>
               Local storage holds the theme preference and public release
@@ -424,6 +435,7 @@ export default function Info({
               </span>
             </External>
           </div>
+          <SupportProject />
           <div className="prose">
             <h2>A good report starts with context.</h2>
             <p>

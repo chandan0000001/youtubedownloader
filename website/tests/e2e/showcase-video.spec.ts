@@ -150,6 +150,14 @@ test("reduced motion and save-data stay static and video clicks do nothing", asy
   await page.locator(".showcase-player").click();
   await expect(video).not.toHaveAttribute("src");
   await expect(video).toHaveJSProperty("paused", true);
+  await expect(page.locator(".showcase-loading img")).toHaveAttribute(
+    "src",
+    showcaseMedia.loadingStill,
+  );
+  await expect(page.locator(".showcase-loading source")).toHaveAttribute(
+    "srcset",
+    showcaseMedia.loadingStill,
+  );
   await expect(page.locator(".showcase-player")).not.toHaveAttribute(
     "role",
     "button",
@@ -274,4 +282,89 @@ test("showcase prepares a small buffer nearby without playing or loading on init
     console.log(
       `Mux prepared-start latency (${page.viewportSize()!.width}px): ${Date.now() - start}ms`,
     );
+});
+
+test("lazy loading keeps the supplied animation visible until a decoded video frame arrives", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(showcaseMedia.stream, async (route) => {
+    await gate;
+    await route.fallback();
+  });
+  const animationRequests: string[] = [];
+  page.on("request", (request) => {
+    if (
+      [showcaseMedia.loadingAnimation, showcaseMedia.loadingGif].some((asset) =>
+        request.url().endsWith(asset),
+      )
+    )
+      animationRequests.push(request.url());
+  });
+  try {
+    await page.goto("/");
+    const player = page.locator(".showcase-player");
+    const video = player.locator("video");
+    const loader = player.locator(".showcase-loading");
+    const image = loader.locator("img");
+    expect(animationRequests).toEqual([]);
+    await expect(video).not.toHaveAttribute("src");
+    await expect(image).toHaveAttribute("loading", "lazy");
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
+    await video.scrollIntoViewIfNeeded();
+    await expect(player).toHaveAttribute("data-ready", "false");
+    await expect(loader).toBeVisible();
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingGif);
+    await expect(loader.locator("source")).toHaveAttribute(
+      "srcset",
+      showcaseMedia.loadingAnimation,
+    );
+    await expect
+      .poll(() =>
+        image.evaluate(
+          (element: HTMLImageElement) =>
+            element.complete && element.naturalWidth > 0,
+        ),
+      )
+      .toBeTruthy();
+    expect(
+      await image.evaluate((element: HTMLImageElement) => element.currentSrc),
+    ).toContain(showcaseMedia.loadingAnimation);
+    const before = await player.boundingBox();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
+    await video.scrollIntoViewIfNeeded();
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingGif);
+    await page.addStyleTag({
+      content: "header, .skip-link { visibility: hidden !important; }",
+    });
+    await player.screenshot({
+      path: `qa/loading-placeholder-${page.viewportSize()!.width}.png`,
+    });
+    release();
+    await expect(player).toHaveAttribute("data-ready", "true", {
+      timeout: 15000,
+    });
+    await expect(loader).toBeHidden();
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
+    await expect
+      .poll(() =>
+        video.evaluate(
+          (element: HTMLVideoElement) =>
+            !element.paused && element.currentTime > 0,
+        ),
+      )
+      .toBeTruthy();
+    const after = await player.boundingBox();
+    expect(after!.width).toBe(before!.width);
+    expect(after!.height).toBe(before!.height);
+    await expect(video).toHaveJSProperty("controls", false);
+    await expect(player.getByRole("button")).toHaveCount(0);
+  } finally {
+    release();
+  }
 });

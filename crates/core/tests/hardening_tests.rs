@@ -22,6 +22,8 @@ fn sample_req(title: &str) -> DownloadRequest {
         playlist_items: vec![],
         delivery: DeliveryMode::SaveToPc,
         output_dir: None,
+        estimated_media_bytes: None,
+        size_confidence: None,
     }
 }
 

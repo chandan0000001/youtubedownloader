@@ -39,6 +39,11 @@ impl Default for AppSettings {
             default_audio_bitrate: "320".to_string(),
             embed_thumbnail: true,
             banner_theme: "rgb_fade".to_string(),
+            temp_max_gb: 4,
+            min_free_reserve_mb: 256,
+            unknown_size_default_mb: 256,
+            isolation_mode: crate::models::IsolationMode::Auto,
+            staging_on_dest_volume: true,
         }
     }
 }
@@ -56,6 +61,7 @@ pub fn normalize_banner_theme(raw: &str) -> String {
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
 }
 
 impl Store {
@@ -70,9 +76,11 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path).context("open sqlite database")?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -88,11 +96,54 @@ impl Store {
                 total_size_bytes INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS storage_instances (
+                instance_id TEXT PRIMARY KEY,
+                pid INTEGER NOT NULL,
+                process_start_ticks INTEGER NOT NULL,
+                boot_id TEXT NOT NULL,
+                lock_path TEXT NOT NULL,
+                instance_dir TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                last_heartbeat INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS storage_reservations (
+                job_id TEXT PRIMARY KEY,
+                instance_id TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                process_start_ticks INTEGER NOT NULL,
+                boot_id TEXT NOT NULL,
+                volume_id TEXT NOT NULL,
+                staging_volume_id TEXT NOT NULL,
+                dest_volume_id TEXT NOT NULL,
+                delivery_mode TEXT NOT NULL,
+                state TEXT NOT NULL,
+                size_confidence TEXT NOT NULL,
+                reserved_peak_bytes INTEGER NOT NULL,
+                materialized_bytes INTEGER NOT NULL,
+                final_dest_bytes INTEGER NOT NULL,
+                staging_dir TEXT NOT NULL,
+                cleanup_pending INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_storage_res_instance ON storage_reservations(instance_id);
+            CREATE INDEX IF NOT EXISTS idx_storage_res_volume ON storage_reservations(volume_id);
             ",
         )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            db_path: path.to_path_buf(),
         })
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub fn with_connection<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut guard = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        f(&mut guard)
     }
 
     pub fn get_settings(&self) -> Result<AppSettings> {
@@ -110,6 +161,9 @@ impl Store {
             }
             parsed.max_concurrent_jobs = parsed.max_concurrent_jobs.clamp(1, 6);
             parsed.banner_theme = normalize_banner_theme(&parsed.banner_theme);
+            parsed.temp_max_gb = parsed.temp_max_gb.clamp(1, 512);
+            parsed.min_free_reserve_mb = parsed.min_free_reserve_mb.clamp(64, 102_400);
+            parsed.unknown_size_default_mb = parsed.unknown_size_default_mb.clamp(32, 16_384);
             return Ok(parsed);
         }
         Ok(AppSettings::default())
@@ -121,6 +175,9 @@ impl Store {
         }
         settings.max_concurrent_jobs = settings.max_concurrent_jobs.clamp(1, 6);
         settings.banner_theme = normalize_banner_theme(&settings.banner_theme);
+        settings.temp_max_gb = settings.temp_max_gb.clamp(1, 512);
+        settings.min_free_reserve_mb = settings.min_free_reserve_mb.clamp(64, 102_400);
+        settings.unknown_size_default_mb = settings.unknown_size_default_mb.clamp(32, 16_384);
         let out_path = PathBuf::from(&settings.output_dir);
         std::fs::create_dir_all(&out_path).ok();
 

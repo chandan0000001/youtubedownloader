@@ -17,7 +17,19 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
 
     println!("cargo:rustc-env=PROTUBE_GIT_SHA={sha}");
-    if std::path::Path::new("../../.git/HEAD").exists() {
+    let head_path = std::path::Path::new("../../.git/HEAD");
+    if head_path.exists() {
         println!("cargo:rerun-if-changed=../../.git/HEAD");
+        if let Ok(head_content) = std::fs::read_to_string(head_path) {
+            if let Some(ref_rel) = head_content.trim().strip_prefix("ref: ") {
+                let ref_path = std::path::Path::new("../../.git").join(ref_rel);
+                if ref_path.exists() {
+                    println!("cargo:rerun-if-changed={}", ref_path.display());
+                }
+            }
+        }
+    }
+    if std::path::Path::new("../../.git/packed-refs").exists() {
+        println!("cargo:rerun-if-changed=../../.git/packed-refs");
     }
 }

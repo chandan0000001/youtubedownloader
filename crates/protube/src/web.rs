@@ -114,6 +114,9 @@ pub fn build_app_router(state: WebState) -> Router {
         .route("/auth/revoke-all", post(api_auth_revoke_all))
         .route("/auth/pairing-code", post(api_rotate_pairing_code))
         .route("/inspect", post(api_inspect))
+        .route("/inspect/prepare", post(api_inspect_prepare))
+        .route("/storage/estimate", post(api_storage_estimate))
+        .route("/diagnostics", get(api_diagnostics))
         .route("/jobs", get(api_list_jobs).post(api_enqueue_job))
         .route("/jobs/{id}", delete(api_cancel_job))
         .route(
@@ -540,6 +543,77 @@ async fn api_inspect(State(state): State<WebState>, Json(body): Json<InspectBody
     }
 }
 
+#[derive(Deserialize)]
+struct EstimateBody {
+    request: DownloadRequest,
+    inspect: Option<protube_core::models::InspectResult>,
+}
+
+fn sanitize_preflight_for_peer(
+    mut p: protube_core::models::StoragePreflight,
+    peer_is_local_host: bool,
+) -> protube_core::models::StoragePreflight {
+    if !peer_is_local_host {
+        p.staging_volume.path = "staging volume".into();
+        if let Some(ref mut d) = p.dest_volume {
+            d.path = "destination volume".into();
+        }
+    }
+    p
+}
+
+async fn api_inspect_prepare(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(body): Json<InspectBody>,
+) -> Response {
+    let is_local_host = peer_addr.ip().to_canonical().is_loopback() && !state.lan_mode;
+    match state
+        .engine
+        .inspect_with_storage(&body.input, body.force_playlist)
+        .await
+    {
+        Ok(mut res) => {
+            res.preflight = sanitize_preflight_for_peer(res.preflight, is_local_host);
+            Json(res).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn api_storage_estimate(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(body): Json<EstimateBody>,
+) -> Response {
+    let is_local_host = peer_addr.ip().to_canonical().is_loopback() && !state.lan_mode;
+    let origin = if is_local_host {
+        protube_core::path_guard::RequestOrigin::Local
+    } else {
+        protube_core::path_guard::RequestOrigin::Remote
+    };
+    match state
+        .engine
+        .preflight_download(&body.request, body.inspect.as_ref(), origin)
+    {
+        Ok(preflight) => {
+            Json(sanitize_preflight_for_peer(preflight, is_local_host)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn api_diagnostics(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+) -> Response {
+    let is_local_host = peer_addr.ip().to_canonical().is_loopback() && !state.lan_mode;
+    match state.engine.diagnostics(is_local_host) {
+        Ok(diag) => Json(diag).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn api_list_jobs(State(state): State<WebState>) -> Response {
     Json(state.engine.list_jobs().await).into_response()
 }
@@ -795,11 +869,13 @@ async fn api_save_settings(
 ) -> Response {
     let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
     if (!peer_loopback || state.lan_mode) && !state.allow_remote_settings {
-        // Preserve host-controlled filesystem paths when settings are updated remotely
+        // Preserve host-controlled filesystem paths & host security policies when settings are updated remotely
         if let Ok(existing) = state.engine.get_settings() {
             settings.output_dir = existing.output_dir;
             settings.cookie_file_path = existing.cookie_file_path;
             settings.cookie_source = existing.cookie_source;
+            settings.isolation_mode = existing.isolation_mode;
+            settings.staging_on_dest_volume = existing.staging_on_dest_volume;
         }
     }
 

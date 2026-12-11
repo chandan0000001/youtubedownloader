@@ -353,6 +353,20 @@ pub fn reserve_unique_file_path(dir: &Path, stem: &str, ext: &str) -> Result<Pat
             dir.join(format!("{stem} ({idx}).{clean_ext}"))
         };
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            if OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&candidate)
+                .is_ok()
+            {
+                return Ok(candidate);
+            }
+        }
+        #[cfg(not(unix))]
         if OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -363,6 +377,213 @@ pub fn reserve_unique_file_path(dir: &Path, stem: &str, ext: &str) -> Result<Pat
         }
     }
     bail!("Exhausted filename collision suffixes in {:?}", dir)
+}
+
+/// Create or open a private staging directory (`0700` on Unix) and verify it via an `O_NOFOLLOW`
+/// directory handle so external subprocesses write inside a restricted, owner-only workspace.
+pub fn ensure_private_staging_dir(dir: &Path) -> Result<PathBuf> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if is_symlink_or_reparse(&meta) {
+            bail!(
+                "Refusing symlink or reparse-point staging directory {:?}",
+                dir
+            );
+        }
+    }
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("create private staging directory {:?}", dir))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("restrict staging directory permissions {:?}", dir))?;
+    }
+    let _handle = open_verified_dir(dir)?;
+    canonicalize_with_ancestors(dir)
+}
+
+/// Publish a finalized media file from a private staging directory into `dest_dir` safely:
+/// - rejects symlinks/reparse points on both source file and destination hierarchy
+/// - holds an `O_NOFOLLOW`/verified directory handle on `dest_dir` during reservation & placement
+/// - performs an atomic directory-anchored rename on same filesystem (`renameat` on Unix)
+/// - streams & syncs to a hidden staging placeholder on `dest_dir` before atomic rename on cross-FS
+/// - removes empty placeholders and partial targets cleanly on error (including ENOSPC).
+pub fn publish_staged_file(
+    staged_file: &Path,
+    dest_dir: &Path,
+    stem: &str,
+    ext: &str,
+) -> Result<PathBuf> {
+    let src_lmeta = std::fs::symlink_metadata(staged_file)
+        .with_context(|| format!("inspect staged file {:?}", staged_file))?;
+    if is_symlink_or_reparse(&src_lmeta) || !src_lmeta.is_file() {
+        bail!(
+            "Refusing symlink or non-regular staged output {:?}",
+            staged_file
+        );
+    }
+    let expected_len = src_lmeta.len();
+
+    ensure_directory_ready(dest_dir)?;
+    let dest_handle = open_verified_dir(dest_dir)?;
+    let final_path = reserve_unique_file_path(dest_dir, stem, ext)?;
+
+    let publish_res = publish_into_verified_target(
+        staged_file,
+        expected_len,
+        dest_dir,
+        &dest_handle,
+        &final_path,
+    );
+
+    match publish_res {
+        Ok(()) => {
+            std::fs::remove_file(staged_file).ok();
+            Ok(final_path)
+        }
+        Err(err) => {
+            // Remove empty reserved placeholder if publication failed before swap
+            if let Ok(m) = std::fs::symlink_metadata(&final_path) {
+                if m.is_file() && m.len() == 0 {
+                    std::fs::remove_file(&final_path).ok();
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn rename_at_verified_dest(
+    src_file: &Path,
+    dest_dir: &Path,
+    dest_handle: &std::fs::File,
+    dest_name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+
+    let src_parent = src_file
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    let src_name = src_file.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name")
+    })?;
+
+    let src_dir_file = open_verified_dir(src_parent)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+
+    let c_src = CString::new(src_name.as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "null byte in src"))?;
+    let c_dst = CString::new(dest_name.as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "null byte in dst"))?;
+
+    let rc = unsafe {
+        libc::renameat(
+            src_dir_file.as_raw_fd(),
+            c_src.as_ptr(),
+            dest_handle.as_raw_fd(),
+            c_dst.as_ptr(),
+        )
+    };
+    if rc == 0 {
+        let _ = dest_dir;
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn publish_into_verified_target(
+    staged_file: &Path,
+    expected_len: u64,
+    dest_dir: &Path,
+    dest_handle: &std::fs::File,
+    final_path: &Path,
+) -> Result<()> {
+    let dest_name = final_path
+        .file_name()
+        .context("missing destination filename")?;
+
+    #[cfg(unix)]
+    {
+        match rename_at_verified_dest(staged_file, dest_dir, dest_handle, dest_name) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
+            Err(e) => {
+                // On other rename errors fall through only if EXDEV, else return structured error
+                return Err(anyhow::Error::new(e).context("atomic same-filesystem publish"));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = dest_handle;
+        if let Ok(()) = std::fs::rename(staged_file, final_path) {
+            return Ok(());
+        }
+    }
+
+    // Cross-filesystem path: stream into a hidden O_NOFOLLOW temp file on dest_dir, sync, then swap
+    let tmp_name = format!(".protube_pub_{}.tmp", uuid::Uuid::new_v4().simple());
+    let tmp_dest = dest_dir.join(&tmp_name);
+
+    let copy_res: Result<()> = (|| {
+        #[cfg(unix)]
+        let mut out_file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp_dest)
+                .with_context(|| format!("create cross-fs staging target {:?}", tmp_dest))?
+        };
+        #[cfg(not(unix))]
+        let mut out_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_dest)
+            .with_context(|| format!("create cross-fs staging target {:?}", tmp_dest))?;
+
+        let mut in_file = OpenOptions::new()
+            .read(true)
+            .open(staged_file)
+            .with_context(|| format!("open staged source {:?}", staged_file))?;
+
+        let copied = std::io::copy(&mut in_file, &mut out_file)?;
+        if copied != expected_len {
+            bail!(
+                "Cross-filesystem publish size mismatch: expected {expected_len} bytes, copied {copied} bytes"
+            );
+        }
+        out_file.sync_data()?;
+        Ok(())
+    })();
+
+    if let Err(e) = copy_res {
+        std::fs::remove_file(&tmp_dest).ok();
+        return Err(e);
+    }
+
+    #[cfg(unix)]
+    {
+        if let Err(e) = rename_at_verified_dest(&tmp_dest, dest_dir, dest_handle, dest_name) {
+            std::fs::remove_file(&tmp_dest).ok();
+            return Err(anyhow::Error::new(e).context("finalize cross-fs publish"));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(e) = std::fs::rename(&tmp_dest, final_path) {
+            std::fs::remove_file(&tmp_dest).ok();
+            return Err(anyhow::Error::new(e).context("finalize cross-fs publish"));
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -520,6 +741,46 @@ mod tests {
         let sym_in = approved.join("SymLinkInside");
         std::os::unix::fs::symlink(&sibling, &sym_in).unwrap();
         assert!(resolve_contained_subdir(&approved, "SymLinkInside").is_err());
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn test_publish_staged_file_atomic_no_overwrite_and_rejects_symlinks() {
+        let tmp = std::env::temp_dir().join(format!("protube_pub_{}", uuid::Uuid::new_v4()));
+        let stage = ensure_private_staging_dir(&tmp.join("stage")).unwrap();
+        let dest = tmp.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let s1 = stage.join("one.bin");
+        let s2 = stage.join("two.bin");
+        std::fs::write(&s1, b"first-video").unwrap();
+        std::fs::write(&s2, b"second-video").unwrap();
+
+        let p1 = publish_staged_file(&s1, &dest, "Movie", "mp4").unwrap();
+        assert_eq!(std::fs::read(&p1).unwrap(), b"first-video");
+        assert!(!s1.exists());
+
+        // Same stem collides cleanly without overwriting p1
+        let p2 = publish_staged_file(&s2, &dest, "Movie", "mp4").unwrap();
+        assert_ne!(p1, p2);
+        assert_eq!(std::fs::read(&p1).unwrap(), b"first-video");
+        assert_eq!(std::fs::read(&p2).unwrap(), b"second-video");
+
+        #[cfg(unix)]
+        {
+            let link_src = stage.join("bad_link.bin");
+            std::os::unix::fs::symlink(&p1, &link_src).unwrap();
+            assert!(publish_staged_file(&link_src, &dest, "Evil", "mp4").is_err());
+
+            let outside = tmp.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let sym_dest = tmp.join("sym_dest");
+            std::os::unix::fs::symlink(&outside, &sym_dest).unwrap();
+            let s3 = stage.join("three.bin");
+            std::fs::write(&s3, b"x").unwrap();
+            assert!(publish_staged_file(&s3, &sym_dest, "Movie", "mp4").is_err());
+        }
 
         std::fs::remove_dir_all(&tmp).ok();
     }

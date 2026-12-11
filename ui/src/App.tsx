@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   ClipboardPaste,
   Download,
   Film,
   History,
   Laptop,
   ListChecks,
+  Loader2,
   Lock,
   LogOut,
   Music,
@@ -31,10 +33,10 @@ import {
   getHealth,
   getHistory,
   getSettings,
-  inspectInput,
   listJobs,
   logoutSession,
   pairDevice,
+  prepareInput,
   saveSettings,
   skipUpdate,
   subscribeJobEvents,
@@ -53,9 +55,11 @@ import type {
   HistoryEntry,
   InspectResult,
   JobRecord,
+  PrepareStep,
+  StoragePreflight,
   UpdateCheckInfo,
 } from "./types";
-import { formatBytes, sourceLabel } from "./utils/format";
+import { confidenceLabel, formatBytes, sourceLabel } from "./utils/format";
 import { InspectCoordinator, isAbortError } from "./utils/inspectController";
 
 type TabKey = "download" | "queue" | "history" | "settings";
@@ -76,6 +80,8 @@ export default function App() {
   const [inspecting, setInspecting] = useState(false);
   const [inspectError, setInspectError] = useState("");
   const [result, setResult] = useState<InspectResult | null>(null);
+  const [preflight, setPreflight] = useState<StoragePreflight | null>(null);
+  const [prepareSteps, setPrepareSteps] = useState<PrepareStep[]>([]);
   const [inspectedQuery, setInspectedQuery] = useState("");
   const [mediaTab, setMediaTab] = useState<"video" | "audio">("video");
   const inspectCoordinatorRef = useRef(new InspectCoordinator());
@@ -101,7 +107,7 @@ export default function App() {
   const activeJobs = useMemo(
     () =>
       jobs.filter((j) =>
-        ["queued", "downloading", "muxing", "packaging"].includes(j.status)
+        ["preparing", "queued", "downloading", "muxing", "packaging", "publishing"].includes(j.status)
       ),
     [jobs]
   );
@@ -225,11 +231,18 @@ export default function App() {
     const handle = inspectCoordinatorRef.current.begin(text, usePlaylist);
 
     setResult(null);
+    setPreflight(null);
+    setPrepareSteps([
+      { id: "url", label: "Analyzing media URL", status: "in_progress" },
+      { id: "meta", label: "Fetching media information", status: "in_progress" },
+      { id: "disk", label: "Checking available storage & sibling reservations", status: "in_progress" },
+      { id: "estimate", label: "Calculating peak processing requirements", status: "pending" },
+    ]);
     setInspectedQuery("");
     setInspecting(true);
     setInspectError("");
     try {
-      const res = await inspectInput(text, usePlaylist, handle.signal);
+      const prep = await prepareInput(text, usePlaylist, handle.signal);
       if (
         !inspectCoordinatorRef.current.isCurrent(
           handle,
@@ -239,13 +252,16 @@ export default function App() {
       ) {
         return;
       }
-      setResult(res);
+      setResult(prep.inspect);
+      setPreflight(prep.preflight);
+      setPrepareSteps(prep.steps || []);
       setInspectedQuery(text);
-      if (res.kind === "video") {
-        setMediaTab(res.source === "youtube_music" ? "audio" : "video");
+      if (prep.inspect.kind === "video") {
+        setMediaTab(prep.inspect.source === "youtube_music" ? "audio" : "video");
       }
     } catch (err) {
       if (isAbortError(err)) {
+        setPrepareSteps([]);
         return;
       }
       if (
@@ -257,6 +273,11 @@ export default function App() {
       ) {
         return;
       }
+      setPrepareSteps((prev) =>
+        prev.map((s) =>
+          s.status === "in_progress" ? { ...s, status: "failed" } : s
+        )
+      );
       if (err instanceof UnauthorizedError) {
         setPairingLocked(true);
       } else {
@@ -288,6 +309,7 @@ export default function App() {
     if (!result || inspectedQuery !== query.trim()) {
       setInspectError("The link changed after analysis. Click Analyze link to inspect the new URL.");
       setResult(null);
+      setPreflight(null);
       return;
     }
     try {
@@ -595,6 +617,8 @@ export default function App() {
                       setInspectError("");
                       setInspecting(false);
                       setResult(null);
+                      setPreflight(null);
+                      setPrepareSteps([]);
                       setInspectedQuery("");
                     }}
                     placeholder="Paste a video, post, or playlist URL"
@@ -630,6 +654,8 @@ export default function App() {
                       setInspectError("");
                       setInspecting(false);
                       setResult(null);
+                      setPreflight(null);
+                      setPrepareSteps([]);
                       setInspectedQuery("");
                     }}
                   />{" "}
@@ -676,7 +702,59 @@ export default function App() {
                   {inspectError}
                 </p>
               )}
+              {(inspecting || (prepareSteps.length > 0 && !inspectError && !result)) && (
+                <div
+                  aria-live="polite"
+                  className="rounded-xl border border-white/10 bg-zinc-950/90 px-3.5 py-2.5 text-xs text-zinc-300 space-y-1.5"
+                >
+                  {prepareSteps.map((step) => (
+                    <div key={step.id} className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2">
+                        {step.status === "in_progress" ? (
+                          <Loader2 className="w-3.5 h-3.5 text-lilac-400 animate-spin shrink-0" />
+                        ) : step.status === "done" ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : step.status === "failed" ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        ) : (
+                          <span className="inline-block w-3.5 h-3.5 rounded-full border border-zinc-600 shrink-0" />
+                        )}
+                        <span className={step.status === "pending" ? "text-zinc-500" : "text-zinc-200"}>
+                          {step.label}
+                        </span>
+                      </span>
+                      {step.detail && (
+                        <span className="text-[11px] text-zinc-400">{step.detail}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </form>
+
+            {preflight && result && (
+              <div className="rounded-xl border border-white/10 bg-zinc-950/90 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-zinc-300 font-medium">
+                    Peak storage: <span className="text-white">{formatBytes(preflight.estimate.peak_staging_bytes) || "Unknown"}</span>{" "}
+                    <span className="text-zinc-500">({confidenceLabel(preflight.estimate.confidence)})</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400">
+                    Usable: {formatBytes(preflight.staging_volume.usable_bytes) || "0 B"} · Sibling active:{" "}
+                    {formatBytes(preflight.staging_volume.other_reserved_bytes) || "0 B"}
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                    preflight.ready
+                      ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/30"
+                      : "text-rose-300 bg-rose-500/10 border-rose-500/30"
+                  }`}
+                >
+                  {preflight.ready ? "Storage Ready" : "Insufficient Space"}
+                </span>
+              </div>
+            )}
 
             {!result && (
               <section className="recent-panel">
@@ -769,6 +847,8 @@ export default function App() {
                             media_type: "video",
                             format: vf.resolution,
                             delivery,
+                            estimated_media_bytes: vf.approx_size_bytes ?? null,
+                            size_confidence: vf.approx_size_bytes ? "estimated" : "unknown",
                           })
                         }
                         className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-lilac-500 hover:bg-zinc-900 transition text-left cursor-pointer"
@@ -805,6 +885,8 @@ export default function App() {
                             format: af.format,
                             quality: af.bitrate,
                             delivery,
+                            estimated_media_bytes: af.approx_size_bytes ?? null,
+                            size_confidence: af.approx_size_bytes ? "estimated" : "unknown",
                           })
                         }
                         className="flex flex-col items-start p-3 rounded-xl border border-white/10 bg-zinc-950 hover:border-lilac-500 hover:bg-zinc-900 transition text-left cursor-pointer"
@@ -854,7 +936,23 @@ export default function App() {
             )}
 
             {/* SOCIAL RESULT (INSTAGRAM / X) */}
-            {result?.kind === "social" && (
+            {result?.kind === "social" && (() => {
+              const knownBytes = result.items.reduce(
+                (acc, it) => acc + (it.estimated_bytes ?? 0),
+                0
+              );
+              const allKnown =
+                result.items.length > 0 &&
+                result.items.every((it) => typeof it.estimated_bytes === "number" && it.estimated_bytes > 0);
+              const destFolderLabel =
+                delivery === "send_to_device"
+                  ? "Device delivery (browser / ZIP)"
+                  : `${settings?.output_dir || "Downloads/ProDownloader"}${
+                      settings?.organize_by_platform
+                        ? `/${result.source === "instagram" ? "Instagram" : "X"}`
+                        : ""
+                    }`;
+              return (
               <div className="studio-panel p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row gap-4">
                   {result.thumbnail && (
@@ -872,42 +970,69 @@ export default function App() {
                     <h2 className="text-base font-semibold text-white">
                       {result.title}
                     </h2>
-                    {result.author && (
-                      <p className="text-xs text-zinc-400">@{result.author}</p>
-                    )}
+                    <p className="text-xs text-zinc-400">
+                      {result.author ? `@${result.author}` : "Public"} · Quality: Best available source
+                    </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {result.items.map((item) => (
-                    <span
-                      key={item.index}
-                      className="text-xs px-2.5 py-1 rounded-lg bg-zinc-950 border border-white/10 text-zinc-300"
-                    >
-                      #{item.index} {item.kind.toUpperCase()}
-                    </span>
-                  ))}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
+                    <div className="text-zinc-500 text-[10px] uppercase">Media Items</div>
+                    <div className="text-zinc-200 font-medium mt-0.5">
+                      {result.items.map((it) => `#${it.index} ${it.kind === "gif" ? "MP4 ANIM" : it.kind.toUpperCase()}`).join(" · ")}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
+                    <div className="text-zinc-500 text-[10px] uppercase">Estimated Size</div>
+                    <div className="text-zinc-200 font-medium mt-0.5">
+                      {knownBytes > 0
+                        ? `~${formatBytes(knownBytes)}${allKnown ? "" : "+"}`
+                        : "Unknown until download"}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10 min-w-0">
+                    <div className="text-zinc-500 text-[10px] uppercase">Destination</div>
+                    <div className="text-zinc-200 font-medium mt-0.5 truncate" title={destFolderLabel}>
+                      {destFolderLabel}
+                    </div>
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    queueAndSwitch({
-                      url: result.url,
-                      title: result.title,
-                      source: result.source,
-                      media_type: "original",
-                      format: "original",
-                      delivery,
-                    })
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-lilac-600 hover:bg-lilac-500 text-sm font-medium text-white transition cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  Download Original Quality
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      queueAndSwitch({
+                        url: result.url,
+                        title: result.title,
+                        source: result.source,
+                        media_type: "original",
+                        format: "original",
+                        delivery,
+                        estimated_media_bytes: knownBytes > 0 ? knownBytes : null,
+                        size_confidence: allKnown ? "estimated" : "unknown",
+                      })
+                    }
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-lilac-600 hover:bg-lilac-500 text-sm font-medium text-white transition cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResult(null);
+                      setPreflight(null);
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-white/10 hover:bg-white/5 text-sm text-zinc-300 transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
-            )}
+              );
+            })()}
 
           </div>
         )}

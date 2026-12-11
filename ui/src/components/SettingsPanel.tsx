@@ -1,6 +1,14 @@
-import { useState } from "react";
-import { RefreshCw, Save } from "lucide-react";
-import type { AppSettings, HealthInfo, UpdateCheckInfo } from "../types";
+import { useEffect, useState } from "react";
+import { RefreshCw, Save, ShieldCheck } from "lucide-react";
+import { getDiagnostics } from "../api/transport";
+import type {
+  AppSettings,
+  DiagnosticsInfo,
+  HealthInfo,
+  IsolationMode,
+  UpdateCheckInfo,
+} from "../types";
+import { formatBytes } from "../utils/format";
 
 interface Props {
   settings: AppSettings;
@@ -20,8 +28,20 @@ export function SettingsPanel({
   const [form, setForm] = useState<AppSettings>({
     ...settings,
     banner_theme: settings.banner_theme || "rgb_fade",
+    temp_max_gb: settings.temp_max_gb ?? 4,
+    min_free_reserve_mb: settings.min_free_reserve_mb ?? 256,
+    unknown_size_default_mb: settings.unknown_size_default_mb ?? 256,
+    isolation_mode: settings.isolation_mode || "auto",
+    staging_on_dest_volume: settings.staging_on_dest_volume ?? true,
   });
+  const [diag, setDiag] = useState<DiagnosticsInfo | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    getDiagnostics()
+      .then(setDiag)
+      .catch(() => {});
+  }, []);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -207,6 +227,99 @@ export function SettingsPanel({
             </select>
           </div>
         </div>
+
+        <div className="pt-3 border-t border-white/10 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Storage Safety &amp; Subprocess Sandbox
+            </h3>
+            {diag && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                <ShieldCheck className="w-3 h-3" />
+                {diag.sandbox.hard_os_net_isolation_for_downloads}
+                {diag.sandbox.landlock_abi ? ` · Landlock v${diag.sandbox.landlock_abi}` : ""}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                Free Disk Reserve (MB)
+              </label>
+              <input
+                type="number"
+                min={64}
+                max={102400}
+                value={form.min_free_reserve_mb ?? 256}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    min_free_reserve_mb: Number(e.target.value) || 256,
+                  })
+                }
+                className="w-full px-3 py-1.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                Device Temp Cap (GB)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={512}
+                value={form.temp_max_gb ?? 4}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    temp_max_gb: Number(e.target.value) || 4,
+                  })
+                }
+                className="w-full px-3 py-1.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                Sandbox Policy
+              </label>
+              <select
+                value={form.isolation_mode || "auto"}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    isolation_mode: e.target.value as IsolationMode,
+                  })
+                }
+                className="w-full px-3 py-1.5 text-sm rounded-xl bg-zinc-950 border border-white/10 text-zinc-100"
+              >
+                <option value="auto">Auto (OS Sandbox)</option>
+                <option value="strict">Strict (Fail Closed)</option>
+                <option value="best_effort">Best Effort (Proxy)</option>
+              </select>
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.staging_on_dest_volume ?? true}
+              onChange={(e) =>
+                setForm({ ...form, staging_on_dest_volume: e.target.checked })
+              }
+              className="rounded border-white/20 bg-zinc-950 text-lilac-500"
+            />
+            Stage active downloads on destination volume (atomic same-FS publish)
+          </label>
+
+          {diag && (
+            <p className="text-[11px] text-zinc-500">
+              Quota mode: {diag.quota.enforcement_mode} ({diag.quota.fs_type}) · Active cross-process reservations: {diag.active_reservations.length} (temp cap {formatBytes(diag.temp_quota_max_bytes) || `${form.temp_max_gb} GB`})
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
@@ -214,7 +327,7 @@ export function SettingsPanel({
           <span>
             ProTube{" "}
             <strong className="text-zinc-200">
-              v{health?.version || "0.1.2"}
+              v{health?.version || "0.1.3"}
             </strong>
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`

@@ -113,10 +113,12 @@ impl TempEntry {
 
 #[derive(Clone)]
 pub struct CleanupManager {
+    instance_id: String,
     temp_root: PathBuf,
     temp_root_canon: PathBuf,
     instances_root_canon: PathBuf,
     instance_root_canon: PathBuf,
+    lock_path: PathBuf,
     _instance_lock: Arc<Option<File>>,
     entries: Arc<Mutex<HashMap<String, TempEntry>>>,
     active_dirs: Arc<Mutex<HashSet<PathBuf>>>,
@@ -200,19 +202,20 @@ impl CleanupManager {
         let marker = InstanceMarker {
             app: "protube".to_string(),
             schema: 1,
-            instance_id,
+            instance_id: instance_id.clone(),
             pid: std::process::id(),
         };
         if let Ok(json) = serde_json::to_vec(&marker) {
             let _ = std::fs::write(instance_root_canon.join(INSTANCE_MARKER_FILE), json);
         }
 
+        let lock_path = instance_root_canon.join(".lock");
         let lock_file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(false)
-            .open(instance_root_canon.join(".lock"))
+            .open(&lock_path)
             .ok()
             .and_then(|f| match f.try_lock() {
                 Ok(()) => Some(f),
@@ -220,10 +223,12 @@ impl CleanupManager {
             });
 
         Self {
+            instance_id,
             temp_root: root,
             temp_root_canon: root_canon,
             instances_root_canon,
             instance_root_canon,
+            lock_path,
             _instance_lock: Arc::new(lock_file),
             entries: Arc::new(Mutex::new(HashMap::new())),
             active_dirs: Arc::new(Mutex::new(HashSet::new())),
@@ -236,12 +241,51 @@ impl CleanupManager {
         }
     }
 
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    pub fn lock_path(&self) -> &Path {
+        &self.lock_path
+    }
+
     pub fn temp_root(&self) -> &Path {
         &self.temp_root
     }
 
+    pub fn temp_root_canon(&self) -> &Path {
+        &self.temp_root_canon
+    }
+
     pub fn instance_root(&self) -> &Path {
         &self.instance_root_canon
+    }
+
+    /// Create an isolated owner-only staging directory for a `SaveToPc` download,
+    /// placing it under `<approved_root>/.protube_tmp/instances/<instance_id>/job_<id>` when
+    /// same-volume staging is enabled & writable (zero-copy rename + avoids small /tmp tmpfs),
+    /// falling back to this instance's managed temp root otherwise.
+    pub fn allocate_save_staging_dir(
+        &self,
+        approved_root: &Path,
+        job_id: &str,
+        prefer_dest_volume: bool,
+    ) -> Result<PathBuf> {
+        let safe_id = sanitize_job_id(job_id)?;
+        if prefer_dest_volume {
+            let staging_root = approved_root.join(".protube_tmp");
+            if !is_path_symlink_or_reparse(&staging_root) {
+                let candidate = staging_root
+                    .join("instances")
+                    .join(&self.instance_id)
+                    .join(format!("job_{safe_id}"));
+                if let Ok(canon) = crate::path_guard::ensure_private_staging_dir(&candidate) {
+                    return Ok(canon);
+                }
+            }
+        }
+        let fallback = self.instance_root_canon.join(format!("save_job_{safe_id}"));
+        crate::path_guard::ensure_private_staging_dir(&fallback)
     }
 
     pub fn max_bytes(&self) -> u64 {

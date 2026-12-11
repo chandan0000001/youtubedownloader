@@ -1,12 +1,12 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, REFERER};
 use reqwest::{redirect::Policy, Client, StatusCode};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -438,12 +438,36 @@ async fn stream_media_with_options(
 /// private, link-local, metadata, and multicast destinations even across subprocess redirects.
 pub struct SsrfConnectProxy {
     port: u16,
+    unix_socket_path: Option<PathBuf>,
     shutdown_tx: watch::Sender<bool>,
     task: JoinHandle<()>,
+    unix_task: Option<JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+fn allocate_short_bridge_socket_path() -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let id = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let fname = format!("pt_b_{id}.sock");
+    if let Ok(rt_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        let p = PathBuf::from(&rt_dir);
+        if p.is_dir() && p.join(&fname).as_os_str().as_bytes().len() < 100 {
+            return p.join(fname);
+        }
+    }
+    std::env::temp_dir().join(fname)
 }
 
 impl SsrfConnectProxy {
     pub async fn start() -> Result<Self> {
+        Self::start_inner(false).await
+    }
+
+    pub async fn start_with_unix_bridge() -> Result<Self> {
+        Self::start_inner(cfg!(unix)).await
+    }
+
+    async fn start_inner(with_unix: bool) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -468,15 +492,61 @@ impl SsrfConnectProxy {
             }
         });
 
+        let mut unix_socket_path = None;
+        let mut unix_task = None;
+
+        #[cfg(unix)]
+        if with_unix {
+            use std::os::unix::fs::PermissionsExt;
+            let sock_path = allocate_short_bridge_socket_path();
+            let _ = std::fs::remove_file(&sock_path);
+            let unix_listener = tokio::net::UnixListener::bind(&sock_path)
+                .with_context(|| format!("bind AF_UNIX SSRF bridge at {:?}", sock_path))?;
+            let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+            let mut rx = shutdown_tx.subscribe();
+            let ut = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = rx.changed() => {
+                            if *rx.borrow() {
+                                break;
+                            }
+                        }
+                        accepted = unix_listener.accept() => {
+                            let Ok((stream, _addr)) = accepted else {
+                                break;
+                            };
+                            tokio::spawn(async move {
+                                if let Err(e) = handle_proxy_client(stream).await {
+                                    tracing::debug!("unix proxy client err: {e}");
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+            unix_socket_path = Some(sock_path);
+            unix_task = Some(ut);
+        }
+
+        #[cfg(not(unix))]
+        let _ = with_unix;
+
         Ok(Self {
             port,
+            unix_socket_path,
             shutdown_tx,
             task,
+            unix_task,
         })
     }
 
     pub fn proxy_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn unix_socket_path(&self) -> Option<&Path> {
+        self.unix_socket_path.as_deref()
     }
 }
 
@@ -484,10 +554,16 @@ impl Drop for SsrfConnectProxy {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
         self.task.abort();
+        if let Some(ref ut) = self.unix_task {
+            ut.abort();
+        }
+        if let Some(ref p) = self.unix_socket_path {
+            std::fs::remove_file(p).ok();
+        }
     }
 }
 
-async fn write_proxy_error(client: &mut TcpStream, code: u16, msg: &str) {
+async fn write_proxy_error<S: AsyncWrite + Unpin>(client: &mut S, code: u16, msg: &str) {
     let resp = format!(
         "HTTP/1.1 {code} Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
         msg.len()
@@ -505,7 +581,7 @@ async fn resolve_proxy_target_host_port(host: &str, port: u16) -> Result<Vec<Soc
     Ok(addrs)
 }
 
-async fn handle_proxy_client(client: TcpStream) -> Result<()> {
+async fn handle_proxy_client<S: AsyncRead + AsyncWrite + Unpin + Send>(client: S) -> Result<()> {
     let mut reader = BufReader::new(client);
     let mut request_line = String::new();
     let n = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut request_line))
@@ -526,17 +602,27 @@ async fn handle_proxy_client(client: TcpStream) -> Result<()> {
 
     let mut headers = Vec::new();
     let mut total_hdr_bytes = 0usize;
-    loop {
-        let mut line = String::new();
-        let read_n = reader.read_line(&mut line).await?;
-        total_hdr_bytes += read_n;
-        if read_n == 0 || line == "\r\n" || line == "\n" || total_hdr_bytes > 32 * 1024 {
-            break;
+    let header_read = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut line = String::new();
+            let read_n = reader.read_line(&mut line).await?;
+            total_hdr_bytes += read_n;
+            if read_n == 0 || line == "\r\n" || line == "\n" || total_hdr_bytes > 32 * 1024 {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:")
+            {
+                headers.push(line);
+            }
         }
-        let lower = line.to_ascii_lowercase();
-        if !lower.starts_with("proxy-connection:") && !lower.starts_with("proxy-authorization:") {
-            headers.push(line);
-        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+    match header_read {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => bail!("Proxy request header timeout"),
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {

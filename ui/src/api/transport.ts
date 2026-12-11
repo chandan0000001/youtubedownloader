@@ -2,11 +2,14 @@ import type {
   ApplyUpdateResp,
   AppSettings,
   AuthStatus,
+  DiagnosticsInfo,
   DownloadRequest,
   HealthInfo,
   HistoryEntry,
   InspectResult,
+  InspectWithStorage,
   JobRecord,
+  StoragePreflight,
   UpdateCheckInfo,
 } from "../types";
 
@@ -115,6 +118,34 @@ export async function inspectInput(
     body: JSON.stringify({ input, force_playlist: forcePlaylist }),
     signal,
   });
+}
+
+export async function prepareInput(
+  input: string,
+  forcePlaylist: boolean,
+  signal?: AbortSignal
+): Promise<InspectWithStorage> {
+  return httpJson<InspectWithStorage>("/api/inspect/prepare", {
+    method: "POST",
+    body: JSON.stringify({ input, force_playlist: forcePlaylist }),
+    signal,
+  });
+}
+
+export async function estimateStorage(
+  request: DownloadRequest,
+  inspect?: InspectResult | null,
+  signal?: AbortSignal
+): Promise<StoragePreflight> {
+  return httpJson<StoragePreflight>("/api/storage/estimate", {
+    method: "POST",
+    body: JSON.stringify({ request, inspect: inspect ?? null }),
+    signal,
+  });
+}
+
+export async function getDiagnostics(): Promise<DiagnosticsInfo> {
+  return httpJson<DiagnosticsInfo>("/api/diagnostics");
 }
 
 export async function enqueueJob(request: DownloadRequest): Promise<JobRecord> {

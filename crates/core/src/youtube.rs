@@ -13,8 +13,8 @@ use crate::models::{
     AppSettings, AudioFormatOption, DownloadMediaType, InputKind, InspectResult, VideoFormatOption,
 };
 use crate::net_guard::resolve_and_validate_url;
-use crate::path_guard::{ensure_directory_ready, reserve_unique_file_path};
-use crate::ytdlp::{apply_cookie_args, run_ytdlp_download, run_ytdlp_json, YtDlpProgress};
+use crate::path_guard::ensure_directory_ready;
+use crate::ytdlp::{apply_cookie_args, YtDlpProgress};
 
 const STANDARD_TIERS: &[(u32, &str)] = &[
     (144, "144p"),
@@ -87,7 +87,12 @@ pub async fn inspect_youtube_video(
     apply_cookie_args(&mut args, settings);
     args.push(canonical.clone());
 
-    let info = run_ytdlp_json(&args).await?;
+    let info = crate::ytdlp::run_ytdlp_json_sandboxed(
+        &args,
+        settings.isolation_mode,
+        crate::ytdlp::cookie_readonly_paths(settings),
+    )
+    .await?;
     check_live_or_premiere_allowed(&info)?;
     let id = info["id"].as_str().unwrap_or("video").to_string();
     let title = info["title"]
@@ -230,9 +235,44 @@ pub async fn download_youtube_media<F>(
 where
     F: FnMut(YtDlpProgress),
 {
+    download_youtube_media_staged(
+        url,
+        title_hint,
+        media_type,
+        format,
+        quality,
+        dest_dir,
+        None,
+        filename_prefix,
+        settings,
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_youtube_media_staged<F>(
+    url: &str,
+    title_hint: Option<&str>,
+    media_type: DownloadMediaType,
+    format: &str,
+    quality: Option<&str>,
+    dest_dir: &Path,
+    staging_root: Option<&Path>,
+    filename_prefix: Option<&str>,
+    settings: &AppSettings,
+    cancel_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(YtDlpProgress),
+{
     let _ = validate_and_classify_input(url)?;
     let _ = resolve_and_validate_url(url).await?;
-    std::fs::create_dir_all(dest_dir)?;
+    ensure_directory_ready(dest_dir)?;
 
     let safe_prefix = filename_prefix
         .map(|p| {
@@ -263,8 +303,9 @@ where
     };
 
     let base_stem = sanitize_filename(title_hint.unwrap_or("video"));
-    let job_stage_dir = dest_dir.join(format!(".protube_stage_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&job_stage_dir)?;
+    let stage_base = staging_root.unwrap_or(dest_dir);
+    let raw_stage_dir = stage_base.join(format!("yt_{}", uuid::Uuid::new_v4().simple()));
+    let job_stage_dir = crate::path_guard::ensure_private_staging_dir(&raw_stage_dir)?;
     let stage_template = job_stage_dir.join("stage_item.%(ext)s");
 
     let mut args = vec![
@@ -306,6 +347,9 @@ where
             ]);
             if settings.embed_thumbnail && target_ext != "wav" {
                 args.push("--embed-thumbnail".into());
+                if target_ext == "m4a" {
+                    args.extend(["--ppa".into(), "EmbedThumbnail+ffmpeg_o:-f mp4".into()]);
+                }
             }
         }
         DownloadMediaType::Video | DownloadMediaType::Original => {
@@ -323,8 +367,17 @@ where
     }
 
     args.push(url.to_string());
-    let dl_res =
-        run_ytdlp_download(&args, &job_stage_dir, cancel_rx, shutdown_rx, on_progress).await;
+    let ro_paths = crate::ytdlp::cookie_readonly_paths(settings);
+    let dl_res = crate::ytdlp::run_ytdlp_download_sandboxed(
+        &args,
+        &job_stage_dir,
+        settings.isolation_mode,
+        ro_paths,
+        cancel_rx,
+        shutdown_rx,
+        on_progress,
+    )
+    .await;
 
     if let Err(e) = dl_res {
         std::fs::remove_dir_all(&job_stage_dir).ok();
@@ -363,22 +416,10 @@ where
         format!("{safe_prefix}{base_stem}{actual_tag}")
     };
 
-    // Recreate dest_dir if user deleted it while download was in flight, then reserve atomically
-    ensure_directory_ready(dest_dir)?;
-    let final_path = reserve_unique_file_path(dest_dir, &full_stem, target_ext)?;
-
-    // Move finalized file onto the reserved non-clobbering path inside dest_dir
-    if let Err(e) = std::fs::rename(&produced, &final_path) {
-        // Fallback across mount boundaries
-        if let Err(copy_err) = std::fs::copy(&produced, &final_path) {
-            std::fs::remove_dir_all(&job_stage_dir).ok();
-            std::fs::remove_file(&final_path).ok();
-            bail!("failed moving output file ({e}; copy fallback: {copy_err})");
-        }
-    }
+    let publish_res =
+        crate::path_guard::publish_staged_file(&produced, dest_dir, &full_stem, target_ext);
     std::fs::remove_dir_all(&job_stage_dir).ok();
-
-    Ok(final_path)
+    publish_res
 }
 
 /// Reject active livestreams and upcoming premieres before downloading, while allowing

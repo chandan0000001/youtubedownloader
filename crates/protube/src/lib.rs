@@ -1,6 +1,7 @@
 pub mod ascii_art;
 pub mod auth;
 pub mod cli;
+pub mod ports;
 pub mod range;
 pub mod setup;
 pub mod tls;
@@ -10,6 +11,7 @@ pub mod web;
 use std::path::PathBuf;
 
 use clap::Parser;
+use ports::parse_port_spec;
 use protube_core::ProTubeEngine;
 use tracing_subscriber::EnvFilter;
 use web::ServerOptions;
@@ -21,9 +23,9 @@ use web::ServerOptions;
     about = "ProTube — Secure Local & LAN YouTube, Playlist, YT Music, Instagram & X Downloader (Terminal + Browser/Mobile)"
 )]
 struct CliArgs {
-    /// Start the local website UI on this port (e.g. --port 5050)
-    #[arg(short, long)]
-    port: Option<u16>,
+    /// Start the local website UI on a port or `auto` (e.g. --port 5050, --5050, --port auto)
+    #[arg(short, long, value_name = "PORT|auto")]
+    port: Option<String>,
 
     /// Expose the website on your local Wi-Fi/LAN IP (enables mandatory pairing auth and HTTPS by default)
     #[arg(long, default_value_t = false)]
@@ -106,7 +108,13 @@ struct CliArgs {
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
-    let args = CliArgs::parse();
+    let preprocessed = ports::preprocess_cli_args(std::env::args())?;
+    let args = match CliArgs::try_parse_from(preprocessed) {
+        Ok(args) => args,
+        Err(err) => err.exit(),
+    };
+
+    let port_spec = args.port.as_deref().map(parse_port_spec).transpose()?;
 
     if args.doctor
         || args
@@ -165,7 +173,7 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
 
     // Only write tracing logs to the console in web-server mode or when RUST_LOG is explicitly set,
     // so terminal progress bars (indicatif on stderr) are never corrupted by interleaved log lines.
-    if args.port.is_some() || std::env::var_os("RUST_LOG").is_some() {
+    if port_spec.is_some() || std::env::var_os("RUST_LOG").is_some() {
         tracing_subscriber::fmt()
             .with_writer(std::io::stderr)
             .with_env_filter(
@@ -176,7 +184,7 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
 
     let engine = ProTubeEngine::init()?;
 
-    if let Some(port) = args.port {
+    if let Some(port) = port_spec {
         let insecure_env = std::env::var("PROTUBE_INSECURE_HTTP")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -199,4 +207,59 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ports::{preprocess_cli_args, PortSpec};
+
+    #[test]
+    fn test_cli_dynamic_port_matrix_preserves_other_commands() {
+        let base = CliArgs::try_parse_from(preprocess_cli_args(["protube"]).unwrap()).unwrap();
+        assert!(base.port.is_none());
+        assert!(!base.doctor);
+
+        for flag in ["--5050", "--5173", "--8080", "--9000"] {
+            let parsed =
+                CliArgs::try_parse_from(preprocess_cli_args(["protube", flag]).unwrap()).unwrap();
+            let exp: u16 = flag.trim_start_matches('-').parse().unwrap();
+            assert_eq!(
+                parse_port_spec(parsed.port.as_deref().unwrap()).unwrap(),
+                PortSpec::Fixed(exp)
+            );
+        }
+
+        let explicit =
+            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--port", "5173"]).unwrap())
+                .unwrap();
+        assert_eq!(
+            parse_port_spec(explicit.port.as_deref().unwrap()).unwrap(),
+            PortSpec::Fixed(5173)
+        );
+
+        let auto_p =
+            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--port", "auto"]).unwrap())
+                .unwrap();
+        assert_eq!(
+            parse_port_spec(auto_p.port.as_deref().unwrap()).unwrap(),
+            PortSpec::Auto
+        );
+
+        let doc = CliArgs::try_parse_from(
+            preprocess_cli_args(["protube", "--doctor", "--json"]).unwrap(),
+        )
+        .unwrap();
+        assert!(doc.doctor && doc.json && doc.port.is_none());
+
+        let setup_auto =
+            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--setup", "--auto"]).unwrap())
+                .unwrap();
+        assert!(setup_auto.setup && setup_auto.auto && setup_auto.port.is_none());
+
+        let upd =
+            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--check-update"]).unwrap())
+                .unwrap();
+        assert!(upd.check_update && upd.port.is_none());
+    }
 }

@@ -169,6 +169,11 @@ From an existing git clone: `git pull --ff-only origin main` then re-run `bash b
 | `PROTUBE_UPDATE_TIMEOUT_SECS` | `12` | Background HTTP request timeout for update discovery |
 | `PROTUBE_UPDATE_CACHE_TTL_SECS` | `300` (5 min) | Shared SQLite update-check cache TTL |
 | `NO_COLOR` | unset | Disable terminal ANSI color & OSC 8 hyperlink escapes (`no-color.org` standard) |
+| `PROTUBE_API_ORIGIN` | `http://127.0.0.1:5050` | Vite frontend dev proxy target when running `ui` standalone against a custom server port |
+
+### Dynamic Port Options (Browser / Mobile Mode)
+- Pass `--port <1-65535|auto>` or numeric shorthand `--<PORT>` (e.g., `protube --5050`, `protube --5173`, `protube --8080`, `protube --9000`, `protube --port auto`). Plain `protube` launches interactive terminal mode; `5050` remains the default documented port.
+- ProTube rejects browser-blocked ports per the WHATWG Fetch standard (e.g., `6000`, `22`, `5060`, `10080`), binds and retains the TCP listener atomically, suggests an open port when an explicit port is busy (interactive approval or clean non-interactive error), and never terminates other running processes.
 
 ---
 

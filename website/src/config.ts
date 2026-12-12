@@ -1,15 +1,15 @@
 export const REPO = "https://github.com/chandan0000001/youtubedownloader";
 export const TELEGRAM = "https://t.me/coder_chandan";
-export const STABLE = "v0.1.5";
+export const STABLE = "v0.1.6";
 export const RAW =
-  "https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.5";
+  "https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6";
 export const installLinux = `curl -fL ${RAW}/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.5`;
+bash install.sh --version v0.1.6`;
 export const installWindows = `Invoke-WebRequest ${RAW}/install.ps1 -OutFile install.ps1
 Get-Content .\\install.ps1
-.\\install.ps1 -Version v0.1.5`;
-export const sourceBuild = `git clone --branch v0.1.5 --depth 1 ${REPO}.git
+.\\install.ps1 -Version v0.1.6`;
+export const sourceBuild = `git clone --branch v0.1.6 --depth 1 ${REPO}.git
 cd youtubedownloader
 bash build.sh`;
 export const docLinks = [

@@ -16,7 +16,7 @@ test("accepts complete published versioned release and bounds remote text", () =
   const input = valid();
   input.body = "<script>alert(1)</script>" + "x".repeat(14000);
   const r = parseRelease(input);
-  assert.equal(r.version, "v0.1.5");
+  assert.equal(r.version, "v0.1.6");
   assert.equal(r.assets.length, 4);
   assert.equal(r.body.length, 12000);
 });
@@ -89,5 +89,5 @@ test("uses highest complete versioned release, ignoring rolling latest", async (
         { status: 200 },
       ),
   );
-  assert.equal((await fetchRelease()).version, "v0.1.5");
+  assert.equal((await fetchRelease()).version, "v0.1.6");
 });

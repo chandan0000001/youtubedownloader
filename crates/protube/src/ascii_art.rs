@@ -360,7 +360,7 @@ pub fn print_protube_banner(settings: &AppSettings) {
         theme.display_name()
     );
     println!(
-        "  {}  protube --port 5050\n",
+        "  {}  protube --5050  (or --port auto)\n",
         style("Browser").color256(183)
     );
     println!(

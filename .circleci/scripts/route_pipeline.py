@@ -75,13 +75,17 @@ WINDOWS_SENSITIVE_PATHS = {
     "crates/core/src/instagram.rs",
     "crates/core/src/ytdlp.rs",
     "crates/protube/src/cli.rs",
+    "crates/protube/src/ports.rs",
+    "crates/protube/src/lib.rs",
     "crates/protube/src/setup.rs",
     "uninstall.ps1",
     "crates/core/src/process.rs",
+    "crates/core/src/tty_prompt.rs",
     "crates/core/src/path_guard.rs",
     "crates/core/src/paths.rs",
     "crates/protube/src/updater.rs",
     "crates/protube/src/tls.rs",
+    "crates/protube/src/web.rs",
 }
 
 

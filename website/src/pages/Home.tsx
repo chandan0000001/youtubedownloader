@@ -156,7 +156,8 @@ export default function Home({ release }: { release: Release }) {
         <div className="product-frame">
           <div className="frame-toolbar">
             <span className="status-dot" />
-            127.0.0.1:5050 <span>Local browser studio</span>
+            127.0.0.1:5050{" "}
+            <span>Local browser studio · custom --port &amp; auto</span>
           </div>
           <img
             src="/images/studio.webp"
@@ -236,11 +237,11 @@ export default function Home({ release }: { release: Release }) {
             ],
             [
               "Which sources and formats are supported?",
-              "YouTube videos, Shorts, YouTube Music and playlists; Instagram posts and reels; and X/Twitter status media. Choose available MP4 video quality or MP3, M4A and WAV audio. Source access and available formats can change.",
+              "YouTube videos, Shorts, YouTube Music and playlists; Instagram posts, /share/ links, reels and carousels; and X/Twitter status media. Choose available MP4 video quality or MP3, M4A and WAV audio. Source access and available formats can change.",
             ],
             [
               "Do I need Rust or Node.js?",
-              "Not for official Linux or Windows precompiled binaries. yt-dlp, FFmpeg/FFprobe and full YouTube Deno/EJS requirements are checked by the setup assistant. Rust and Node.js belong to the separate developer source-build workflow.",
+              "Not for official Linux or Windows precompiled binaries. yt-dlp, FFmpeg/FFprobe, full YouTube Deno/EJS requirements, and optional Instagram gallery-dl fallback are checked by the setup assistant. Rust and Node.js belong to the separate developer source-build workflow.",
             ],
             [
               "Can I use ProTube from my phone?",
@@ -275,8 +276,10 @@ export default function Home({ release }: { release: Release }) {
         </div>
         <div className="cta-command">
           <Command
-            code="protube --port 5050"
-            expected="A local URL opens the browser studio."
+            code={
+              "protube --port 5050\n# Or choose any open port\nprotube --5173   # or --port auto"
+            }
+            expected="A local URL (clickable in supported terminals) opens the browser studio."
           />
           <p>
             The official website helps you install the app.

@@ -9,7 +9,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     proxy: {
-      "/api": "http://127.0.0.1:5050",
+      "/api": process.env.PROTUBE_API_ORIGIN || "http://127.0.0.1:5050",
     },
   },
 });

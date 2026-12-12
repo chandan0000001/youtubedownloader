@@ -314,6 +314,7 @@ export interface HealthInfo {
   app: string;
   version?: string;
   git_sha?: string;
+  port?: number | null;
   ytdlp_ok: boolean;
   ffmpeg_ok: boolean;
   auth_required: boolean;

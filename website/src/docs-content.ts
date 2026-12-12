@@ -23,7 +23,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Install on Linux",
         text: [
-          "Download from the permanent v0.1.5 tag, inspect the script, and run it without elevating the entire installer.",
+          "Download from the v0.1.6 tag, inspect the script, and run it without elevating the entire installer.",
         ],
         code: installLinux,
         expected: "The verified binary is installed at ~/.local/bin/protube.",
@@ -41,7 +41,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Runtime dependencies",
         text: [
-          "yt-dlp ≥ 2025.11.12 performs extraction. FFmpeg and FFprobe ≥ 4.4 process and verify media. Deno ≥ 2.3.0 and matching local yt-dlp-ejs components provide full YouTube JavaScript support.",
+          "yt-dlp ≥ 2025.11.12 performs extraction. FFmpeg and FFprobe ≥ 4.4 process and verify media. Deno ≥ 2.3.0 and matching local yt-dlp-ejs components provide full YouTube JavaScript support, while gallery-dl ≥ 1.32.20 enables sandboxed Instagram carousel fallback without blocking YouTube or X.",
           "Official bundled yt-dlp releases include EJS. Distribution packages vary. ProTube distinguishes installed, missing, incompatible, inaccessible and unverified states. It leaves unrestricted remote component downloads disabled.",
         ],
         code: "protube --doctor\nprotube --doctor --json",
@@ -68,7 +68,7 @@ export const docs: Record<string, Doc> = {
         text: [
           "From the tagged checkout, use PowerShell with Rust/MSVC, Node.js/npm, CMake, Git and Visual Studio C++ Build Tools available. This is separate from end-user binary installation.",
         ],
-        code: "git clone --branch v0.1.5 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
+        code: "git clone --branch v0.1.6 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
         shell: "PowerShell",
       },
     ],
@@ -90,7 +90,7 @@ export const docs: Record<string, Doc> = {
         title: "Open media directly",
         text: [
           "Pass a supported media URL. ProTube prepares metadata and storage concurrently, then asks you to choose a type, available quality and whether to start.",
-          "YouTube videos and Shorts, YouTube Music, playlists, Instagram posts/reels and X status URLs are supported. Active livestreams and upcoming premieres are blocked until they finish.",
+          "YouTube videos and Shorts, YouTube Music, playlists, Instagram posts/reels/carousels (including /share/ links) and X status URLs are supported. Active livestreams and upcoming premieres are blocked until they finish.",
         ],
         code: 'protube "https://www.youtube.com/watch?v=jNQXAC9IVRw"\n# For an actual playlist URL containing a list parameter\nprotube --playlist "https://www.youtube.com/playlist?list=YOUR_PLAYLIST_ID"',
       },
@@ -131,12 +131,14 @@ export const docs: Record<string, Doc> = {
       "Run the web interface from your own ProTube host and use the same download engine.",
     sections: [
       {
-        title: "Open a local session",
+        title: "Open a local session & dynamic ports",
         text: [
-          "The default browser server binds to loopback. Use the local URL printed by ProTube. The official product website does not inspect your media links or run the downloader.",
+          "The default browser server binds to loopback. Pass --port <1-65535|auto> or numeric shorthand (--5050, --5173, --8080, --9000) while plain `protube` keeps normal interactive terminal mode. ProTube rejects browser-blocked WHATWG Fetch ports (such as 6000), binds sockets atomically, and suggests an open port on conflicts without terminating other applications.",
+          "Every live server verifies Host and Origin headers against its actual bound port and scopes session cookies (protube_session_<port>) per port and instance so concurrent ProTube servers never cross-authenticate.",
         ],
-        code: "protube --port 5050",
-        expected: "A local address such as http://127.0.0.1:5050.",
+        code: "protube --port 5050\nprotube --5173\nprotube --port auto",
+        expected:
+          "Requested/bound port summary and a clickable local address such as http://127.0.0.1:5173.",
       },
       {
         title: "Inspect and choose",
@@ -274,7 +276,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "A release request fails",
         text: [
-          "GitHub may be unavailable or rate limited. This website falls back to a verified v0.1.5 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
+          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.6 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
         ],
       },
       {
@@ -329,7 +331,7 @@ Get-Content .\\uninstall.ps1
   },
 };
 
-// Practical details derived from the v0.1.5 implementation and source guides.
+// Practical details derived from the v0.1.6 implementation and source guides.
 docs.installation.sections.push(
   {
     title: "What setup modes actually do",

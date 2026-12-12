@@ -561,6 +561,11 @@ export function SettingsPanel({
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`
               : ""}
+            {health?.port
+              ? ` · Port ${health.port}`
+              : typeof window !== "undefined" && window.location.port
+                ? ` · Port ${window.location.port}`
+                : ""}
           </span>
           {updateInfo?.status_message && !updateInfo.update_available && (
             <span className="ml-2 text-zinc-500">· {updateInfo.status_message}</span>

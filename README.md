@@ -123,11 +123,15 @@ protube --build-info    # Version, embedded 12-char commit SHA & platform asset
   protube --settings
   ```
 
-### 2. Browser (`--port`) & Secure LAN (`--lan`)
+### 2. Browser (`--port` / `--<port>`) & Secure LAN (`--lan`)
 ```bash
 protube --port 5050        # Loopback-only 127.0.0.1:5050
+protube --5050             # Numeric shorthand for --port 5050 (--5173, --8080, --9000, ...)
+protube --port auto        # OS-assigned unrestricted open port
 protube --port 5050 --lan  # LAN HTTPS + mandatory 8-char cryptographic pairing
 ```
+- **Dynamic Port Validation & Allocation (`ports.rs`):** Supports `--port <1-65535|auto>` and shorthand `--<port>`, rejects malformed/conflicting/negative/zero/out-of-range values and WHATWG Fetch browser-restricted ports (such as `6000`), retains the bound TCP listener to avoid check-then-bind races, and on occupied ports suggests an open alternative (prompting interactively or returning an actionable error in non-interactive runs without killing other apps).
+- **Port-Scoped Security & Session Isolation:** `Host` and `Origin` validation verify the actual bound server port alongside localhost/IP-literal pinning, and session cookies are scoped per bound port and server instance (`protube_session_<port>`) so multiple ProTube browser servers on different ports cannot cross-authenticate. Terminal output displays requested/bound ports, status, and clickable OSC 8 URLs (`Local URL` always; `Phone/LAN URL` and QR code only when `--lan` is set).
 - `--lan` generates a persistent ECDSA P-256 certificate (regenerated when missing, invalid, or LAN IP changes), requires 8-char pairing (press **Enter** in the terminal to rotate anytime), and enforces `HttpOnly; SameSite=Strict; Secure` cookies + `X-ProTube-Csrf`. Pass `--allow-insecure-http` (or `PROTUBE_INSECURE_HTTP=1`) only if plain HTTP is explicitly required on a trusted LAN.
 
 ### 3. Updating ProTube

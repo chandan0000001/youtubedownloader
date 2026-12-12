@@ -425,9 +425,15 @@ export default function App() {
   };
 
   const hasListParam = query.includes("list=");
+  const activePort =
+    health?.port ??
+    (typeof window !== "undefined" && window.location.port
+      ? Number(window.location.port)
+      : null);
+  const portSuffix = activePort ? ` · :${activePort}` : "";
   const versionSuffix = health?.version ? ` · v${health.version}` : "";
   const sessionLabel = health
-    ? (health.lan_mode ? "LAN session" : "Local session") + versionSuffix
+    ? (health.lan_mode ? "LAN session" : "Local session") + portSuffix + versionSuffix
     : sessionChecked
       ? "Session unavailable"
       : "Connecting";

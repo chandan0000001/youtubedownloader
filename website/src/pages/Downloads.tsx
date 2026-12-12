@@ -22,13 +22,13 @@ import { lazy, Suspense, useState } from "react";
 const ReleaseNotes = lazy(() => import("../components/ReleaseNotes"));
 
 const manualPlans: Record<string, string> = {
-  Arch: "sudo pacman -S --needed -- deno ffmpeg yt-dlp yt-dlp-ejs",
+  Arch: "sudo pacman -S --needed -- deno ffmpeg gallery-dl yt-dlp yt-dlp-ejs",
   Fedora:
-    "sudo dnf install -y -- ffmpeg yt-dlp\n# Deno and local EJS may require official release installation.",
+    "sudo dnf install -y -- ffmpeg gallery-dl yt-dlp\n# Deno and local EJS may require official release installation.",
   "Ubuntu / Debian":
-    "sudo apt-get update\nsudo apt-get install -y -- ffmpeg yt-dlp\n# Verify yt-dlp version; install Deno and local EJS separately if needed.",
+    "sudo apt-get update\nsudo apt-get install -y -- ffmpeg yt-dlp\n# Verify yt-dlp and gallery-dl (>= 1.32.20 via pipx if distro is older); install Deno and local EJS separately if needed.",
   openSUSE:
-    "sudo zypper install -y -- deno ffmpeg yt-dlp\n# Verify local EJS; package versions depend on your repositories.",
+    "sudo zypper install -y -- deno ffmpeg gallery-dl yt-dlp\n# Verify local EJS and gallery-dl >= 1.32.20; package versions depend on your repositories.",
 };
 const platforms = [
   {
@@ -126,7 +126,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
           {status === "loading"
             ? "Checking GitHub…"
             : status === "fallback"
-              ? "Verified v0.1.5 snapshot · GitHub unavailable"
+              ? "Verified v0.1.6 snapshot · GitHub unavailable"
               : status === "cached"
                 ? "Cached GitHub release · up to 1 hour old"
                 : "Published on GitHub"}
@@ -224,8 +224,10 @@ export default function Downloads({ state }: { state: ReleaseState }) {
               </p>
               <p>
                 yt-dlp and FFmpeg/FFprobe handle extraction and processing. Full
-                YouTube support also needs Deno and matching local EJS
-                components.
+                YouTube JavaScript challenges need Deno and matching local EJS,
+                while Instagram carousel fallback uses optional gallery-dl
+                (&gt;= 1.32.20). YouTube support also needs Deno and matching
+                local EJS components.
               </p>
               <Link className="text-link" to="/docs/installation">
                 Understand installation and setup <ArrowRight size={16} />
@@ -270,7 +272,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                 <Command
                   code={sourceBuild}
                   expected="A compiled executable is copied to ~/.local/bin."
-                  explanation="Builds the Rust application and the embedded browser UI from the v0.1.5 checkout. The script's automatic system-package bootstrap primarily covers Arch. Install macOS prerequisites manually."
+                  explanation="Builds the Rust application and the embedded browser UI from the v0.1.6 checkout. The script's automatic system-package bootstrap primarily covers Arch. Install macOS prerequisites manually."
                 />
                 <p>
                   The setup assistant includes a Homebrew adapter. Repository
@@ -335,7 +337,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                         <summary>Manual package example for {distro}</summary>
                         <p>
                           This is the full missing-dependency example from the
-                          v0.1.5 adapter. Use{" "}
+                          v0.1.6 adapter. Use{" "}
                           <code>protube setup --manual</code> for the plan
                           specific to your installed tools.
                         </p>
@@ -371,7 +373,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                       <Command
                         shell="PowerShell"
                         code={
-                          "winget install --id yt-dlp.yt-dlp --exact\nwinget install --id Gyan.FFmpeg --exact\nwinget install --id DenoLand.Deno --exact"
+                          "winget install --id yt-dlp.yt-dlp --exact\nwinget install --id Gyan.FFmpeg --exact\nwinget install --id DenoLand.Deno --exact\nwinget install --id mikf.gallery-dl --exact"
                         }
                       />
                       <p>
@@ -389,15 +391,15 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                     installation.
                   </h2>
                   <p>
-                    These instructions are verified against the published v0.1.5
-                    scripts. The assistant stages the binary, verifies SHA-256
-                    and manifest identity, then checks requirements before
-                    replacing the application.
+                    These instructions are verified against the v0.1.6 scripts.
+                    The assistant stages the binary, verifies SHA-256 and
+                    manifest identity, then checks requirements before replacing
+                    the application.
                   </p>
                   <Command
                     code={platform === "linux" ? installLinux : installWindows}
                     shell={platform === "linux" ? "bash" : "PowerShell"}
-                    explanation="Downloads the installer from the permanent v0.1.5 source tag, lets you inspect it, then selects the matching published v0.1.5 release."
+                    explanation="Downloads the installer from the v0.1.6 source tag, lets you inspect it, then selects the matching v0.1.6 release."
                     expected="The verified executable installs into your user-local application directory."
                   />
                   <p className="small-note">
@@ -427,9 +429,9 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                   <p>
                     For consent at installation time, use{" "}
                     {platform === "linux" ? (
-                      <code>bash install.sh --auto --version v0.1.5</code>
+                      <code>bash install.sh --auto --version v0.1.6</code>
                     ) : (
-                      <code>.\install.ps1 -Auto -Version v0.1.5</code>
+                      <code>.\install.ps1 -Auto -Version v0.1.6</code>
                     )}
                     . Deno alone does not establish local EJS availability.
                   </p>
@@ -441,7 +443,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                   </h2>
                   <Command
                     code={
-                      "protube --version\nprotube --build-info\nprotube --doctor\nprotube\n# Or launch the local browser interface\nprotube --port 5050"
+                      "protube --version\nprotube --build-info\nprotube --doctor\nprotube\n# Or launch the local browser interface on default or custom ports\nprotube --port 5050\nprotube --5173\nprotube --port auto"
                     }
                     shell={platform === "linux" ? "bash" : "PowerShell"}
                     expected="Version and build identity, local dependency results, then your chosen interface."

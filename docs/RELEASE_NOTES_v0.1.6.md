@@ -1,8 +1,8 @@
-# ProTube v0.1.6 — Instagram Media Engine & `gallery-dl` Integration (Release Candidate)
+# ProTube v0.1.6 — Instagram Media Engine, `gallery-dl` Integration & Dynamic Ports (Release Candidate)
 
 > **Status:** Release candidate (`feature/instagram-media-engine`), pending final CircleCI validation and explicit release approval. The latest published stable release remains `v0.1.5` until `v0.1.6` is merged and published.
 
-ProTube `v0.1.6` introduces a dedicated hybrid Instagram extraction engine, canonical `/share/` link resolution, sandboxed external `gallery-dl` support, automatic full-carousel downloads with partial-failure retry, isolated response-based Instagram authentication, and `gallery-dl >= 1.32.20` lifecycle management inside the `v0.1.5` dependency assistant.
+ProTube `v0.1.6` introduces a dedicated hybrid Instagram extraction engine, canonical `/share/` link resolution, sandboxed external `gallery-dl` support, automatic full-carousel downloads with partial-failure retry, isolated response-based Instagram authentication, `gallery-dl >= 1.32.20` lifecycle management inside the `v0.1.5` dependency assistant, and dynamic port selection with per-port/per-instance session isolation.
 
 ## Key Improvements
 
@@ -23,6 +23,10 @@ ProTube `v0.1.6` introduces a dedicated hybrid Instagram extraction engine, cano
 - **Extended Dependency & Setup Assistant (`dependencies.rs`, `setup.rs`, `install.sh`, `install.ps1`):**
   - Adds **`gallery-dl >= 1.32.20`** as the sixth inspected dependency (WinGet `mikf.gallery-dl`, Arch `pacman`, isolated `pipx` / distro packages without `--break-system-packages`, macOS `Homebrew`).
   - Keeps YouTube and X downloads completely **non-blocked** when `gallery-dl` is absent (`require_for_source`), preserves shared `gallery-dl` and `python`/`pipx` in `uninstall.sh` / `uninstall.ps1`, and updates `release-manifest.json` (`dependencies.gallery_dl: "1.32.20"`).
+- **Dynamic Port Management & Cross-Instance Isolation (`ports.rs`, `auth.rs`, `web.rs`):**
+  - Supports `--port <1-65535|auto>` and numeric shorthand flags (`--5050`, `--5173`, `--8080`, `--9000`) while keeping plain `protube` in normal CLI mode and rejecting invalid, negative, conflicting, and WHATWG browser-restricted ports (`6000`, `22`, `5060`, `10080`, etc.).
+  - Retains the bound `TcpListener` directly (`resolve_and_bind_listener`) to eliminate check-then-bind races, suggests an open port on conflicts (prompting interactively or returning an actionable error in non-interactive mode without terminating other applications), prints clickable OSC 8 Local/LAN URLs (LAN URL shown only under `--lan`), and displays the actual port in React UI headers/settings.
+  - Enforces exact bound-port matching on `Host` and `Origin` checks alongside per-port/per-instance session cookies (`protube_session_<port>`) so concurrent ProTube browser servers cannot cross-authenticate.
 
 ## Verification Scope & Limitations
 

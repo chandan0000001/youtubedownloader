@@ -717,3 +717,329 @@ async fn instagram_auth_endpoint_enforces_local_only_redacts_secrets_and_validat
     engine.trigger_shutdown();
     std::fs::remove_dir_all(&tmp).ok();
 }
+
+async fn send_raw_http_get(
+    port: u16,
+    host_hdr: &str,
+    origin_hdr: Option<&str>,
+    path: &str,
+) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let origin_line = origin_hdr
+        .map(|o| format!("Origin: {o}\r\n"))
+        .unwrap_or_default();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\n{origin_line}Connection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    let raw = String::from_utf8_lossy(&buf).to_string();
+    let status = raw
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    (status, raw)
+}
+
+#[tokio::test]
+async fn test_two_live_servers_on_dynamic_ports_isolate_sessions_host_origin_csrf_and_release_ports(
+) {
+    let tmp_a = std::env::temp_dir().join(format!(
+        "protube_srv_a_{}",
+        protube::auth::generate_random_hex(8)
+    ));
+    let tmp_b = std::env::temp_dir().join(format!(
+        "protube_srv_b_{}",
+        protube::auth::generate_random_hex(8)
+    ));
+    let eng_a = test_engine(&tmp_a);
+    let eng_b = test_engine(&tmp_b);
+
+    let loop_ip: IpAddr = "127.0.0.1".parse().unwrap();
+    let bound_a =
+        protube::ports::resolve_and_bind_listener(loop_ip, protube::ports::PortSpec::Auto, false)
+            .await
+            .unwrap();
+    let bound_b =
+        protube::ports::resolve_and_bind_listener(loop_ip, protube::ports::PortSpec::Auto, false)
+            .await
+            .unwrap();
+    let port_a = bound_a.actual_port;
+    let port_b = bound_b.actual_port;
+    assert_ne!(port_a, port_b);
+
+    let auth_a = AuthManager::new_for_port(true, false, Some("PAIRAAAA".into()), port_a);
+    let auth_b = AuthManager::new_for_port(true, false, Some("PAIRBBBB".into()), port_b);
+
+    let (shut_a_tx, shut_a_rx) = tokio::sync::watch::channel(false);
+    let (shut_b_tx, shut_b_rx) = tokio::sync::watch::channel(false);
+
+    let h_a = tokio::spawn(protube::web::serve_bound_until(
+        eng_a.clone(),
+        protube::web::ServerOptions {
+            port: protube::ports::PortSpec::Fixed(port_a),
+            lan_mode: false,
+            pairing_code: Some("PAIRAAAA".into()),
+            auto_open: false,
+            allow_insecure_http: true,
+            tls_cert: None,
+            tls_key: None,
+            allow_remote_settings: false,
+        },
+        bound_a,
+        auth_a,
+        None,
+        None,
+        Some(shut_a_rx),
+    ));
+
+    let h_b = tokio::spawn(protube::web::serve_bound_until(
+        eng_b.clone(),
+        protube::web::ServerOptions {
+            port: protube::ports::PortSpec::Fixed(port_b),
+            lan_mode: false,
+            pairing_code: Some("PAIRBBBB".into()),
+            auto_open: false,
+            allow_insecure_http: true,
+            tls_cert: None,
+            tls_key: None,
+            allow_remote_settings: false,
+        },
+        bound_b,
+        auth_b,
+        None,
+        None,
+        Some(shut_b_rx),
+    ));
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Both live custom-port servers report their own actual port in /api/health and serve UI "/"
+    let h_a_json: serde_json::Value = client
+        .get(format!("http://127.0.0.1:{port_a}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let h_b_json: serde_json::Value = client
+        .get(format!("http://127.0.0.1:{port_b}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(h_a_json["port"], port_a);
+    assert_eq!(h_b_json["port"], port_b);
+
+    let ui_resp = client
+        .get(format!("http://127.0.0.1:{port_a}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ui_resp.status(), StatusCode::OK);
+
+    // 2. Host & Origin validation enforces the actual bound server port over real TCP
+    let (st_ok, _) = send_raw_http_get(
+        port_a,
+        &format!("127.0.0.1:{port_a}"),
+        Some(&format!("http://127.0.0.1:{port_a}")),
+        "/api/health",
+    )
+    .await;
+    assert_eq!(st_ok, 200);
+
+    let (st_wrong_host_port, _) =
+        send_raw_http_get(port_a, &format!("127.0.0.1:{port_b}"), None, "/api/health").await;
+    assert_eq!(st_wrong_host_port, 403);
+
+    let (st_wrong_origin_port, _) = send_raw_http_get(
+        port_a,
+        &format!("127.0.0.1:{port_a}"),
+        Some(&format!("http://127.0.0.1:{port_b}")),
+        "/api/health",
+    )
+    .await;
+    assert_eq!(st_wrong_origin_port, 403);
+
+    let (st_evil_host, _) = send_raw_http_get(
+        port_a,
+        &format!("evil.example:{port_a}"),
+        None,
+        "/api/health",
+    )
+    .await;
+    assert_eq!(st_evil_host, 403);
+
+    // 3. Pair on Server A; verify cookie is port-scoped and CANNOT authenticate against Server B
+    let pair_a = client
+        .post(format!("http://127.0.0.1:{port_a}/api/auth/pair"))
+        .header(header::ORIGIN, format!("http://127.0.0.1:{port_a}"))
+        .json(&serde_json::json!({ "pairing_code": "PAIRAAAA" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair_a.status(), StatusCode::OK);
+    let raw_set_cookie_a = pair_a
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        raw_set_cookie_a.starts_with(&format!("protube_session_{port_a}=")),
+        "expected port-scoped session cookie name, got {raw_set_cookie_a}"
+    );
+    let cookie_kv_a = raw_set_cookie_a.split(';').next().unwrap().to_string();
+    let token_val_a = cookie_kv_a.split_once('=').unwrap().1.to_string();
+    let pair_a_body: serde_json::Value = pair_a.json().await.unwrap();
+    let csrf_a = pair_a_body["csrf_token"].as_str().unwrap().to_string();
+
+    // Server A accepts authenticated API calls + CSRF
+    let jobs_a = client
+        .get(format!("http://127.0.0.1:{port_a}/api/jobs"))
+        .header(header::COOKIE, &cookie_kv_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jobs_a.status(), StatusCode::OK);
+
+    // Server A rejects mutating API request without matching CSRF token
+    let no_csrf_a = client
+        .delete(format!("http://127.0.0.1:{port_a}/api/history"))
+        .header(header::ORIGIN, format!("http://127.0.0.1:{port_a}"))
+        .header(header::COOKIE, &cookie_kv_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf_a.status(), StatusCode::FORBIDDEN);
+
+    // Server A accepts mutating API request with matching CSRF token
+    let csrf_ok_a = client
+        .delete(format!("http://127.0.0.1:{port_a}/api/history"))
+        .header(header::ORIGIN, format!("http://127.0.0.1:{port_a}"))
+        .header(header::COOKIE, &cookie_kv_a)
+        .header("X-ProTube-Csrf", &csrf_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csrf_ok_a.status(), StatusCode::OK);
+
+    // Server B rejects Server A's cookie (both under A's name and forged under B's cookie name)
+    let cross_b1 = client
+        .get(format!("http://127.0.0.1:{port_b}/api/jobs"))
+        .header(header::COOKIE, &cookie_kv_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_b1.status(), StatusCode::UNAUTHORIZED);
+
+    let cross_b2 = client
+        .get(format!("http://127.0.0.1:{port_b}/api/jobs"))
+        .header(
+            header::COOKIE,
+            format!("protube_session_{port_b}={token_val_a}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_b2.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Clean shutdown releases TCP ports immediately for rebinding
+    let _ = shut_a_tx.send(true);
+    let _ = shut_b_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), h_a)
+        .await
+        .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), h_b)
+        .await
+        .unwrap();
+
+    let rebound = tokio::net::TcpListener::bind(("127.0.0.1", port_a)).await;
+    assert!(
+        rebound.is_ok(),
+        "port {port_a} must be freed cleanly after shutdown"
+    );
+
+    std::fs::remove_dir_all(&tmp_a).ok();
+    std::fs::remove_dir_all(&tmp_b).ok();
+}
+
+#[test]
+fn test_serve_bound_until_auth_shutdown_does_not_hang_runtime_drop() {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let tmp = std::env::temp_dir().join(format!(
+            "protube_srv_shutdown_{}",
+            protube::auth::generate_random_hex(8)
+        ));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let eng = test_engine(&tmp);
+            let loop_ip: IpAddr = "127.0.0.1".parse().unwrap();
+            let bound = protube::ports::resolve_and_bind_listener(
+                loop_ip,
+                protube::ports::PortSpec::Auto,
+                false,
+            )
+            .await
+            .unwrap();
+            let port = bound.actual_port;
+            let auth = AuthManager::new_for_port(true, false, Some("PAIRSHUT".into()), port);
+            let (shut_tx, shut_rx) = tokio::sync::watch::channel(false);
+
+            let srv = tokio::spawn(protube::web::serve_bound_until(
+                eng,
+                protube::web::ServerOptions {
+                    port: protube::ports::PortSpec::Fixed(port),
+                    lan_mode: false,
+                    pairing_code: Some("PAIRSHUT".into()),
+                    auto_open: false,
+                    allow_insecure_http: true,
+                    tls_cert: None,
+                    tls_key: None,
+                    allow_remote_settings: false,
+                },
+                bound,
+                auth,
+                None,
+                None,
+                Some(shut_rx),
+            ));
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let resp = client
+                .get(format!("http://127.0.0.1:{port}/api/health"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            let _ = shut_tx.send(true);
+            tokio::time::timeout(Duration::from_secs(2), srv)
+                .await
+                .expect("serve_bound_until must exit promptly after shutdown signal")
+                .unwrap()
+                .unwrap();
+        });
+        drop(rt);
+        std::fs::remove_dir_all(&tmp).ok();
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("Tokio runtime teardown must not block on stdin after serve_bound_until shutdown");
+}

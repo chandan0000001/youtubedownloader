@@ -260,6 +260,201 @@ pub async fn read_line_with_wake(
     Ok(TtyPromptOutcome::FallbackToStandardPrompt)
 }
 
+/// Handle returned by [`spawn_enter_watcher`]. Dropping it cancels watching cleanly
+/// so background reader threads never accumulate or block Tokio runtime teardown.
+pub struct EnterWatcherHandle {
+    #[cfg(unix)]
+    wake_wr_fd: std::os::unix::io::RawFd,
+    #[cfg(unix)]
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for EnterWatcherHandle {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            if self.wake_wr_fd >= 0 {
+                let b = [1u8; 1];
+                unsafe {
+                    libc::write(self.wake_wr_fd, b.as_ptr() as *const libc::c_void, 1);
+                    libc::close(self.wake_wr_fd);
+                }
+                self.wake_wr_fd = -1;
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let mut slot = non_unix_enter_sender()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn non_unix_enter_sender(
+) -> &'static std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>> {
+    static TX_SLOT: std::sync::OnceLock<
+        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
+    > = std::sync::OnceLock::new();
+    TX_SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Spawn a cancellable watcher that notifies on `Enter` keystrokes without using
+/// `tokio::io::stdin()` (which cannot be cancelled on Tokio runtime shutdown).
+pub fn spawn_enter_watcher() -> (
+    Option<EnterWatcherHandle>,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+) {
+    #[cfg(unix)]
+    {
+        spawn_unix_enter_watcher_for_fd(libc::STDIN_FILENO)
+    }
+    #[cfg(not(unix))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static THREAD_SPAWNED: AtomicBool = AtomicBool::new(false);
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut slot = non_unix_enter_sender()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = Some(tx);
+        }
+
+        if THREAD_SPAWNED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let res = std::thread::Builder::new()
+                .name("protube-pairing-enter".to_string())
+                .spawn(move || {
+                    let stdin = std::io::stdin();
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match stdin.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let guard = non_unix_enter_sender()
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                if let Some(active_tx) = guard.as_ref() {
+                                    let _ = active_tx.send(());
+                                }
+                            }
+                        }
+                    }
+                    THREAD_SPAWNED.store(false, Ordering::Release);
+                });
+            if res.is_err() {
+                THREAD_SPAWNED.store(false, Ordering::Release);
+            }
+        }
+
+        (Some(EnterWatcherHandle {}), rx)
+    }
+}
+
+#[cfg(unix)]
+fn spawn_unix_enter_watcher_for_fd(
+    input_fd: std::os::unix::io::RawFd,
+) -> (
+    Option<EnterWatcherHandle>,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut pipefds = [-1i32; 2];
+    if unsafe { libc::pipe2(pipefds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        return (None, rx);
+    }
+    let wake_rd_fd = pipefds[0];
+    let wake_wr_fd = pipefds[1];
+
+    let join = match std::thread::Builder::new()
+        .name("protube-pairing-enter".to_string())
+        .spawn(move || {
+            let mut fds = [
+                libc::pollfd {
+                    fd: input_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake_rd_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let mut buf = [0u8; 256];
+            loop {
+                fds[0].revents = 0;
+                fds[1].revents = 0;
+                let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if fds[1].revents != 0 {
+                    break;
+                }
+                if (fds[0].revents & libc::POLLIN) != 0 {
+                    let n = unsafe {
+                        libc::read(input_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    if n < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                        ) {
+                            continue;
+                        }
+                        break;
+                    }
+                    if buf[..n as usize].iter().any(|&b| b == b'\n' || b == b'\r')
+                        && tx.send(()).is_err()
+                    {
+                        break;
+                    }
+                } else if (fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                    break;
+                }
+            }
+            unsafe {
+                libc::close(wake_rd_fd);
+            }
+        }) {
+        Ok(h) => h,
+        Err(_) => {
+            unsafe {
+                libc::close(wake_rd_fd);
+                libc::close(wake_wr_fd);
+            }
+            return (None, rx);
+        }
+    };
+
+    (
+        Some(EnterWatcherHandle {
+            wake_wr_fd,
+            join: Some(join),
+        }),
+        rx,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +468,50 @@ mod tests {
         } else {
             let outcome = read_line_with_wake("Media URL".into(), rx).await.unwrap();
             assert_eq!(outcome, TtyPromptOutcome::FallbackToStandardPrompt);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_enter_watcher_stops_cleanly_without_orphan_threads() {
+        let mut fds = [-1i32; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        let rd = fds[0];
+        let wr = fds[1];
+
+        let (handle, mut rx) = spawn_unix_enter_watcher_for_fd(rd);
+        let handle = handle.expect("unix enter watcher should spawn");
+
+        // Writing Enter notifies the receiver immediately.
+        assert_eq!(
+            unsafe { libc::write(wr, b"\n".as_ptr() as *const libc::c_void, 1) },
+            1
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("Enter notification must arrive promptly")
+                .expect("Enter notification channel must be open");
+        });
+
+        // Dropping handle while write end stays open must wake poll() and join immediately
+        // without leaking the worker thread.
+        let started = std::time::Instant::now();
+        drop(handle);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "EnterWatcherHandle drop took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(rx.try_recv().is_err());
+
+        unsafe {
+            libc::close(rd);
+            libc::close(wr);
         }
     }
 }

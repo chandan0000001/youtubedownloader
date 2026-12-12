@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
@@ -19,17 +19,18 @@ use protube_core::queue::QueueFullError;
 use protube_core::ProTubeEngine;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
+use tokio::io::AsyncSeekExt;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
 use crate::auth::{
-    auth_middleware, extract_session_cookie, AuthManager, AuthMiddlewareState, PeerAddr,
+    auth_middleware, AuthManager, AuthMiddlewareState, PeerAddr, MIN_PAIRING_CODE_LEN,
 };
+use crate::ports::{resolve_and_bind_listener, BoundWebListener, PortSpec};
 use crate::range::{evaluate_range_headers, GuardedFileStream, RangeDecision};
-use crate::tls::load_or_generate_tls_config;
+use crate::tls::{load_or_generate_tls_config, TlsMaterial};
 
 #[derive(RustEmbed)]
 #[folder = "../../ui/dist"]
@@ -61,6 +62,8 @@ struct HealthResp {
     app: &'static str,
     version: &'static str,
     git_sha: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port: Option<u16>,
     dependencies: Vec<protube_core::dependencies::Dependency>,
     ytdlp_ok: bool,
     ffmpeg_ok: bool,
@@ -84,7 +87,7 @@ struct AuthStatusResp {
 }
 
 pub struct ServerOptions {
-    pub port: u16,
+    pub port: PortSpec,
     pub lan_mode: bool,
     pub pairing_code: Option<String>,
     pub auto_open: bool,
@@ -141,6 +144,26 @@ pub fn build_app_router(state: WebState) -> Router {
 }
 
 pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::Result<()> {
+    if let Some(code) = opts
+        .pairing_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if code.chars().count() < MIN_PAIRING_CODE_LEN {
+            anyhow::bail!("--pairing-code must be at least {MIN_PAIRING_CODE_LEN} characters long");
+        }
+    }
+
+    let bind_ip: IpAddr = if opts.lan_mode {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let bound = resolve_and_bind_listener(bind_ip, opts.port, interactive).await?;
+
     let lan_ip: Option<IpAddr> = if opts.lan_mode {
         local_ip_address::local_ip().ok()
     } else {
@@ -160,7 +183,33 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
 
     let tls_enabled = tls_material.is_some();
     let auth_required = opts.lan_mode || opts.pairing_code.is_some();
-    let auth = AuthManager::try_new(auth_required, tls_enabled, opts.pairing_code)?;
+    let auth = AuthManager::try_new_for_port(
+        auth_required,
+        tls_enabled,
+        opts.pairing_code.clone(),
+        Some(bound.actual_port),
+    )?;
+
+    serve_bound_until(engine, opts, bound, auth, tls_material, lan_ip, None).await
+}
+
+pub async fn serve_bound_until(
+    engine: ProTubeEngine,
+    opts: ServerOptions,
+    bound: BoundWebListener,
+    auth: AuthManager,
+    tls_material: Option<TlsMaterial>,
+    lan_ip: Option<IpAddr>,
+    mut external_shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+) -> anyhow::Result<()> {
+    let tls_enabled = tls_material.is_some();
+    let auth_required = auth.is_auth_required();
+    let actual_port = bound.actual_port;
+    let requested_label = bound
+        .requested_port
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| opts.port.to_string());
+    let listener = bound.listener;
 
     let state = WebState {
         engine: engine.clone(),
@@ -170,30 +219,39 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
     };
 
     let app = build_app_router(state);
-    let bind_ip = if opts.lan_mode {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
-    let addr: SocketAddr = format!("{bind_ip}:{}", opts.port).parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
 
     crate::updater::cleanup_stale_updater_leftovers();
 
     let scheme = if tls_enabled { "https" } else { "http" };
-    let local_url = format!("{scheme}://127.0.0.1:{}", opts.port);
+    let local_url = format!("{scheme}://127.0.0.1:{actual_port}");
+    let osc8 = crate::ascii_art::supports_osc8_links();
+    let local_link = crate::ascii_art::format_terminal_link(&local_url, &local_url, osc8);
+
+    let status_label = if opts.lan_mode {
+        if tls_enabled {
+            "Listening (LAN HTTPS + pairing auth)"
+        } else {
+            "Listening (LAN HTTP — unencrypted)"
+        }
+    } else {
+        "Listening (localhost only)"
+    };
 
     let banner_theme = engine
         .get_settings()
         .map(|s| crate::ascii_art::BannerTheme::from_setting(&s.banner_theme))
         .unwrap_or(crate::ascii_art::BannerTheme::RgbFade);
     crate::ascii_art::print_studio_header_with_theme("Browser studio", banner_theme);
-    println!("Local URL: {local_url}");
+    println!("Status:         {status_label}");
+    println!("Requested port: {requested_label}");
+    println!("Bound port:     {actual_port}");
+    println!("Local URL:      {local_link}");
 
     if opts.lan_mode {
         if let Some(ip) = lan_ip {
-            let lan_url = format!("{scheme}://{ip}:{}", opts.port);
-            println!("Phone/LAN URL: {lan_url}");
+            let lan_url = format!("{scheme}://{ip}:{actual_port}");
+            let lan_link = crate::ascii_art::format_terminal_link(&lan_url, &lan_url, osc8);
+            println!("Phone/LAN URL:  {lan_link}");
             println!("\nScan with your phone camera:");
             qr2term::print_qr(&lan_url).ok();
         }
@@ -228,10 +286,17 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
 
     let acceptor = tls_material.map(|m| TlsAcceptor::from(m.server_config));
     let shutdown_engine = engine.clone();
-    let mut stdin_lines = if auth_required {
-        Some(tokio::io::BufReader::new(tokio::io::stdin()).lines())
+    // Use a cancellable OS Enter watcher only in interactive terminal mode instead of
+    // `tokio::io::stdin()`, so runtime teardown never stalls waiting for stdin EOF and
+    // repeated launches cannot leak or stack orphaned reader threads.
+    let (_enter_guard, mut enter_rx) = if auth_required
+        && external_shutdown.is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+    {
+        let (guard, rx) = protube_core::tty_prompt::spawn_enter_watcher();
+        (guard, Some(rx))
     } else {
-        None
+        (None, None)
     };
 
     loop {
@@ -241,21 +306,34 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
                 shutdown_engine.trigger_shutdown();
                 break;
             }
-            line_res = async {
-                match stdin_lines.as_mut() {
-                    Some(lines) => lines.next_line().await,
+            _ = async {
+                match external_shutdown.as_mut() {
+                    Some(rx) => {
+                        if *rx.borrow() {
+                            return;
+                        }
+                        let _ = rx.changed().await;
+                    }
                     None => std::future::pending().await,
                 }
-            }, if stdin_lines.is_some() => {
-                match line_res {
-                    Ok(Some(_)) => {
+            }, if external_shutdown.is_some() => {
+                shutdown_engine.trigger_shutdown();
+                break;
+            }
+            enter_msg = async {
+                match enter_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if enter_rx.is_some() => {
+                match enter_msg {
+                    Some(()) => {
                         let (new_code, ttl) = auth.rotate_pairing_code();
                         println!("\nNew Pairing Code:      {new_code}  (expires in {ttl}s, single-use)");
                         let _ = std::io::stdout().flush();
                     }
-                    Ok(None) | Err(_) => {
-                        // Stdin closed (e.g., background/non-interactive process); stop listening cleanly.
-                        stdin_lines = None;
+                    None => {
+                        enter_rx = None;
                     }
                 }
             }
@@ -363,6 +441,7 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
         app: "ProTube",
         version: crate::updater::CURRENT_VERSION,
         git_sha: crate::updater::current_git_sha(),
+        port: state.auth.bound_port(),
         dependencies,
         ytdlp_ok,
         ffmpeg_ok,
@@ -523,7 +602,10 @@ async fn api_auth_status(
     let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
     let required = state.auth.is_auth_required() || !peer_loopback;
 
-    let session = extract_session_cookie(&headers).and_then(|t| state.auth.validate_session(&t));
+    let session = state
+        .auth
+        .extract_cookie(&headers)
+        .and_then(|t| state.auth.validate_session(&t));
 
     Json(AuthStatusResp {
         auth_required: required,
@@ -572,7 +654,7 @@ async fn api_auth_pair(
 }
 
 async fn api_auth_logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    if let Some(token) = extract_session_cookie(&headers) {
+    if let Some(token) = state.auth.extract_cookie(&headers) {
         state.auth.revoke_session(&token);
     }
     let clear_cookie = state.auth.session_cookie_header("", true);

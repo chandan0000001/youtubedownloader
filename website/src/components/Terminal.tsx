@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useReducedMotion } from "motion/react";
-const flows = {
+const flows: Record<
+  "download" | "audio" | "setup" | "update",
+  readonly (readonly string[])[]
+> = {
   download: [
     [
       "$ protube",
-      "ProTube v0.1.5  /  Download studio",
+      "ProTube v0.1.6  /  Download studio",
       "YouTube · Music · Instagram · X",
       "",
-      "› Paste a supported media URL",
+      "› Paste a supported media URL  (or --port 5173 / --port auto)",
     ],
     [
       "$ protube",
@@ -75,6 +78,7 @@ const flows = {
       "[ Installed ] ffmpeg + ffprobe",
       "[ Missing   ] deno",
       "[ Unverified ] local yt-dlp-ejs",
+      "[ Installed ] gallery-dl >= 1.32.20",
     ],
     [
       "INSTALLATION & DEPENDENCY ASSISTANT",
@@ -97,7 +101,7 @@ const flows = {
   update: [
     [
       "$ protube",
-      "ProTube v0.1.5",
+      "ProTube v0.1.6",
       "",
       "Background release discovery is asynchronous.",
       "Settings, history and prompts stay responsive.",

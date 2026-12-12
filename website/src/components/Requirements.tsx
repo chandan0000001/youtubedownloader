@@ -29,12 +29,18 @@ export function Requirements() {
             "Matching yt-dlp build",
             "YouTube challenge scripts; bundled official builds or compatible local packages",
           ],
+          [
+            "gallery-dl",
+            "1.32.20",
+            "Sandboxed Instagram carousel fallback extraction (non-blocking for YouTube and X)",
+          ],
         ]}
       />
       <p className="requirement-footnote">
-        Deno and local EJS are feature-specific to full YouTube support. The
-        setup assistant checks all five for a complete environment. Node.js is
-        not a substitute for this Deno/EJS check.
+        Deno and local EJS are feature-specific to full YouTube support, while
+        gallery-dl (external GPLv2 CLI) is scoped to Instagram fallback and
+        never blocks YouTube or X downloads. Node.js is not a substitute for the
+        Deno/EJS check.
       </p>
     </div>
   );

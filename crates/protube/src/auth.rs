@@ -38,6 +38,8 @@ pub struct SessionRecord {
     pub token: String,
     pub csrf_token: String,
     pub client_ip: IpAddr,
+    pub instance_id: String,
+    pub bound_port: Option<u16>,
     pub created_at: Instant,
     pub expires_at: Instant,
 }
@@ -57,6 +59,8 @@ struct IpRateRecord {
 struct AuthInner {
     auth_required: bool,
     tls_enabled: bool,
+    instance_id: String,
+    bound_port: Option<u16>,
     pairing: PairingCodeState,
     sessions: HashMap<String, SessionRecord>,
     ip_failures: HashMap<IpAddr, IpRateRecord>,
@@ -74,6 +78,15 @@ impl AuthManager {
         auth_required: bool,
         tls_enabled: bool,
         custom_pairing_code: Option<String>,
+    ) -> anyhow::Result<Self> {
+        Self::try_new_for_port(auth_required, tls_enabled, custom_pairing_code, None)
+    }
+
+    pub fn try_new_for_port(
+        auth_required: bool,
+        tls_enabled: bool,
+        custom_pairing_code: Option<String>,
+        bound_port: Option<u16>,
     ) -> anyhow::Result<Self> {
         let code = match custom_pairing_code
             .map(|s| s.trim().to_string())
@@ -94,6 +107,8 @@ impl AuthManager {
             inner: Arc::new(Mutex::new(AuthInner {
                 auth_required,
                 tls_enabled,
+                instance_id: generate_random_hex(12),
+                bound_port,
                 pairing: PairingCodeState {
                     code,
                     expires_at: now + PAIRING_TTL,
@@ -111,8 +126,39 @@ impl AuthManager {
         tls_enabled: bool,
         custom_pairing_code: Option<String>,
     ) -> Self {
-        Self::try_new(auth_required, tls_enabled, custom_pairing_code)
+        Self::try_new_for_port(auth_required, tls_enabled, custom_pairing_code, None)
             .expect("invalid pairing code configuration")
+    }
+
+    pub fn new_for_port(
+        auth_required: bool,
+        tls_enabled: bool,
+        custom_pairing_code: Option<String>,
+        bound_port: u16,
+    ) -> Self {
+        Self::try_new_for_port(
+            auth_required,
+            tls_enabled,
+            custom_pairing_code,
+            Some(bound_port),
+        )
+        .expect("invalid pairing code configuration")
+    }
+
+    pub fn bound_port(&self) -> Option<u16> {
+        self.inner.lock().ok().and_then(|g| g.bound_port)
+    }
+
+    pub fn cookie_name(&self) -> String {
+        match self.bound_port() {
+            Some(p) => format!("{SESSION_COOKIE_NAME}_{p}"),
+            None => SESSION_COOKIE_NAME.to_string(),
+        }
+    }
+
+    pub fn extract_cookie(&self, headers: &HeaderMap) -> Option<String> {
+        let cname = self.cookie_name();
+        extract_named_session_cookie(headers, &cname)
     }
 
     pub fn is_auth_required(&self) -> bool {
@@ -257,6 +303,8 @@ impl AuthManager {
             token: generate_random_hex(32),
             csrf_token: generate_random_hex(32),
             client_ip: ip,
+            instance_id: g.instance_id.clone(),
+            bound_port: g.bound_port,
             created_at: now,
             expires_at: now + SESSION_TTL,
         };
@@ -269,10 +317,13 @@ impl AuthManager {
         let now = Instant::now();
         g.sessions.retain(|_, s| now < s.expires_at);
 
-        // Constant-time lookup across active sessions
+        // Constant-time lookup across active sessions scoped to this server instance & port
         let mut matched: Option<SessionRecord> = None;
         for (k, v) in &g.sessions {
-            if constant_time_eq_hashed(k, token) {
+            if constant_time_eq_hashed(k, token)
+                && v.instance_id == g.instance_id
+                && v.bound_port == g.bound_port
+            {
                 matched = Some(v.clone());
             }
         }
@@ -324,14 +375,13 @@ impl AuthManager {
     pub fn session_cookie_header(&self, token: &str, clear: bool) -> String {
         let tls = self.is_tls_enabled();
         let secure_attr = if tls { "; Secure" } else { "" };
+        let cookie_name = self.cookie_name();
         if clear {
-            format!(
-                "{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure_attr}"
-            )
+            format!("{cookie_name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure_attr}")
         } else {
             let max_age = SESSION_TTL.as_secs();
             format!(
-                "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure_attr}"
+                "{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure_attr}"
             )
         }
     }
@@ -362,12 +412,12 @@ pub fn constant_time_eq_hashed(a: &str, b: &str) -> bool {
     bool::from(da.ct_eq(&db))
 }
 
-pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+pub fn extract_named_session_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     let cookie_hdr = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in cookie_hdr.split(';') {
         let trimmed = part.trim();
         if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == SESSION_COOKIE_NAME {
+            if k.trim() == cookie_name {
                 let val = v.trim();
                 if !val.is_empty() {
                     return Some(val.to_string());
@@ -376,6 +426,10 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
+}
+
+pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_named_session_cookie(headers, SESSION_COOKIE_NAME)
 }
 
 pub fn has_query_credentials(query: Option<&str>) -> bool {
@@ -399,8 +453,13 @@ pub fn has_query_credentials(query: Option<&str>) -> bool {
     false
 }
 
-/// Validate `Origin` header (and `Sec-Fetch-Site`) against the server's `Host` header to block CSRF/cross-origin abuse.
-pub fn validate_origin_same_site(headers: &HeaderMap, tls_enabled: bool) -> bool {
+/// Validate `Origin` header (and `Sec-Fetch-Site`) against the server's `Host` header
+/// and optional actual bound port to block CSRF/cross-origin and cross-port abuse.
+pub fn validate_origin_same_site_for_port(
+    headers: &HeaderMap,
+    tls_enabled: bool,
+    expected_port: Option<u16>,
+) -> bool {
     if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         if sfs.eq_ignore_ascii_case("cross-site") {
             return false;
@@ -418,18 +477,73 @@ pub fn validate_origin_same_site(headers: &HeaderMap, tls_enabled: bool) -> bool
     let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
+    let Ok(host_auth) = host_hdr.trim().parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let Ok(origin_uri) = origin.parse::<axum::http::Uri>() else {
+        return false;
+    };
+    let Some(scheme_str) = origin_uri.scheme_str() else {
+        return false;
+    };
+    let Some(origin_auth) = origin_uri.authority() else {
+        return false;
+    };
+    if origin_uri
+        .path_and_query()
+        .is_some_and(|pq| !pq.as_str().is_empty() && pq.as_str() != "/")
+    {
+        return false;
+    }
+
     let expected_scheme = if tls_enabled { "https" } else { "http" };
-    let expected = format!("{expected_scheme}://{}", host_hdr.trim());
-    origin.eq_ignore_ascii_case(&expected)
+    if !scheme_str.eq_ignore_ascii_case(expected_scheme) {
+        return false;
+    }
+
+    let host_only = host_auth
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    let origin_host = origin_auth
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if !host_only.eq_ignore_ascii_case(origin_host) {
+        return false;
+    }
+
+    let default_port = if tls_enabled { 443 } else { 80 };
+    let host_port = host_auth.port_u16().unwrap_or(default_port);
+    let origin_port = origin_auth.port_u16().unwrap_or(default_port);
+    if host_port != origin_port {
+        return false;
+    }
+    if let Some(bound_p) = expected_port {
+        if host_port != bound_p {
+            return false;
+        }
+    }
+    true
 }
 
-/// Reject arbitrary DNS Host values on this loopback/LAN service. In particular,
-/// Origin-vs-Host matching alone is not sufficient against browser DNS rebinding.
-pub fn validate_local_host(headers: &HeaderMap) -> bool {
+pub fn validate_origin_same_site(headers: &HeaderMap, tls_enabled: bool) -> bool {
+    validate_origin_same_site_for_port(headers, tls_enabled, None)
+}
+
+/// Reject arbitrary DNS Host values on this loopback/LAN service and enforce the actual
+/// bound server port when configured. Origin-vs-Host matching alone is not sufficient against DNS rebinding.
+pub fn validate_local_host_for_port(
+    headers: &HeaderMap,
+    expected_port: Option<u16>,
+    tls_enabled: bool,
+) -> bool {
     let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let Ok(authority) = raw.parse::<axum::http::uri::Authority>() else {
+    let Ok(authority) = raw.trim().parse::<axum::http::uri::Authority>() else {
         return false;
     };
     let host = authority
@@ -437,10 +551,22 @@ pub fn validate_local_host(headers: &HeaderMap) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.');
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
+    let host_ok = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok();
+    if !host_ok {
+        return false;
     }
-    host.parse::<IpAddr>().is_ok()
+    if let Some(bound_p) = expected_port {
+        let default_port = if tls_enabled { 443 } else { 80 };
+        let req_port = authority.port_u16().unwrap_or(default_port);
+        if req_port != bound_p {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn validate_local_host(headers: &HeaderMap) -> bool {
+    validate_local_host_for_port(headers, None, false)
 }
 
 #[derive(Clone)]
@@ -470,7 +596,11 @@ pub async fn auth_middleware(
             .into_response();
     }
 
-    if !validate_local_host(&headers) {
+    if !validate_local_host_for_port(
+        &headers,
+        state.auth.bound_port(),
+        state.auth.is_tls_enabled(),
+    ) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Unrecognized Host header." })),
@@ -478,8 +608,12 @@ pub async fn auth_middleware(
             .into_response();
     }
 
-    // Strict same-origin validation on every API request
-    if !validate_origin_same_site(&headers, state.auth.is_tls_enabled()) {
+    // Strict same-origin validation on every API request (including port enforcement)
+    if !validate_origin_same_site_for_port(
+        &headers,
+        state.auth.is_tls_enabled(),
+        state.auth.bound_port(),
+    ) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
@@ -502,7 +636,7 @@ pub async fn auth_middleware(
         return next.run(req).await;
     }
 
-    let Some(token) = extract_session_cookie(&headers) else {
+    let Some(token) = state.auth.extract_cookie(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(
@@ -636,5 +770,52 @@ mod tests {
         assert!(ttl > 0);
         let session = mgr.attempt_pair(ip, &new_code).unwrap();
         assert!(mgr.validate_session(&session.token).is_some());
+    }
+
+    #[test]
+    fn test_dynamic_port_host_origin_and_session_cookie_isolation() {
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::HOST, "127.0.0.1:5173".parse().unwrap());
+        hdrs.insert(header::ORIGIN, "http://127.0.0.1:5173".parse().unwrap());
+        assert!(validate_local_host_for_port(&hdrs, Some(5173), false));
+        assert!(validate_origin_same_site_for_port(&hdrs, false, Some(5173)));
+
+        // Wrong bound port must be rejected on BOTH Host and Origin checks
+        assert!(!validate_local_host_for_port(&hdrs, Some(5050), false));
+        assert!(!validate_origin_same_site_for_port(
+            &hdrs,
+            false,
+            Some(5050)
+        ));
+
+        // DNS rebinding domain must always be rejected even on matching port
+        let mut dns_hdrs = HeaderMap::new();
+        dns_hdrs.insert(header::HOST, "evil.example:5173".parse().unwrap());
+        dns_hdrs.insert(header::ORIGIN, "http://evil.example:5173".parse().unwrap());
+        assert!(!validate_local_host_for_port(&dns_hdrs, Some(5173), false));
+
+        // Two server instances on different ports produce isolated cookie names & tokens
+        let auth_a = AuthManager::new_for_port(true, false, Some("CODEAAA1".into()), 5173);
+        let auth_b = AuthManager::new_for_port(true, false, Some("CODEBBB2".into()), 8080);
+        assert_eq!(auth_a.cookie_name(), "protube_session_5173");
+        assert_eq!(auth_b.cookie_name(), "protube_session_8080");
+
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let sess_a = auth_a.attempt_pair(ip, "CODEAAA1").unwrap();
+        assert!(auth_a.validate_session(&sess_a.token).is_some());
+        assert!(auth_b.validate_session(&sess_a.token).is_none());
+
+        let hdr_from_a = auth_a.session_cookie_header(&sess_a.token, false);
+        assert!(hdr_from_a.starts_with("protube_session_5173="));
+        let mut cookie_hdrs = HeaderMap::new();
+        cookie_hdrs.insert(
+            header::COOKIE,
+            hdr_from_a.split(';').next().unwrap().parse().unwrap(),
+        );
+        assert_eq!(
+            auth_a.extract_cookie(&cookie_hdrs).as_deref(),
+            Some(sess_a.token.as_str())
+        );
+        assert!(auth_b.extract_cookie(&cookie_hdrs).is_none());
     }
 }

@@ -8,6 +8,15 @@ import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
 const changes = [
   [
+    "0.1.6",
+    "Instagram media engine and dynamic ports.",
+    [
+      "Hybrid Instagram extraction engine (native Polaris/embed + sandboxed gallery-dl >= 1.32.20 + yt-dlp), canonical /share/ link resolution, full carousel downloads with per-item Retry Failed, and isolated Instagram cookie settings.",
+      "Dynamic CLI port flags (--port <PORT|auto> and --5050/--5173 shorthand), WHATWG restricted-port blocking (e.g. 6000), atomic TCP bind, and port/instance-scoped session cookies (protube_session_<port>) + Host/Origin enforcement.",
+      "Extended protube setup, --doctor, installers, and Settings Dependency Manager for gallery-dl >= 1.32.20 without blocking YouTube or X.",
+    ],
+  ],
+  [
     "0.1.5",
     "One assistant. A clearer setup.",
     [
@@ -115,9 +124,11 @@ export default function Info({
                     ? "December 9, 2026"
                     : ["0.1.1", "0.1.2"].includes(version)
                       ? "December 10, 2026"
-                      : "December 11, 2026"}
+                      : version === "0.1.6"
+                        ? "December 12, 2026"
+                        : "December 11, 2026"}
                 </p>
-                {version === "0.1.5" && (
+                {version === "0.1.6" && (
                   <span className="tiny-label">CURRENT GUIDE BASELINE</span>
                 )}
               </div>
@@ -391,7 +402,7 @@ export default function Info({
             <h2>License and distribution</h2>
             <p>
               No repository-wide software license file was identified in the
-              reviewed v0.1.5 source. The maintainer must clarify the applicable
+              reviewed v0.1.6 source. The maintainer must clarify the applicable
               license before public website deployment. Source availability
               alone does not establish a right to redistribute or relicense the
               software. Third-party components retain their own licenses.

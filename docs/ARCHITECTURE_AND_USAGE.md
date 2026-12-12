@@ -47,7 +47,8 @@ youtubedownloader/
 │   │       └── store.rs        # SQLite settings, persistent history & shared update state
 │   └── protube/ (`protube`)
 │       └── src/
-│           ├── auth.rs         # Pairing codes, sessions, constant-time compare, brute-force & CSRF middleware
+│           ├── auth.rs         # Pairing codes, port-scoped sessions, constant-time compare, Host/Origin/CSRF middleware
+│           ├── ports.rs        # CLI --<port>/--port auto validation, WHATWG restricted-port checks & atomic bind
 │           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint
 │           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
 │           ├── setup.rs        # Interactive `protube setup` assistant, `--doctor`, startup/upgrade gating & spinner HUD
@@ -112,7 +113,7 @@ sequenceDiagram
 - **Short-lived pairing exchange:** `protube --port 5050 --lan` generates an 8-character cryptographic pairing code (5-minute TTL, single-use rotation, press **Enter** in the terminal to regenerate anytime) and exchanges it via `POST /api/auth/pair` for a 256-bit random session token (`HttpOnly; SameSite=Strict; Secure` cookie) + CSRF token (`X-ProTube-Csrf`).
 - **Brute-force protection:** Constant-time comparison on SHA-256 digests (`subtle::ConstantTimeEq`), per-IP failure lockout, and global pairing-attempt throttling (`429`).
 - **Zero credentials in URLs or logs:** URL query parameters carrying `pin`, `token`, `session`, `auth`, or `code` are rejected (`400 Bad Request`). SSE (`/api/events`) and downloads (`/api/jobs/:id/file`) authenticate via cookie.
-- **Origin & CSRF validation:** Accepts only `localhost` or IP-literal `Host` headers; mutating authenticated requests require matching same-site `Origin` + `X-ProTube-Csrf`.
+- **Origin, Host & Dynamic Port Security (`ports.rs`, `auth.rs`):** Accepts only `localhost` or IP-literal `Host` headers whose effective port matches the actual bound TCP port, rejects arbitrary DNS names, requires matching scheme + host + bound port on `Origin`, enforces `X-ProTube-Csrf` on state mutations, and scopes session cookies per port and server instance (`protube_session_<port>` + `instance_id`) so concurrent ProTube instances never authenticate against one another. Browser mode supports `--port <1-65535|auto>` and `--<port>` shorthand (`--5050`, `--5173`), blocks WHATWG Fetch restricted ports (`6000`, etc.), binds listeners atomically without check-then-bind races, and handles occupied ports safely without terminating other processes.
 - **LAN HTTPS by default:** `--lan` serves via `tokio-rustls` using a persisted ECDSA P-256 certificate (regenerated only when missing, invalid, or when the LAN IP changes) with its SHA-256 fingerprint printed at startup. Plain HTTP requires explicit `--allow-insecure-http`.
 
 ### URL Validation, SSRF & OS Subprocess Isolation (`detector.rs`, `net_guard.rs`, `sandbox.rs`)

@@ -94,8 +94,8 @@ export default function Docs() {
             ))}
           </nav>
         )}
-        <External className="docs-source" href={REPO + "/tree/v0.1.5/docs"}>
-          v0.1.5 source documentation ↗
+        <External className="docs-source" href={REPO + "/tree/v0.1.6/docs"}>
+          v0.1.6 source documentation ↗
         </External>
       </aside>
       <article className="docs-content">
@@ -186,7 +186,7 @@ export default function Docs() {
             </h1>
             <p className="article-intro">
               From your first installation to a host that feels like yours.
-              These guides follow the published v0.1.5 application and scripts.
+              These guides follow the v0.1.6 application and scripts.
             </p>
             <div className="docs-card-list">
               {Object.entries(docs).map(([slug, d]) => (

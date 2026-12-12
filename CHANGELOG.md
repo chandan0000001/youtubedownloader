@@ -9,6 +9,7 @@ All notable changes to ProTube are documented in this file.
 - Full Instagram carousel downloads (`ig_<SHORTCODE>_00001.<ext>`) preserving best available source quality without re-encoding or item-selection prompts, exact partial-failure summaries, and per-item **Retry Failed** support (`POST /api/jobs/{id}/retry`, CLI, and `QueuePanel.tsx`).
 - Response-based isolated Instagram authentication (`instagram_cookie_source`, private `0600` Netscape `cookies.txt` validation with `sessionid`, browser cookie profiles, remote `--lan` `403` protection + path masking, zero secret logging, and 10 classified failure categories).
 - Extended `protube setup`, `--doctor`, `install.sh`, `install.ps1`, `release-manifest.json`, and Browser UI Dependency Manager for `gallery-dl >= 1.32.20` while keeping YouTube and X non-blocked when `gallery-dl` is missing and preserving shared tools during uninstall.
+- Dynamic port management (`ports.rs`): supports `--port <PORT|auto>` and shorthand `--<PORT>` (`--5050`, `--5173`, `--8080`, `--9000`), WHATWG browser-restricted port rejection (`6000`, `22`, etc.), atomic socket bind-and-retain allocation, interactive conflict prompt vs. non-interactive suggestion, port-aware `Host`/`Origin`/CSRF enforcement, and per-port isolated session cookies (`protube_session_<port>`).
 
 ## [0.1.5] - 2026-12-11
 

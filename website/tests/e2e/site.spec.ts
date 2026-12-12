@@ -109,7 +109,7 @@ test("manual platform selection, distro tabs and macOS boundaries", async ({
     page.locator(".command pre").filter({ hasText: "protube setup" }),
   ).toHaveText("protube setup\nprotube setup --auto\nprotube setup --manual");
   await expect(page.locator(".command:visible").first()).toContainText(
-    "-Version v0.1.5",
+    "-Version v0.1.6",
   );
   await page.goto("/download/linux");
   for (const [name, manager] of [
@@ -355,7 +355,7 @@ test("release notes use readable Markdown with safe links and no raw HTML", asyn
 }, info) => {
   await page.unroute("https://api.github.com/**");
   const body =
-    "Versioned release `v0.1.5` built from commit `8449e3cb2c3f91687f5b69183dbe03a1fd274a5d406cb86e0bf62ae8e42439fa`.\n\n**Version:** `v0.1.5`\n\n### What’s New\n- Unified dependency setup with `protube setup`.\n- Friendly Windows paths and private staging.\n\n[Official release](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5)\n\n<script>window.compromised=true</script>\n\n![Blocked image](https://evil.example/tracking.png)\n\n[Unsafe](javascript:alert(1))";
+    "Versioned release `v0.1.6`.\n\n**Version:** `v0.1.6`\n\n### What’s New\n- Hybrid Instagram engine with `protube setup`.\n- Dynamic port selection (`--port auto`) and port-scoped sessions.\n\n[Official release](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6)\n\n<script>window.compromised=true</script>\n\n![Blocked image](https://evil.example/tracking.png)\n\n[Unsafe](javascript:alert(1))";
   await page.route("https://api.github.com/**", (r) =>
     r.fulfill({ json: [{ ...release, body }] }),
   );
@@ -367,7 +367,7 @@ test("release notes use readable Markdown with safe links and no raw HTML", asyn
   ).toBeVisible();
   await expect(notes.locator("li")).toHaveCount(2);
   await expect(notes.locator("strong")).toHaveText("Version:");
-  await expect(notes.locator("code").first()).toHaveText("v0.1.5");
+  await expect(notes.locator("code").first()).toHaveText("v0.1.6");
   await expect(
     notes.locator('script, img, a[href^="javascript:"]'),
   ).toHaveCount(0);

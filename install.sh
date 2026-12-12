@@ -54,7 +54,7 @@ def verify(payload, manifest, sums, asset, expected_version):
     return commit
 
 def packages(missing):
-    groups = {"yt-dlp": "yt-dlp", "yt-dlp-ejs": "yt-dlp-ejs", "ffmpeg": "ffmpeg", "ffprobe": "ffmpeg", "deno": "deno"}
+    groups = {"yt-dlp": "yt-dlp", "yt-dlp-ejs": "yt-dlp-ejs", "ffmpeg": "ffmpeg", "ffprobe": "ffmpeg", "deno": "deno", "gallery-dl": "gallery-dl"}
     wanted = sorted({groups[name] for name in missing})
     for manager, prefix in [("pacman", ["-S", "--needed"]), ("apt-get", ["install"]), ("dnf", ["install"]), ("zypper", ["install"]), ("apk", ["add"])]:
         if shutil.which(manager):
@@ -122,7 +122,7 @@ def setup(binary, mode):
 
 def main():
     parser = argparse.ArgumentParser(description="ProTube binary Installation Assistant")
-    parser.add_argument("--version", default="latest", help="Published tag, for example v0.1.5")
+    parser.add_argument("--version", default="latest", help="Published tag, for example v0.1.6")
     parser.add_argument("--auto", action="store_true", help="Consent to install missing requirements using the package manager")
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64"):

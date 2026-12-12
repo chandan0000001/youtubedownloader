@@ -33,6 +33,8 @@ impl Default for AppSettings {
             organize_by_platform: true,
             cookie_source: "none".to_string(),
             cookie_file_path: String::new(),
+            instagram_cookie_source: "none".to_string(),
+            instagram_cookie_file_path: String::new(),
             max_concurrent_jobs: 3,
             default_video_quality: "1080p".to_string(),
             default_audio_format: "mp3".to_string(),
@@ -45,6 +47,13 @@ impl Default for AppSettings {
             isolation_mode: crate::models::IsolationMode::Auto,
             staging_on_dest_volume: true,
         }
+    }
+}
+
+pub fn normalize_cookie_source(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "file" | "chrome" | "brave" | "firefox" | "chromium" => raw.trim().to_ascii_lowercase(),
+        _ => "none".to_string(),
     }
 }
 
@@ -160,6 +169,9 @@ impl Store {
                 parsed.max_concurrent_jobs = 1;
             }
             parsed.max_concurrent_jobs = parsed.max_concurrent_jobs.clamp(1, 6);
+            parsed.cookie_source = normalize_cookie_source(&parsed.cookie_source);
+            parsed.instagram_cookie_source =
+                normalize_cookie_source(&parsed.instagram_cookie_source);
             parsed.banner_theme = normalize_banner_theme(&parsed.banner_theme);
             parsed.temp_max_gb = parsed.temp_max_gb.clamp(1, 512);
             parsed.min_free_reserve_mb = parsed.min_free_reserve_mb.clamp(64, 102_400);
@@ -174,6 +186,9 @@ impl Store {
             settings.output_dir = default_downloads_dir().to_string_lossy().to_string();
         }
         settings.max_concurrent_jobs = settings.max_concurrent_jobs.clamp(1, 6);
+        settings.cookie_source = normalize_cookie_source(&settings.cookie_source);
+        settings.instagram_cookie_source =
+            normalize_cookie_source(&settings.instagram_cookie_source);
         settings.banner_theme = normalize_banner_theme(&settings.banner_theme);
         settings.temp_max_gb = settings.temp_max_gb.clamp(1, 512);
         settings.min_free_reserve_mb = settings.min_free_reserve_mb.clamp(64, 102_400);

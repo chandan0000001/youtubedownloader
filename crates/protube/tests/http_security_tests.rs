@@ -255,6 +255,7 @@ async fn test_http_range_delivery_head_suffix_invalid_and_localhost_access() {
             size_confidence: None,
             isolation_tier: None,
             cleanup_verified: None,
+            failed_social_items: Vec::new(),
             created_at: "".into(),
             updated_at: "".into(),
         })
@@ -549,7 +550,169 @@ async fn test_dependencies_api_blocks_remote_setup_and_serves_local_report() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(dep_json["dependencies"].as_array().unwrap().len(), 5);
+    let deps = dep_json["dependencies"].as_array().unwrap();
+    assert_eq!(deps.len(), 6);
+    assert!(deps.iter().any(|d| d["name"] == "gallery-dl"));
+
+    engine.trigger_shutdown();
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+#[tokio::test]
+async fn instagram_auth_endpoint_enforces_local_only_redacts_secrets_and_validates_cookies() {
+    let tmp = std::env::temp_dir().join(format!(
+        "protube_ig_auth_http_{}",
+        protube::auth::generate_random_hex(8)
+    ));
+    let engine = test_engine(&tmp);
+    engine
+        .save_settings(protube_core::models::AppSettings {
+            output_dir: tmp.to_string_lossy().to_string(),
+            instagram_cookie_source: "file".into(),
+            instagram_cookie_file_path: "/tmp/secret_instagram_cookies.txt".into(),
+            ..protube_core::models::AppSettings::default()
+        })
+        .await
+        .unwrap();
+
+    let auth = AuthManager::new(true, true, Some("PAIRCODE9".into()));
+    let app_lan = build_app_router(WebState {
+        engine: engine.clone(),
+        auth,
+        lan_mode: true,
+        allow_remote_settings: false,
+    });
+    let remote_peer = PeerAddr(SocketAddr::new(IpAddr::from([192, 168, 1, 55]), 44556));
+
+    // Pair LAN peer
+    let mut pair_req = Request::builder()
+        .method("POST")
+        .uri("/api/auth/pair")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"pairing_code":"PAIRCODE9"}"#))
+        .unwrap();
+    pair_req.extensions_mut().insert(remote_peer);
+    let pair_resp = app_lan.clone().oneshot(pair_req).await.unwrap();
+    assert_eq!(pair_resp.status(), StatusCode::OK);
+    let cookie = pair_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let pair_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(pair_resp.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let csrf = pair_json["csrf_token"].as_str().unwrap();
+
+    // 1. Remote GET /api/settings redacts host cookie file path
+    let mut get_set = Request::builder()
+        .uri("/api/settings")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    get_set.extensions_mut().insert(remote_peer);
+    let set_resp = app_lan.clone().oneshot(get_set).await.unwrap();
+    assert_eq!(set_resp.status(), StatusCode::OK);
+    let set_txt = String::from_utf8(
+        axum::body::to_bytes(set_resp.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!set_txt.contains("secret_instagram_cookies.txt"));
+    assert!(set_txt.contains("[configured on host]"));
+
+    // 2. Remote POST/DELETE /api/instagram/auth MUST be rejected with 403 Forbidden
+    let mut post_remote = Request::builder()
+        .method("POST")
+        .uri("/api/instagram/auth")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie)
+        .header("X-ProTube-Csrf", csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"source":"chrome"}"#))
+        .unwrap();
+    post_remote.extensions_mut().insert(remote_peer);
+    assert_eq!(
+        app_lan.clone().oneshot(post_remote).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let mut del_remote = Request::builder()
+        .method("DELETE")
+        .uri("/api/instagram/auth")
+        .header(header::HOST, "192.168.1.10:5050")
+        .header(header::ORIGIN, "https://192.168.1.10:5050")
+        .header(header::COOKIE, &cookie)
+        .header("X-ProTube-Csrf", csrf)
+        .body(Body::empty())
+        .unwrap();
+    del_remote.extensions_mut().insert(remote_peer);
+    assert_eq!(
+        app_lan.clone().oneshot(del_remote).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 3. Localhost can reject malformed Netscape cookies and update non-file auth cleanly
+    let app_local = build_app_router(WebState {
+        engine: engine.clone(),
+        auth: AuthManager::new(false, false, None),
+        lan_mode: false,
+        allow_remote_settings: false,
+    });
+    let local_peer = PeerAddr(SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 51234));
+
+    let mut bad_cookie = Request::builder()
+        .method("POST")
+        .uri("/api/instagram/auth")
+        .header(header::HOST, "127.0.0.1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"source":"file","cookie_content":"not a netscape file"}"#,
+        ))
+        .unwrap();
+    bad_cookie.extensions_mut().insert(local_peer);
+    assert_eq!(
+        app_local
+            .clone()
+            .oneshot(bad_cookie)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut set_browser = Request::builder()
+        .method("POST")
+        .uri("/api/instagram/auth")
+        .header(header::HOST, "127.0.0.1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"source":"chrome"}"#))
+        .unwrap();
+    set_browser.extensions_mut().insert(local_peer);
+    let ok_resp = app_local.clone().oneshot(set_browser).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ok_resp.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ok_json["configured"], true);
+    assert_eq!(ok_json["source"], "chrome");
 
     engine.trigger_shutdown();
     std::fs::remove_dir_all(&tmp).ok();

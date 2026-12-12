@@ -164,6 +164,7 @@ export type InspectResult =
       author?: string | null;
       thumbnail?: string | null;
       items: SocialMediaItem[];
+      authentication?: string | null;
     };
 
 export interface DownloadRequest {
@@ -227,6 +228,7 @@ export interface JobRecord {
   size_confidence?: SizeConfidence | null;
   isolation_tier?: IsolationTier | null;
   cleanup_verified?: boolean | null;
+  failed_social_items?: SocialMediaItem[];
   created_at: string;
   updated_at: string;
 }
@@ -236,6 +238,8 @@ export interface AppSettings {
   organize_by_platform: boolean;
   cookie_source: string;
   cookie_file_path: string;
+  instagram_cookie_source?: string;
+  instagram_cookie_file_path?: string;
   max_concurrent_jobs: number;
   default_video_quality: string;
   default_audio_format: string;
@@ -347,6 +351,13 @@ export interface ApplyUpdateResp {
   version?: string | null;
   remote_sha?: string | null;
   message: string;
+}
+
+export interface InstagramAuthStatus {
+  configured: boolean;
+  source: string;
+  cookie_count?: number | null;
+  lan_restricted: boolean;
 }
 
 export interface AuthStatus {

@@ -38,6 +38,7 @@ import {
   logoutSession,
   pairDevice,
   prepareInput,
+  retryJob,
   saveSettings,
   skipUpdate,
   subscribeJobEvents,
@@ -231,14 +232,33 @@ export default function App() {
     latestForcePlaylistRef.current = usePlaylist;
     const handle = inspectCoordinatorRef.current.begin(text, usePlaylist);
 
+    const isIgShare = text.toLowerCase().includes("instagram.com/share/");
+    const isIg = text.toLowerCase().includes("instagram.com");
     setResult(null);
     setPreflight(null);
-    setPrepareSteps([
-      { id: "url", label: "Analyzing media URL", status: "in_progress" },
-      { id: "meta", label: "Fetching media information", status: "in_progress" },
-      { id: "disk", label: "Checking available storage & sibling reservations", status: "in_progress" },
-      { id: "estimate", label: "Calculating peak processing requirements", status: "pending" },
-    ]);
+    setPrepareSteps(
+      isIgShare
+        ? [
+            { id: "url", label: "Analyze Instagram URL", status: "in_progress" },
+            { id: "share", label: "Resolve shared URL", status: "in_progress" },
+            { id: "meta", label: "Extract all media items", status: "pending" },
+            { id: "disk", label: "Check available storage", status: "in_progress" },
+            { id: "estimate", label: "Calculate peak storage requirements", status: "pending" },
+          ]
+        : isIg
+        ? [
+            { id: "url", label: "Analyze Instagram URL", status: "in_progress" },
+            { id: "meta", label: "Extract all media items", status: "in_progress" },
+            { id: "disk", label: "Check available storage", status: "in_progress" },
+            { id: "estimate", label: "Calculate peak storage requirements", status: "pending" },
+          ]
+        : [
+            { id: "url", label: "Analyze media URL", status: "in_progress" },
+            { id: "meta", label: "Fetching media information", status: "in_progress" },
+            { id: "disk", label: "Checking available storage & sibling reservations", status: "in_progress" },
+            { id: "estimate", label: "Calculating peak processing requirements", status: "pending" },
+          ]
+    );
     setInspectedQuery("");
     setInspecting(true);
     setInspectError("");
@@ -578,9 +598,22 @@ export default function App() {
         )}
 
         {tab === "download" && <StudioScreen status={studioStatus} />}
-        {health?.dependencies?.some(d => !d.ready) && <p role="status" className="text-amber-200 text-sm">
-          Runtime setup needed: {health.dependencies.filter(d => !d.ready).map(d => d.name).join(", ")}. Run protube --doctor on the host for details.
-        </p>}
+        {health?.dependencies?.some((d) => !d.ready) && (() => {
+          const unready = (health.dependencies || []).filter((d) => !d.ready);
+          const onlyGalleryDl = unready.length === 1 && unready[0].name === "gallery-dl";
+          if (onlyGalleryDl) {
+            return (
+              <p role="status" className="text-sky-200/90 text-xs">
+                Optional Instagram fallback (gallery-dl) is not installed — YouTube and X downloads remain ready. Run <code className="text-white">protube setup</code> on the host for full Instagram post &amp; carousel support.
+              </p>
+            );
+          }
+          return (
+            <p role="status" className="text-amber-200 text-sm">
+              Runtime setup needed: {unready.map((d) => d.name).join(", ")}. Run protube --doctor on the host for details.
+            </p>
+          );
+        })()}
         {/* System warning if missing yt-dlp / ffmpeg */}
         {health && (!health.ytdlp_ok || !health.ffmpeg_ok) && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
@@ -698,14 +731,39 @@ export default function App() {
                       : "Host downloads folder"}
                 </span>
               </div>
-              {inspectError && (
-                <p
-                  role="alert"
-                  className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2"
-                >
-                  {inspectError}
-                </p>
-              )}
+              {inspectError && (() => {
+                const refUrl = "https://www.snapgram.io/instagram-story-downloader/";
+                const idx = inspectError.indexOf(refUrl);
+                if (idx >= 0) {
+                  const before = inspectError.slice(0, idx);
+                  const after = inspectError.slice(idx + refUrl.length);
+                  return (
+                    <p
+                      role="alert"
+                      className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2"
+                    >
+                      {before}
+                      <a
+                        href={refUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline text-sky-300 hover:text-sky-200"
+                      >
+                        {refUrl}
+                      </a>
+                      {after}
+                    </p>
+                  );
+                }
+                return (
+                  <p
+                    role="alert"
+                    className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2"
+                  >
+                    {inspectError}
+                  </p>
+                );
+              })()}
               {(inspecting || (prepareSteps.length > 0 && !inspectError && !result)) && (
                 <div
                   aria-live="polite"
@@ -980,11 +1038,17 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                   <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
                     <div className="text-zinc-500 text-[10px] uppercase">Media Items</div>
                     <div className="text-zinc-200 font-medium mt-0.5">
                       {result.items.map((it) => `#${it.index} ${it.kind === "gif" ? "MP4 ANIM" : it.kind.toUpperCase()}`).join(" · ")}
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
+                    <div className="text-zinc-500 text-[10px] uppercase">Authentication</div>
+                    <div className="text-zinc-200 font-medium mt-0.5">
+                      {result.authentication || "Not required"}
                     </div>
                   </div>
                   <div className="px-3 py-2 rounded-lg bg-zinc-950 border border-white/10">
@@ -1049,6 +1113,13 @@ export default function App() {
             jobs={jobs}
             onCancel={(id) => {
               cancelJob(id).catch(() => {});
+            }}
+            onRetry={(id) => {
+              retryJob(id)
+                .then((nextJob) => {
+                  setJobs((prev) => [nextJob, ...prev.filter((j) => j.id !== nextJob.id)]);
+                })
+                .catch(() => {});
             }}
           />
         )}

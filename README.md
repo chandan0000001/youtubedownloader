@@ -2,7 +2,7 @@
 
 > Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — precompiled releases for **Linux (`x86_64`)** and **Windows (`x86_64`)**, with developer source-build support on compatible Unix/macOS hosts.
 >
-> **Latest release:** `v0.1.5` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest))
+> **Latest published release:** `v0.1.5` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) · **Release candidate in branch:** `v0.1.6` ([v0.1.6 candidate notes](docs/RELEASE_NOTES_v0.1.6.md))
 
 ## Download studio
 
@@ -19,8 +19,8 @@ Use the arrows below the browser artwork to switch between two illustrated loops
 | **YouTube & Shorts** | `144p`–`2160p` (4K) MP4 (`Title [1080p].mp4` collision-safe non-clobbering filenames), blocks active livestreams/upcoming premieres while allowing ended VODs |
 | **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, automatic highest-available quality fallback per track, concurrent batch queue |
 | **YouTube Music** | `music.youtube.com` links, `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with FFmpeg conversion stages and embedded cover art |
-| **Instagram & X (Twitter)** | Reels, posts, photos, MP4 animations, and multi-item carousels preserving best available source quality with SSRF-protected HTTP extraction + `yt-dlp` fallback |
-| **Dependency Assistant (`protube setup`)** | Native OS/distro/package-manager assistant (`--auto`, `--manual`, `--doctor`, `--doctor --json`) + Browser Settings Dependency Manager checking `yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, and local `yt-dlp-ejs` |
+| **Instagram & X (Twitter)** | Instagram posts, Reels, `/tv/`, `/share/` canonical resolution, and full multi-item carousels (`native embed -> sandboxed gallery-dl >= 1.32.20 -> yt-dlp`), partial retry, isolated Instagram Auth; X media preservation without forced transcoding |
+| **Dependency Assistant (`protube setup`)** | Native OS/distro/package-manager assistant (`--auto`, `--manual`, `--doctor`, `--doctor --json`) + Browser Settings Dependency Manager checking `yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, local `yt-dlp-ejs`, and `gallery-dl` (non-blocking for YouTube/X) |
 | **Parallel Inspection & Peak Estimation** | Inspects media metadata concurrently with host disk capacity, cleanly separating **Est. media**, **Est. peak**, reserved space, available storage, and actual final size |
 | **Cross-Process Storage Coordination** | Shared SQLite lease & atomic reservation ledger (`storage_coord.rs`) prevents concurrent ProTube processes from overcommitting the same disk space |
 | **OS Subprocess Sandboxing** | Linux uses `CLONE_NEWUSER \| CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF bridge proxy (`StrictOs`); Windows uses Job Objects + SSRF proxy (`ProxyCompatibility`, clearly labeled in diagnostics) |
@@ -41,7 +41,7 @@ flowchart TD
     Prep --> Guard["estimator.rs + storage_coord.rs: Atomic Peak Reservation & Free-Disk Reserve"]
     Guard -->|YouTube / YT Music| YT["youtube.rs: Sandboxed yt-dlp + Airgapped FFmpeg"]
     Guard -->|Playlist ?list=| PL["playlist.rs: Flat Inspect + Contained Output + Semaphore"]
-    Guard -->|Instagram| IG["instagram.rs: SSRF-Pinned Embed/GraphQL -> Sandboxed yt-dlp"]
+    Guard -->|Instagram| IG["instagram.rs + gallerydl.rs: Share Resolve -> Native Embed / Sandboxed gallery-dl / yt-dlp"]
     Guard -->|X / Twitter| TW["twitter.rs: SSRF-Pinned vx/fxtwitter -> Sandboxed yt-dlp"]
 
     YT & PL & IG & TW --> Stage["Private Staging (.protube_tmp, Hidden on Windows) + 400ms Storage Watchdog"]
@@ -68,10 +68,10 @@ Download, inspect, and run the assistant as your normal user:
 ```bash
 curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.5
+bash install.sh --version v0.1.5   # or v0.1.6 once released
 ```
 
-- Detects Linux OS/arch, distribution (`/etc/os-release`), and existing installation, then delegates interactive/auto dependency setup to staged `protube setup` (`pacman`, `apt-get`, `dnf`, `zypper`).
+- Detects Linux OS/arch, distribution (`/etc/os-release`), and existing installation, then delegates interactive/auto dependency setup to staged `protube setup` (`pacman`, `apt-get`, `dnf`, `zypper`, plus `pipx` when needed for `gallery-dl`).
 - Verifies SHA-256, `release-manifest.json`, and `--build-info`, then atomically installs to `~/.local/bin/protube`.
 
 ### Windows (`x86_64`, PowerShell)
@@ -81,10 +81,10 @@ Download, inspect, and run as your normal user:
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.5
+.\install.ps1 -Version v0.1.5   # or v0.1.6 once released
 ```
 
-- Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`, then launches `protube.exe setup` (`WinGet` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`) with automatic Registry/session `PATH` refresh.
+- Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`, then launches `protube.exe setup` (`WinGet` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`) with automatic Registry/session `PATH` refresh.
 - Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and adds that dedicated directory to User `PATH` once.
 
 ### Developer Source Builds & Safe Uninstall
@@ -95,7 +95,7 @@ Get-Content .\install.ps1
 - **Safe application-only uninstall:**
   - Linux / macOS: `bash uninstall.sh`
   - Windows: `.\uninstall.ps1`
-  - Removing ProTube deletes **only** the ProTube executable (and its empty dedicated Windows `ProTube\bin` folder / `PATH` entry). All shared system tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, `VS Build Tools`) as well as your downloaded media, settings, history, and cookies remain untouched.
+  - Removing ProTube deletes **only** the ProTube executable (and its empty dedicated Windows `ProTube\bin` folder / `PATH` entry). All shared system tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `gallery-dl`, `Python`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, `VS Build Tools`) as well as your downloaded media, settings, history, and cookies remain untouched.
 
 See the **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)** for minimum dependency versions, OS package commands, `.protube_tmp` details, and `PROTUBE_*` environment variables.
 
@@ -140,7 +140,7 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 
 ---
 
-## Known Security & Resource Limitations (`v0.1.5`)
+## Known Security & Resource Limitations (`v0.1.5` / `v0.1.6` RC)
 
 - **Soft Storage Quotas:** Cross-process SQLite leases and ~400 ms directory polling bound active storage consumption and abort over-limit transfers, rather than enforcing OS kernel block quotas (`cgroups`/`setrlimit`); fast bursts may briefly overshoot before process termination completes.
 - **Windows vs. Linux Isolation:** On supported Linux hosts, `StrictOs` confines `yt-dlp` via `CLONE_NEWUSER | CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF proxy bridge, while `ffmpeg` runs airgapped. On Windows (`ProxyCompatibility`), Job Objects manage process trees alongside proxy flags/env vars, which is not equivalent to OS-enforced network namespace isolation.
@@ -153,7 +153,7 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 - **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)**
 - **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**
 - **[Changelog](CHANGELOG.md)**
-- **Release Notes:** [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
+- **Release Notes:** [v0.1.6 (RC)](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
 
 ---
 

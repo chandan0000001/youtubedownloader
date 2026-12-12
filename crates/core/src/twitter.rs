@@ -133,6 +133,7 @@ pub async fn inspect_twitter(url: &str, settings: &AppSettings) -> Result<Inspec
                             author,
                             thumbnail: thumb,
                             items,
+                            authentication: Some("Not required".to_string()),
                         });
                     }
                 }
@@ -178,6 +179,7 @@ pub async fn inspect_twitter(url: &str, settings: &AppSettings) -> Result<Inspec
                 filename: format!("x_{tid}_{}.{ext}", i + 1),
                 thumbnail: entry["thumbnail"].as_str().map(ToString::to_string),
                 estimated_bytes: est,
+                http_headers: Vec::new(),
             });
         }
     }
@@ -197,6 +199,7 @@ pub async fn inspect_twitter(url: &str, settings: &AppSettings) -> Result<Inspec
             filename: format!("{}.{ext}", sanitize_filename(&title)),
             thumbnail: thumb.clone(),
             estimated_bytes: est,
+            http_headers: Vec::new(),
         });
     }
 
@@ -207,6 +210,7 @@ pub async fn inspect_twitter(url: &str, settings: &AppSettings) -> Result<Inspec
         author,
         thumbnail: thumb,
         items,
+        authentication: Some("Not required".to_string()),
     })
 }
 
@@ -249,6 +253,7 @@ fn parse_vxtwitter(
                 filename: format!("x_{tweet_id}_{}.{ext}", i + 1),
                 thumbnail: m["thumbnail_url"].as_str().map(ToString::to_string),
                 estimated_bytes: m["size"].as_u64().or_else(|| m["filesize"].as_u64()),
+                http_headers: Vec::new(),
             });
         }
     } else if let Some(urls) = data["mediaURLs"].as_array() {
@@ -270,6 +275,7 @@ fn parse_vxtwitter(
                 filename: format!("x_{tweet_id}_{}.{ext}", i + 1),
                 thumbnail: None,
                 estimated_bytes: None,
+                http_headers: Vec::new(),
             });
         }
     }
@@ -329,6 +335,7 @@ fn parse_fxtwitter(
                 filename: format!("x_{tweet_id}_{}.{ext}", i + 1),
                 thumbnail: m["thumbnail_url"].as_str().map(ToString::to_string),
                 estimated_bytes: m["size"].as_u64().or_else(|| m["filesize"].as_u64()),
+                http_headers: Vec::new(),
             });
         }
     }
@@ -456,6 +463,7 @@ where
         files: moved,
         total_items,
         failed_items: Vec::new(),
+        failed_media_items: Vec::new(),
     })
 }
 

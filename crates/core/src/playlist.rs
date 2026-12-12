@@ -515,6 +515,7 @@ where
         files: ordered,
         total_items: total,
         failed_items: errors,
+        failed_media_items: Vec::new(),
     })
 }
 

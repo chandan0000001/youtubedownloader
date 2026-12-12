@@ -4,6 +4,7 @@ pub mod dependencies;
 pub mod detector;
 pub mod estimator;
 pub mod ffmpeg;
+pub mod gallerydl;
 pub mod instagram;
 pub mod models;
 pub mod net_guard;
@@ -169,7 +170,9 @@ impl ProTubeEngine {
             (sv, dv, staging_probe, dest_probe)
         });
 
-        let (inspect_res, vol_res) = tokio::join!(inspect_fut, vol_fut);
+        let is_ig_share = detector::is_instagram_share_url(&trimmed);
+        let inspect_res = inspect_fut.await;
+        let vol_res = vol_fut.await;
         let inspect = inspect_res?;
         let (staging_vol, dest_vol, staging_probe, dest_probe) = vol_res?;
 
@@ -190,42 +193,74 @@ impl ProTubeEngine {
             None,
         )?;
 
-        let steps = vec![
-            PrepareStep {
+        let mut steps = Vec::new();
+        if matches!(
+            &inspect,
+            InspectResult::Social {
+                source: InputKind::Instagram,
+                ..
+            }
+        ) {
+            steps.push(PrepareStep {
+                id: "url".into(),
+                label: "Analyze Instagram URL".into(),
+                status: PrepareStepStatus::Done,
+                detail: Some("Validated Instagram URL".into()),
+            });
+            if is_ig_share {
+                steps.push(PrepareStep {
+                    id: "resolve_share".into(),
+                    label: "Resolve shared URL".into(),
+                    status: PrepareStepStatus::Done,
+                    detail: Some("Canonical media target resolved".into()),
+                });
+            }
+            let item_count = match &inspect {
+                InspectResult::Social { items, .. } => items.len(),
+                _ => 0,
+            };
+            steps.push(PrepareStep {
+                id: "meta".into(),
+                label: "Extract all media items".into(),
+                status: PrepareStepStatus::Done,
+                detail: Some(format!("{item_count} item(s) at best available source")),
+            });
+        } else {
+            steps.push(PrepareStep {
                 id: "url".into(),
                 label: "Analyze media URL".into(),
                 status: PrepareStepStatus::Done,
                 detail: Some("Validated platform URL".into()),
-            },
-            PrepareStep {
+            });
+            steps.push(PrepareStep {
                 id: "meta".into(),
                 label: "Fetch media information".into(),
                 status: PrepareStepStatus::Done,
                 detail: Some("Loaded available formats & streams".into()),
+            });
+        }
+        steps.push(PrepareStep {
+            id: "disk".into(),
+            label: "Check available storage".into(),
+            status: PrepareStepStatus::Done,
+            detail: Some(format!(
+                "{} usable",
+                detector::format_bytes_compact(preflight.staging_volume.usable_bytes)
+            )),
+        });
+        steps.push(PrepareStep {
+            id: "estimate".into(),
+            label: "Calculate peak storage requirements".into(),
+            status: if preflight.ready {
+                PrepareStepStatus::Done
+            } else {
+                PrepareStepStatus::Failed
             },
-            PrepareStep {
-                id: "disk".into(),
-                label: "Check available storage".into(),
-                status: PrepareStepStatus::Done,
-                detail: Some(format!(
-                    "{} usable",
-                    detector::format_bytes_compact(preflight.staging_volume.usable_bytes)
-                )),
-            },
-            PrepareStep {
-                id: "estimate".into(),
-                label: "Calculate peak processing requirements".into(),
-                status: if preflight.ready {
-                    PrepareStepStatus::Done
-                } else {
-                    PrepareStepStatus::Failed
-                },
-                detail: Some(format!(
-                    "{} peak",
-                    detector::format_bytes_compact(preflight.estimate.peak_staging_bytes)
-                )),
-            },
-        ];
+            detail: Some(format!(
+                "{} peak",
+                detector::format_bytes_compact(preflight.estimate.peak_staging_bytes)
+            )),
+        });
 
         Ok(InspectWithStorage {
             inspect,
@@ -314,6 +349,16 @@ impl ProTubeEngine {
     pub async fn enqueue_remote(&self, req: DownloadRequest) -> Result<JobRecord> {
         self.queue
             .enqueue_with_origin(req, RequestOrigin::Remote)
+            .await
+    }
+
+    pub async fn retry_failed_social(
+        &self,
+        job_id: &str,
+        origin: RequestOrigin,
+    ) -> Result<JobRecord> {
+        self.queue
+            .retry_failed_social_with_origin(job_id, origin)
             .await
     }
 

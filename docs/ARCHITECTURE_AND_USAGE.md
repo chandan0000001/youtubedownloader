@@ -1,6 +1,6 @@
 # ProTube Architecture, Security & Usage Guide
 
-**Target Version:** `v0.1.5` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
+**Candidate Version:** `v0.1.6` (Published stable: `v0.1.5`) · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
 
 ---
 
@@ -20,7 +20,8 @@ youtubedownloader/
 │   ├── RELEASE_NOTES_v0.1.2.md # Historical v0.1.2 security hardening notes
 │   ├── RELEASE_NOTES_v0.1.3.md # Historical v0.1.3 sandbox & storage notes
 │   ├── RELEASE_NOTES_v0.1.4.md # Historical v0.1.4 progress UI, installer & updater notes
-│   └── RELEASE_NOTES_v0.1.5.md # v0.1.5 unified dependency manager & setup assistant notes
+│   ├── RELEASE_NOTES_v0.1.5.md # Historical v0.1.5 unified dependency manager & setup notes
+│   └── RELEASE_NOTES_v0.1.6.md # v0.1.6 hybrid Instagram engine & gallery-dl candidate notes
 ├── crates/
 │   ├── core/ (`protube-core`)
 │   │   └── src/
@@ -38,7 +39,8 @@ youtubedownloader/
 │   │       ├── tty_prompt.rs   # Cross-platform prompt wake contract (Unix raw wakeup / Windows standard fallback)
 │   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + live/premiere VOD & stage callbacks
 │   │       ├── playlist.rs     # Flat playlist inspection, max-tier fallback & concurrent batch downloader
-│   │       ├── instagram.rs    # Validated embed/GraphQL JSON + yt-dlp fallback (no thumbnail fallback on Reels)
+│   │       ├── gallerydl.rs    # Sandboxed gallery-dl (--dump-json) runner, carousel parser, error & auth helpers
+│   │       ├── instagram.rs    # Canonical /share/ resolver, embed/GraphQL -> gallery-dl -> yt-dlp + retry
 │   │       ├── twitter.rs      # Validated vxtwitter/fxtwitter JSON + yt-dlp fallback
 │   │       ├── ytdlp.rs        # Sandboxed yt-dlp runner (--ignore-config, --no-remote-components, DL_PROG)
 │   │       ├── ffmpeg.rs       # Airgapped FFmpeg execution & M4A/MP3 cover-art tagging
@@ -115,7 +117,8 @@ sequenceDiagram
 
 ### URL Validation, SSRF & OS Subprocess Isolation (`detector.rs`, `net_guard.rs`, `sandbox.rs`)
 - **Strict URL & source validation:** Rejects non-`http`/`https` schemes, embedded credentials (`user:pass@`), lookalike hosts (`youtube.com.evil.com`), profile/home pages without media IDs, and client-supplied `source` spoofing.
-- **Linux OS-level isolation (`IsolationTier::StrictOs`):** On Linux hosts supporting unprivileged user namespaces (`CLONE_NEWUSER | CLONE_NEWNET`) and Landlock ABI, `yt-dlp` runs inside an isolated network namespace whose only egress is a bridged `AF_UNIX` socket routed through ProTube's host `SsrfConnectProxy`, combined with Landlock write confinement to the job's private staging directory. Local `ffmpeg` runs inside an airgapped namespace (`SandboxProfile::AirgappedMediaTool`) without network egress.
+- **Instagram authentication & route guards (`gallerydl.rs`, `web.rs`, `cli.rs`):** Supports Netscape `cookies.txt` validation (`sessionid`, non-symlink, <= 2 MiB, stored privately with `0o600` isolated from YouTube/X cookies) and browser cookie profiles. `/api/instagram/auth` is local-only (`403 Forbidden` over LAN), host paths are redacted on LAN `GET /api/settings`, and credentials are never sent on initial anonymous checks or logged.
+- **Linux OS-level isolation (`IsolationTier::StrictOs`):** On Linux hosts supporting unprivileged user namespaces (`CLONE_NEWUSER | CLONE_NEWNET`) and Landlock ABI, `yt-dlp` and `gallery-dl` run inside an isolated network namespace whose only egress is a bridged `AF_UNIX` socket routed through ProTube's host `SsrfConnectProxy`, combined with Landlock write confinement to the job's private staging directory. Local `ffmpeg` runs inside an airgapped namespace (`SandboxProfile::AirgappedMediaTool`) without network egress.
 - **Linux compatibility fallback & Windows:** When user namespaces or Landlock are unavailable (or when `IsolationMode::BestEffort` permits it), `IsolationTier::FilesystemAndProxy` / `IsolationTier::ProxyCompatibility` configures `--proxy` and proxy environment variables alongside strict redirect/IP checks (`ClientBuilder::resolve_to_addrs`, max 5 hops, sensitive header stripping on cross-origin or HTTPS->HTTP redirects).
 - **`IsolationMode` policy:** Configured via Settings (`Auto`, `Strict`, `BestEffort`). Under `Strict`, ProTube refuses to fall back silently if `StrictOs` requirements are unmet. Inspect live host posture anytime via terminal `[d] Diagnostics` or `GET /api/diagnostics`.
 
@@ -137,7 +140,7 @@ sequenceDiagram
 
 ### Dependency Diagnostics & Setup Assistant (`dependencies.rs`, `setup.rs`, `--doctor`, `protube setup`)
 - Detects OS, CPU architecture, Linux `/etc/os-release` distribution family, package manager (`WinGet`, `Pacman`, `DNF`, `APT`, `Zypper`, plus macOS `Homebrew` source compatibility), and executable `PATH` validity.
-- Runs parallel bounded 8-second local checks (`yt-dlp >= 2025.11.12`, `ffmpeg >= 4.4`, `ffprobe >= 4.4`, `deno >= 2.3.0`, and `yt-dlp-ejs` via `--ignore-config --no-remote-components --verbose --simulate`), cleanly distinguishing `Installed`, `Missing`, `Incompatible`, `Inaccessible`, and `Unverified`.
+- Runs parallel bounded 8-second local checks (`yt-dlp >= 2025.11.12`, `ffmpeg >= 4.4`, `ffprobe >= 4.4`, `deno >= 2.3.0`, `yt-dlp-ejs` via `--ignore-config --no-remote-components --verbose --simulate`, and `gallery-dl >= 1.32.20` non-blocking for YouTube/X), cleanly distinguishing `Installed`, `Missing`, `Incompatible`, `Inaccessible`, and `Unverified`.
 - Fixes `protube --doctor` so ready systems never print repair prompts; exposes `/api/dependencies` & `/api/dependencies/recheck` (with Windows Registry `PATH` refresh) in Browser Settings while forbidding remote LAN setup calls (`POST /api/dependencies/setup` -> `403 Forbidden`).
 - Integrates into first launch, `protube update` post-upgrade verification (with `release-manifest.json` `dependencies` compatibility metadata), pre-download gating (`require_for_source`), `install.sh` / `install.ps1`, and exclusive `setup.lock` concurrency safety.
 
@@ -162,7 +165,7 @@ sequenceDiagram
 
 ---
 
-## 6. Documented Security & Resource Limitations (`v0.1.5`)
+## 6. Documented Security & Resource Limitations (`v0.1.5` / `v0.1.6` RC)
 
 - **Temporary Storage Quotas (`cleanup.rs`, `storage_coord.rs`, `queue.rs`):** Capacity enforcement uses cross-process SQLite leases, host disk-reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400 ms staging-directory polling to cancel over-budget downloads, rather than OS kernel block quotas (`cgroups` / `setrlimit`). Fast subprocess bursts can overshoot temporarily between scans before termination completes.
 - **Subprocess Network Isolation (`sandbox.rs`, `net_guard.rs`, `ytdlp.rs`):** Strong OS network namespace isolation (`StrictOs`) applies to Linux hosts with unprivileged user namespaces and Landlock ABI. On Windows (`ProxyCompatibility`) or when running under `BestEffort` compatibility fallback or `PROTUBE_DISABLE_YTDLP_PROXY=1`, external subprocesses are not kernel-confined to the proxy and can bypass application proxy variables.

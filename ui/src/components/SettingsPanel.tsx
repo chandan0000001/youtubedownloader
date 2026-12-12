@@ -1,12 +1,20 @@
 import { displayPath } from "../utils/format";
 import { useEffect, useState } from "react";
-import { RefreshCw, Save, ShieldCheck } from "lucide-react";
-import { getDependencies, getDiagnostics, recheckDependencies } from "../api/transport";
+import { Lock, RefreshCw, Save, ShieldCheck, Trash2, Upload } from "lucide-react";
+import {
+  clearInstagramAuth,
+  getDependencies,
+  getDiagnostics,
+  getInstagramAuth,
+  recheckDependencies,
+  setInstagramAuth,
+} from "../api/transport";
 import type {
   AppSettings,
   DependencyReport,
   DiagnosticsInfo,
   HealthInfo,
+  InstagramAuthStatus,
   IsolationMode,
   UpdateCheckInfo,
 } from "../types";
@@ -38,6 +46,10 @@ export function SettingsPanel({
   });
   const [diag, setDiag] = useState<DiagnosticsInfo | null>(null);
   const [depReport, setDepReport] = useState<DependencyReport | null>(null);
+  const [igAuth, setIgAuth] = useState<InstagramAuthStatus | null>(null);
+  const [igAuthBusy, setIgAuthBusy] = useState(false);
+  const [igAuthMsg, setIgAuthMsg] = useState("");
+  const [igAuthErr, setIgAuthErr] = useState("");
   const [recheckingDeps, setRecheckingDeps] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -47,6 +59,9 @@ export function SettingsPanel({
       .catch(() => {});
     getDependencies()
       .then(setDepReport)
+      .catch(() => {});
+    getInstagramAuth()
+      .then(setIgAuth)
       .catch(() => {});
   }, []);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -332,6 +347,130 @@ export function SettingsPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Instagram Authentication (Isolated Session)
+              </h3>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Used only when Instagram requires login; separate from YouTube/X cookies and never logged or exposed.
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border ${
+                igAuth?.configured
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                  : "border-white/10 bg-zinc-900 text-zinc-400"
+              }`}
+            >
+              {igAuth?.configured
+                ? `Active (${igAuth.source}${igAuth.cookie_count ? ` · ${igAuth.cookie_count} cookies` : ""})`
+                : "Public mode (no cookies)"}
+            </span>
+          </div>
+
+          {igAuth?.lan_restricted ? (
+            <p className="inline-flex items-center gap-1.5 text-[11px] text-amber-300/90">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              Cookie changes are disabled from remote LAN clients; configure Instagram Auth on the host device.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={igAuth?.source && igAuth.source !== "file" ? igAuth.source : "none"}
+                disabled={igAuthBusy}
+                onChange={(e) => {
+                  const source = e.target.value;
+                  setIgAuthBusy(true);
+                  setIgAuthMsg("");
+                  setIgAuthErr("");
+                  setInstagramAuth({ source })
+                    .then((st) => {
+                      setIgAuth(st);
+                      setIgAuthMsg(
+                        source === "none"
+                          ? "Instagram session cleared."
+                          : `Instagram browser cookies set to ${source}.`
+                      );
+                    })
+                    .catch((err) => {
+                      setIgAuthErr(err instanceof Error ? err.message : String(err));
+                    })
+                    .finally(() => setIgAuthBusy(false));
+                }}
+                className="px-3 py-1.5 text-xs rounded-xl bg-zinc-950 border border-white/10 text-zinc-100"
+              >
+                <option value="none">No browser session</option>
+                <option value="chrome">Chrome (Instagram)</option>
+                <option value="brave">Brave (Instagram)</option>
+                <option value="firefox">Firefox (Instagram)</option>
+                <option value="chromium">Chromium (Instagram)</option>
+              </select>
+
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                Import Netscape cookies.txt
+                <input
+                  type="file"
+                  accept=".txt"
+                  disabled={igAuthBusy}
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setIgAuthBusy(true);
+                    setIgAuthMsg("");
+                    setIgAuthErr("");
+                    file
+                      .text()
+                      .then((cookie_content) =>
+                        setInstagramAuth({ source: "file", cookie_content })
+                      )
+                      .then((st) => {
+                        setIgAuth(st);
+                        setIgAuthMsg(
+                          `Verified ${st.cookie_count ?? "active"} Instagram cookies and stored privately.`
+                        );
+                      })
+                      .catch((err) => {
+                        setIgAuthErr(err instanceof Error ? err.message : String(err));
+                      })
+                      .finally(() => setIgAuthBusy(false));
+                  }}
+                />
+              </label>
+
+              {igAuth?.configured && (
+                <button
+                  type="button"
+                  disabled={igAuthBusy}
+                  onClick={() => {
+                    setIgAuthBusy(true);
+                    setIgAuthMsg("");
+                    setIgAuthErr("");
+                    clearInstagramAuth()
+                      .then((st) => {
+                        setIgAuth(st);
+                        setIgAuthMsg("Removed Instagram session.");
+                      })
+                      .catch((err) => {
+                        setIgAuthErr(err instanceof Error ? err.message : String(err));
+                      })
+                      .finally(() => setIgAuthBusy(false));
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Remove Session
+                </button>
+              )}
+            </div>
+          )}
+          {igAuthMsg && <p className="text-[11px] text-emerald-300">{igAuthMsg}</p>}
+          {igAuthErr && <p className="text-[11px] text-rose-400">{igAuthErr}</p>}
+        </div>
+
+        <div className="pt-3 border-t border-white/10 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 Dependency Manager
               </h3>
               {depReport && (
@@ -417,7 +556,7 @@ export function SettingsPanel({
           <span>
             ProTube{" "}
             <strong className="text-zinc-200">
-              v{health?.version || "0.1.5"}
+              v{health?.version || "0.1.6"}
             </strong>
             {health?.git_sha && health.git_sha !== "unknown"
               ? ` (${health.git_sha})`

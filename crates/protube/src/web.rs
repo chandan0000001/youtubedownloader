@@ -118,9 +118,16 @@ pub fn build_app_router(state: WebState) -> Router {
         .route("/dependencies/setup", post(api_setup_dependencies_guard))
         .route("/jobs", get(api_list_jobs).post(api_enqueue_job))
         .route("/jobs/{id}", delete(api_cancel_job))
+        .route("/jobs/{id}/retry", post(api_retry_job))
         .route(
             "/jobs/{id}/file",
             get(api_download_job_file).head(api_head_job_file),
+        )
+        .route(
+            "/instagram/auth",
+            get(api_get_instagram_auth)
+                .post(api_set_instagram_auth)
+                .delete(api_clear_instagram_auth),
         )
         .route("/events", get(api_events))
         .route("/settings", get(api_get_settings).put(api_save_settings))
@@ -714,6 +721,188 @@ async fn api_cancel_job(State(state): State<WebState>, AxumPath(id): AxumPath<St
     Json(serde_json::json!({ "cancelled": cancelled })).into_response()
 }
 
+async fn api_retry_job(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if !peer_loopback && !state.auth.check_job_submission_rate(peer_addr.ip()) {
+        return err_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Job submission rate limit exceeded. Wait a moment before retrying.",
+        );
+    }
+
+    let origin = if peer_loopback && !state.lan_mode {
+        protube_core::path_guard::RequestOrigin::Local
+    } else {
+        protube_core::path_guard::RequestOrigin::Remote
+    };
+
+    match state.engine.retry_failed_social(&id, origin).await {
+        Ok(job) => Json(job).into_response(),
+        Err(e) => {
+            if e.downcast_ref::<QueueFullError>().is_some() {
+                err_resp(StatusCode::TOO_MANY_REQUESTS, e.to_string())
+            } else {
+                err_resp(StatusCode::BAD_REQUEST, e.to_string())
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SetInstagramAuthPayload {
+    source: String,
+    file_path: Option<String>,
+    cookie_content: Option<String>,
+}
+
+async fn api_get_instagram_auth(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    let lan_restricted = (!peer_loopback || state.lan_mode) && !state.allow_remote_settings;
+    match state.engine.get_settings() {
+        Ok(s) => {
+            let configured = protube_core::gallerydl::has_instagram_auth_configured(&s);
+            let cookie_count = if s.instagram_cookie_source == "file"
+                && !s.instagram_cookie_file_path.trim().is_empty()
+            {
+                protube_core::gallerydl::validate_instagram_cookie_file(std::path::Path::new(
+                    s.instagram_cookie_file_path.trim(),
+                ))
+                .ok()
+            } else {
+                None
+            };
+            Json(serde_json::json!({
+                "configured": configured,
+                "source": s.instagram_cookie_source,
+                "cookie_count": cookie_count,
+                "lan_restricted": lan_restricted,
+            }))
+            .into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_set_instagram_auth(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+    Json(payload): Json<SetInstagramAuthPayload>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if (!peer_loopback || state.lan_mode) && !state.allow_remote_settings {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Instagram authentication settings can only be changed locally on the host.",
+        );
+    }
+
+    let mut s = match state.engine.get_settings() {
+        Ok(s) => s,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let src = payload.source.trim().to_ascii_lowercase();
+    let mut cookie_count: Option<usize> = None;
+
+    match src.as_str() {
+        "none" | "" => {
+            protube_core::gallerydl::remove_managed_instagram_cookie_file().ok();
+            s.instagram_cookie_source = "none".to_string();
+            s.instagram_cookie_file_path.clear();
+        }
+        "chrome" | "brave" | "firefox" | "chromium" => {
+            s.instagram_cookie_source = src.clone();
+            s.instagram_cookie_file_path.clear();
+        }
+        "file" => {
+            let imported = if let Some(raw) = payload
+                .cookie_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                protube_core::gallerydl::import_instagram_cookie_content(raw)
+            } else if let Some(fp) = payload
+                .file_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                protube_core::gallerydl::import_instagram_cookie_file(std::path::Path::new(fp))
+            } else {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    "Provide either cookie_content or file_path in Netscape cookies.txt format",
+                );
+            };
+            match imported {
+                Ok((dest, count)) => {
+                    s.instagram_cookie_source = "file".to_string();
+                    s.instagram_cookie_file_path = dest.to_string_lossy().to_string();
+                    cookie_count = Some(count);
+                }
+                Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+            }
+        }
+        other => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!("Unsupported Instagram auth source '{other}'"),
+            );
+        }
+    }
+
+    match state.engine.save_settings(s).await {
+        Ok(saved) => Json(serde_json::json!({
+            "ok": true,
+            "configured": protube_core::gallerydl::has_instagram_auth_configured(&saved),
+            "source": saved.instagram_cookie_source,
+            "cookie_count": cookie_count,
+            "lan_restricted": false,
+        }))
+        .into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn api_clear_instagram_auth(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    if (!peer_loopback || state.lan_mode) && !state.allow_remote_settings {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Instagram authentication settings can only be cleared locally on the host.",
+        );
+    }
+
+    protube_core::gallerydl::remove_managed_instagram_cookie_file().ok();
+    match state.engine.get_settings() {
+        Ok(mut s) => {
+            s.instagram_cookie_source = "none".to_string();
+            s.instagram_cookie_file_path.clear();
+            match state.engine.save_settings(s).await {
+                Ok(_) => Json(serde_json::json!({
+                    "ok": true,
+                    "configured": false,
+                    "source": "none",
+                }))
+                .into_response(),
+                Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn api_events(State(state): State<WebState>) -> Response {
     let rx = state.engine.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|item| match item {
@@ -915,9 +1104,24 @@ async fn serve_job_file_inner(
     }
 }
 
-async fn api_get_settings(State(state): State<WebState>) -> Response {
+async fn api_get_settings(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
+) -> Response {
+    let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
+    let lan_restricted = (!peer_loopback || state.lan_mode) && !state.allow_remote_settings;
     match state.engine.get_settings() {
-        Ok(s) => Json(s).into_response(),
+        Ok(mut s) => {
+            if lan_restricted {
+                if !s.cookie_file_path.trim().is_empty() {
+                    s.cookie_file_path = "[configured on host]".into();
+                }
+                if !s.instagram_cookie_file_path.trim().is_empty() {
+                    s.instagram_cookie_file_path = "[configured on host]".into();
+                }
+            }
+            Json(s).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -934,13 +1138,25 @@ async fn api_save_settings(
             settings.output_dir = existing.output_dir;
             settings.cookie_file_path = existing.cookie_file_path;
             settings.cookie_source = existing.cookie_source;
+            settings.instagram_cookie_source = existing.instagram_cookie_source;
+            settings.instagram_cookie_file_path = existing.instagram_cookie_file_path;
             settings.isolation_mode = existing.isolation_mode;
             settings.staging_on_dest_volume = existing.staging_on_dest_volume;
         }
     }
 
     match state.engine.save_settings(settings).await {
-        Ok(s) => Json(s).into_response(),
+        Ok(mut s) => {
+            if (!peer_loopback || state.lan_mode) && !state.allow_remote_settings {
+                if !s.cookie_file_path.trim().is_empty() {
+                    s.cookie_file_path = "[configured on host]".into();
+                }
+                if !s.instagram_cookie_file_path.trim().is_empty() {
+                    s.instagram_cookie_file_path = "[configured on host]".into();
+                }
+            }
+            Json(s).into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }

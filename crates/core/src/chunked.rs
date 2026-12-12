@@ -1202,6 +1202,7 @@ where
     let stage_dir = crate::path_guard::ensure_private_staging_dir(&raw_stage_dir)?;
     let mut saved = Vec::new();
     let mut failed_items = Vec::new();
+    let mut failed_media_items = Vec::new();
     let total = items.len();
 
     for (idx, item) in items.iter().enumerate() {
@@ -1224,8 +1225,8 @@ where
         let spec = StreamTrackSpec {
             label: format!("Item {}/{total}", idx + 1),
             url: item.url.clone(),
-            headers: Vec::new(),
-            known_size: None,
+            headers: item.http_headers.clone(),
+            known_size: item.estimated_bytes,
             ext: ext.clone(),
             video_codec: None,
             audio_codec: None,
@@ -1263,14 +1264,32 @@ where
                     Err(pub_err) => {
                         std::fs::remove_file(&staged_file).ok();
                         if crate::storage_coord::is_disk_full_anyhow(&pub_err) {
+                            failed_items.push(format!(
+                                "Item #{} ({}): disk full during publish: {pub_err}",
+                                idx + 1,
+                                item.filename
+                            ));
+                            failed_media_items.push(item.clone());
+                            for (rem_idx, rem_item) in items.iter().enumerate().skip(idx + 1) {
+                                failed_items.push(format!(
+                                    "Item #{} ({}): skipped after filesystem full",
+                                    rem_idx + 1,
+                                    rem_item.filename
+                                ));
+                                failed_media_items.push(rem_item.clone());
+                            }
                             std::fs::remove_dir_all(&stage_dir).ok();
-                            return Err(pub_err);
+                            if saved.is_empty() {
+                                return Err(pub_err);
+                            }
+                            break;
                         }
                         failed_items.push(format!(
                             "Item #{} ({}): publish error: {pub_err}",
                             idx + 1,
                             item.filename
                         ));
+                        failed_media_items.push(item.clone());
                     }
                 }
             }
@@ -1281,6 +1300,7 @@ where
                     idx + 1,
                     item.filename
                 ));
+                failed_media_items.push(item.clone());
             }
             Err(e) => {
                 std::fs::remove_file(&staged_file).ok();
@@ -1288,7 +1308,29 @@ where
                     std::fs::remove_dir_all(&stage_dir).ok();
                     return Err(e);
                 }
+                if crate::storage_coord::is_disk_full_anyhow(&e) {
+                    failed_items.push(format!(
+                        "Item #{} ({}): disk full: {e}",
+                        idx + 1,
+                        item.filename
+                    ));
+                    failed_media_items.push(item.clone());
+                    for (rem_idx, rem_item) in items.iter().enumerate().skip(idx + 1) {
+                        failed_items.push(format!(
+                            "Item #{} ({}): skipped after filesystem full",
+                            rem_idx + 1,
+                            rem_item.filename
+                        ));
+                        failed_media_items.push(rem_item.clone());
+                    }
+                    std::fs::remove_dir_all(&stage_dir).ok();
+                    if saved.is_empty() {
+                        return Err(e);
+                    }
+                    break;
+                }
                 failed_items.push(format!("Item #{} ({}): {e}", idx + 1, item.filename));
+                failed_media_items.push(item.clone());
             }
         }
     }
@@ -1298,6 +1340,7 @@ where
         files: saved,
         total_items: total,
         failed_items,
+        failed_media_items,
     })
 }
 
@@ -1612,6 +1655,7 @@ mod tests {
                 filename: "slide_1.jpg".into(),
                 thumbnail: None,
                 estimated_bytes: None,
+                http_headers: Vec::new(),
             },
             SocialMediaItem {
                 index: 2,
@@ -1620,6 +1664,7 @@ mod tests {
                 filename: "slide_2.mp4".into(),
                 thumbnail: None,
                 estimated_bytes: None,
+                http_headers: Vec::new(),
             },
             SocialMediaItem {
                 index: 3,
@@ -1628,6 +1673,7 @@ mod tests {
                 filename: "slide_3.jpg".into(),
                 thumbnail: None,
                 estimated_bytes: None,
+                http_headers: Vec::new(),
             },
         ];
 

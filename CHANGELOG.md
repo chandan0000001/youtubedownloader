@@ -2,6 +2,14 @@
 
 All notable changes to ProTube are documented in this file.
 
+## [0.1.6] - 2026-12-12
+
+- Hybrid Instagram extraction engine (`instagram.rs`, `gallerydl.rs`) supporting `/p/`, `/reel/`, `/reels/`, `/tv/`, `/<user>/{p,reel,reels,tv}/`, and SSRF-validated `/share/` canonical resolution (`Sec-Fetch-*` navigation headers, HTTPS/domain-pinned redirects, canonical meta parsing) with clear rejection for deferred Stories (`https://www.snapgram.io/instagram-story-downloader/` manual reference), Highlights, and Profiles.
+- Evaluated and integrated external `gallery-dl` (`>= 1.32.20`, GPLv2) inside ProTube's OS sandbox (`CLONE_NEWUSER | CLONE_NEWNET` + `Landlock` + `AF_UNIX` SSRF proxy on Linux; Job Objects + loopback SSRF proxy on Windows) using `--config-ignore --dump-json`, paired with native embed sidecar validation and `yt-dlp` video fallback.
+- Full Instagram carousel downloads (`ig_<SHORTCODE>_00001.<ext>`) preserving best available source quality without re-encoding or item-selection prompts, exact partial-failure summaries, and per-item **Retry Failed** support (`POST /api/jobs/{id}/retry`, CLI, and `QueuePanel.tsx`).
+- Response-based isolated Instagram authentication (`instagram_cookie_source`, private `0600` Netscape `cookies.txt` validation with `sessionid`, browser cookie profiles, remote `--lan` `403` protection + path masking, zero secret logging, and 10 classified failure categories).
+- Extended `protube setup`, `--doctor`, `install.sh`, `install.ps1`, `release-manifest.json`, and Browser UI Dependency Manager for `gallery-dl >= 1.32.20` while keeping YouTube and X non-blocked when `gallery-dl` is missing and preserving shared tools during uninstall.
+
 ## [0.1.5] - 2026-12-11
 
 - Built unified native cross-platform dependency management and interactive `protube setup` (`--auto`, `--manual`, interactive 5-option assistant) with OS/distro/package-manager adapters for Windows WinGet, Arch/derivatives Pacman, Fedora DNF, Ubuntu/Debian APT, openSUSE Zypper, and macOS Homebrew source-build compatibility.

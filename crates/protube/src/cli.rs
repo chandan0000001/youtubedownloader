@@ -374,6 +374,17 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
             IsolationMode::BestEffort => "Best Effort (proxy + private staging)",
         };
 
+        let ig_auth_label = match s.instagram_cookie_source.as_str() {
+            "file" if !s.instagram_cookie_file_path.trim().is_empty() => {
+                "Configured (private cookies.txt)"
+            }
+            "chrome" => "Browser: Chrome",
+            "brave" => "Browser: Brave",
+            "firefox" => "Browser: Firefox",
+            "chromium" => "Browser: Chromium",
+            _ => "None (public posts only)",
+        };
+
         let items = vec![
             format!(
                 "1. Download Root Folder   : {}",
@@ -389,16 +400,17 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
             ),
             format!("6. Embed Audio Cover Art  : {}", thumb_str),
             format!("7. Browser Cookies        : {}", s.cookie_source),
+            format!("8. Instagram Auth         : {}", ig_auth_label),
             format!(
-                "8. Banner Appearance      : {}",
+                "9. Banner Appearance      : {}",
                 BannerTheme::from_setting(&s.banner_theme).display_name()
             ),
             format!(
-                "9. Storage Reserve / Cap  : {} MB min free · {} GB temp cap",
+                "10. Storage Reserve / Cap : {} MB min free · {} GB temp cap",
                 s.min_free_reserve_mb, s.temp_max_gb
             ),
-            format!("10. Sandbox Isolation     : {}", iso_str),
-            "11. Reset to Defaults (Downloads/ProDownloader)".to_string(),
+            format!("11. Sandbox Isolation     : {}", iso_str),
+            "12. Reset to Defaults (Downloads/ProDownloader)".to_string(),
             "← Back".to_string(),
         ];
 
@@ -520,6 +532,9 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 engine.save_settings(s).await?;
             }
             7 => {
+                run_instagram_auth_submenu(engine, theme, &mut s).await?;
+            }
+            8 => {
                 let themes = [
                     ("rgb_fade", "RGB Fade (Default)"),
                     ("aurora", "Aurora"),
@@ -539,7 +554,7 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 s.banner_theme = themes[idx].0.to_string();
                 engine.save_settings(s).await?;
             }
-            8 => {
+            9 => {
                 let min_mb: u64 = Input::with_theme(theme)
                     .with_prompt("Minimum free disk reserve (MB)")
                     .default(s.min_free_reserve_mb)
@@ -552,7 +567,7 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 s.temp_max_gb = cap_gb.clamp(1, 512);
                 engine.save_settings(s).await?;
             }
-            9 => {
+            10 => {
                 let modes = [
                     IsolationMode::Auto,
                     IsolationMode::Strict,
@@ -574,13 +589,110 @@ async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) -> Res
                 s.isolation_mode = modes[idx];
                 engine.save_settings(s).await?;
             }
-            10 => {
+            11 => {
                 let defaults = AppSettings::default();
+                protube_core::gallerydl::remove_managed_instagram_cookie_file().ok();
                 engine.save_settings(defaults).await?;
                 println!("\x1b[32mSettings reset to defaults.\x1b[0m");
             }
             _ => break,
         }
+    }
+    Ok(())
+}
+
+async fn run_instagram_auth_submenu(
+    engine: &ProTubeEngine,
+    theme: &ColorfulTheme,
+    s: &mut AppSettings,
+) -> Result<()> {
+    println!();
+    println!("  \x1b[1mInstagram Authentication (Isolated from YouTube/X)\x1b[0m");
+    println!("  Note: Cookies are used only when Instagram requires authentication, and are never logged.");
+    let opts = [
+        "Import & Validate Netscape cookies.txt file",
+        "Use Chrome browser cookies (for Instagram only)",
+        "Use Brave browser cookies (for Instagram only)",
+        "Use Firefox browser cookies (for Instagram only)",
+        "Use Chromium browser cookies (for Instagram only)",
+        "Check active Instagram session status",
+        "Remove / Clear Instagram session",
+        "← Back",
+    ];
+    let idx = Select::with_theme(theme)
+        .with_prompt("Configure Instagram Auth")
+        .items(&opts)
+        .default(0)
+        .interact()?;
+
+    match idx {
+        0 => {
+            let raw: String = Input::with_theme(theme)
+                .with_prompt("Path to Netscape cookies.txt file containing instagram.com cookies")
+                .interact_text()?;
+            let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+            if trimmed.is_empty() {
+                return Ok(());
+            }
+            match protube_core::gallerydl::import_instagram_cookie_file(std::path::Path::new(
+                trimmed,
+            )) {
+                Ok((dest, count)) => {
+                    s.instagram_cookie_source = "file".to_string();
+                    s.instagram_cookie_file_path = dest.to_string_lossy().to_string();
+                    engine.save_settings(s.clone()).await?;
+                    println!(
+                        "  \x1b[32m✓ Verified {count} instagram.com cookie(s) and stored privately ({})\x1b[0m",
+                        protube_core::paths::display_path(&s.instagram_cookie_file_path)
+                    );
+                }
+                Err(e) => {
+                    eprintln!("  \x1b[31m✗ Cookie import rejected:\x1b[0m {e}");
+                }
+            }
+        }
+        1..=4 => {
+            let browser = match idx {
+                1 => "chrome",
+                2 => "brave",
+                3 => "firefox",
+                _ => "chromium",
+            };
+            s.instagram_cookie_source = browser.to_string();
+            s.instagram_cookie_file_path.clear();
+            engine.save_settings(s.clone()).await?;
+            println!("  \x1b[32m✓ Instagram browser cookie source set to {browser}.\x1b[0m");
+        }
+        5 => {
+            match s.instagram_cookie_source.as_str() {
+                "file" => {
+                    let p = s.instagram_cookie_file_path.trim();
+                    match protube_core::gallerydl::validate_instagram_cookie_file(std::path::Path::new(p)) {
+                        Ok(count) => println!(
+                            "  \x1b[32m✓ Active cookie file valid ({count} instagram.com cookies)\x1b[0m"
+                        ),
+                        Err(e) => eprintln!("  \x1b[33m! Stored cookie file is invalid or expired:\x1b[0m {e}"),
+                    }
+                }
+                "chrome" | "brave" | "firefox" | "chromium" => {
+                    println!(
+                        "  \x1b[32m✓ Configured browser source:\x1b[0m {}",
+                        s.instagram_cookie_source
+                    );
+                }
+                _ => {
+                    println!("  Instagram authentication is disabled (public posts/reels work anonymously).");
+                }
+            }
+        }
+        6 => {
+            protube_core::gallerydl::remove_managed_instagram_cookie_file().ok();
+            s.instagram_cookie_source = "none".to_string();
+            s.instagram_cookie_file_path.clear();
+            engine.save_settings(s.clone()).await?;
+            println!("  \x1b[32m✓ Instagram authentication cleared.\x1b[0m");
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -987,6 +1099,7 @@ fn build_request_from_prompt(
             title,
             author,
             items,
+            authentication,
             ..
         } => {
             let platform_name = match source {
@@ -1044,19 +1157,47 @@ fn build_request_from_prompt(
             };
 
             println!();
-            print_info_card(
-                "SOCIAL MEDIA DETECTED",
-                &[
-                    ("Platform", platform_name.into()),
-                    ("Title / ID", title.clone()),
-                    ("Author", author.unwrap_or_else(|| "Public".into())),
-                    ("Items", format!("{} media item(s)", items.len())),
-                    ("Media Types", media_types_summary),
-                    ("Est. Size", est_display),
-                    ("Quality", "Best available source".into()),
-                    ("Destination", preview_destination(settings, source)),
-                ],
-            );
+            if source == InputKind::Instagram {
+                let heading = if items.len() > 1 {
+                    "INSTAGRAM CAROUSEL DETECTED"
+                } else {
+                    "INSTAGRAM MEDIA DETECTED"
+                };
+                let content_label = match author.as_deref() {
+                    Some(a) if !a.trim().is_empty() => format!("{title} ({a})"),
+                    _ => title.clone(),
+                };
+                let auth_label = authentication
+                    .clone()
+                    .unwrap_or_else(|| "Not required".to_string());
+                print_info_card(
+                    heading,
+                    &[
+                        ("Platform", platform_name.into()),
+                        ("Content", content_label),
+                        ("Items", format!("{} media item(s)", items.len())),
+                        ("Media Types", media_types_summary),
+                        ("Quality", "Best available source".into()),
+                        ("Authentication", auth_label),
+                        ("Est. Size", est_display),
+                        ("Destination", preview_destination(settings, source)),
+                    ],
+                );
+            } else {
+                print_info_card(
+                    "SOCIAL MEDIA DETECTED",
+                    &[
+                        ("Platform", platform_name.into()),
+                        ("Title / ID", title.clone()),
+                        ("Author", author.unwrap_or_else(|| "Public".into())),
+                        ("Items", format!("{} media item(s)", items.len())),
+                        ("Media Types", media_types_summary),
+                        ("Est. Size", est_display),
+                        ("Quality", "Best available source".into()),
+                        ("Destination", preview_destination(settings, source)),
+                    ],
+                );
+            }
             let proceed = Confirm::with_theme(theme)
                 .with_prompt("Download now?")
                 .default(true)
@@ -1305,141 +1446,189 @@ fn format_telemetry_lines(job: &JobRecord, elapsed_secs: u64) -> (String, String
 }
 
 async fn execute_and_watch(engine: &ProTubeEngine, req: DownloadRequest) -> Result<()> {
-    let mut rx = engine.subscribe();
-    let job = engine.enqueue(req).await?;
-    let job_id = job.id.clone();
-
-    let mp = MultiProgress::new();
-    let plain_style = ProgressStyle::with_template("{wide_msg}").unwrap();
-    let pb = mp.add(ProgressBar::new(100));
-    pb.set_style(
-        ProgressStyle::with_template(
-            "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}",
-        )?
-        .progress_chars("━╸─"),
-    );
-    pb.set_prefix(TAPE_FRAMES[0]);
-
-    let info_bar_1 = mp.add(ProgressBar::new_spinner());
-    info_bar_1.set_style(plain_style.clone());
-    let info_bar_2 = mp.add(ProgressBar::new_spinner());
-    info_bar_2.set_style(plain_style);
-
-    let mut latest = job;
-    let start = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_millis(250));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut frame = 0;
-    let visible = !mp.is_hidden();
-
-    if visible {
-        let (bytes, timing) = format_telemetry_lines(&latest, 0);
-        info_bar_1.set_message(bytes);
-        info_bar_2.set_message(timing);
-        pb.set_message(truncate_single_line(
-            &latest
-                .message
-                .clone()
-                .unwrap_or_else(|| "Starting...".into()),
-            48,
-        ));
-    }
+    let mut active_job = engine.enqueue(req).await?;
 
     loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                engine.cancel_job(&job_id).await;
-                engine.trigger_shutdown();
-                mp.clear().ok();
-                println!("Cancelled and shutting down.\n");
-                break;
-            }
-            _ = tick.tick(), if visible => {
-                if matches!(latest.status, JobStatus::Downloading | JobStatus::Muxing | JobStatus::Packaging) {
-                    frame = (frame + 1) % TAPE_FRAMES.len();
-                    pb.set_prefix(TAPE_FRAMES[frame]);
+        let mut rx = engine.subscribe();
+        let job_id = active_job.id.clone();
+
+        let mp = MultiProgress::new();
+        let plain_style = ProgressStyle::with_template("{wide_msg}").unwrap();
+        let pb = mp.add(ProgressBar::new(100));
+        pb.set_style(
+            ProgressStyle::with_template(
+                "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}",
+            )?
+            .progress_chars("━╸─"),
+        );
+        pb.set_prefix(TAPE_FRAMES[0]);
+
+        let info_bar_1 = mp.add(ProgressBar::new_spinner());
+        info_bar_1.set_style(plain_style.clone());
+        let info_bar_2 = mp.add(ProgressBar::new_spinner());
+        info_bar_2.set_style(plain_style);
+
+        let mut latest = active_job;
+        let start = Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut frame = 0;
+        let visible = !mp.is_hidden();
+
+        if visible {
+            let (bytes, timing) = format_telemetry_lines(&latest, 0);
+            info_bar_1.set_message(bytes);
+            info_bar_2.set_message(timing);
+            pb.set_message(truncate_single_line(
+                &latest
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "Starting...".into()),
+                48,
+            ));
+        }
+
+        let mut retry_next_job: Option<protube_core::models::JobRecord> = None;
+
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    engine.cancel_job(&job_id).await;
+                    engine.trigger_shutdown();
+                    mp.clear().ok();
+                    println!("Cancelled and shutting down.\n");
+                    return Ok(());
                 }
-                let elapsed = start.elapsed().as_secs();
-                let (bytes, timing) = format_telemetry_lines(&latest, elapsed);
-                info_bar_1.set_message(bytes);
-                info_bar_2.set_message(timing);
-            }
-            msg = rx.recv() => {
-                latest = match msg {
-                    Ok(event) if event.job.id == job_id => event.job,
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        engine.get_job(&job_id).await.ok_or_else(|| anyhow::anyhow!("Job disappeared from queue"))?
+                _ = tick.tick(), if visible => {
+                    if matches!(latest.status, JobStatus::Downloading | JobStatus::Muxing | JobStatus::Packaging) {
+                        frame = (frame + 1) % TAPE_FRAMES.len();
+                        pb.set_prefix(TAPE_FRAMES[frame]);
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        anyhow::bail!("Job updates stopped before the transfer finished")
-                    }
-                };
-                if visible
-                    && !matches!(
-                        latest.status,
-                        JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
-                    )
-                {
-                    let indeterminate = matches!(latest.status, JobStatus::Muxing | JobStatus::Packaging)
-                        || latest.total_bytes.is_none();
-                    pb.set_style(ProgressStyle::with_template(if indeterminate {
-                        "  {prefix:.magenta}  {wide_msg}"
-                    } else {
-                        "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}"
-                    })?.progress_chars("━╸─"));
-                    pb.set_position(latest.progress_percent.floor().clamp(0.0, 99.0) as u64);
-                    pb.set_message(truncate_single_line(
-                        &latest.message.clone().unwrap_or_default(),
-                        48,
-                    ));
-                    let (bytes, timing) = format_telemetry_lines(&latest, start.elapsed().as_secs());
+                    let elapsed = start.elapsed().as_secs();
+                    let (bytes, timing) = format_telemetry_lines(&latest, elapsed);
                     info_bar_1.set_message(bytes);
                     info_bar_2.set_message(timing);
                 }
-
-                match latest.status {
-                    JobStatus::Completed => {
-                        pb.finish_and_clear();
-                        info_bar_1.finish_and_clear();
-                        info_bar_2.finish_and_clear();
-                        mp.clear().ok();
-                        let total_sz: u64 = latest.files.iter().map(|f| f.size_bytes).sum();
-                        println!(
-                            "\n  ✓ Done in {} · {} saved ({} file(s))",
-                            format_elapsed(start.elapsed().as_secs()),
-                            format_bytes_human(total_sz),
-                            latest.files.len()
-                        );
-                        for f in &latest.files {
-                            println!("    → {} ({})", protube_core::paths::display_path(&f.path), format_bytes_human(f.size_bytes));
+                msg = rx.recv() => {
+                    latest = match msg {
+                        Ok(event) if event.job.id == job_id => event.job,
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            engine.get_job(&job_id).await.ok_or_else(|| anyhow::anyhow!("Job disappeared from queue"))?
                         }
-                        println!();
-                        break;
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            anyhow::bail!("Job updates stopped before the transfer finished")
+                        }
+                    };
+                    if visible
+                        && !matches!(
+                            latest.status,
+                            JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
+                        )
+                    {
+                        let indeterminate = matches!(latest.status, JobStatus::Muxing | JobStatus::Packaging)
+                            || latest.total_bytes.is_none();
+                        pb.set_style(ProgressStyle::with_template(if indeterminate {
+                            "  {prefix:.magenta}  {wide_msg}"
+                        } else {
+                            "  {prefix:.magenta}  {bar:16.magenta/dim} {percent:>3}%  {wide_msg}"
+                        })?.progress_chars("━╸─"));
+                        pb.set_position(latest.progress_percent.floor().clamp(0.0, 99.0) as u64);
+                        pb.set_message(truncate_single_line(
+                            &latest.message.clone().unwrap_or_default(),
+                            48,
+                        ));
+                        let (bytes, timing) = format_telemetry_lines(&latest, start.elapsed().as_secs());
+                        info_bar_1.set_message(bytes);
+                        info_bar_2.set_message(timing);
                     }
-                    JobStatus::Failed => {
-                        pb.finish_and_clear();
-                        info_bar_1.finish_and_clear();
-                        info_bar_2.finish_and_clear();
-                        mp.clear().ok();
-                        eprintln!(
-                            "\x1b[31mDownload failed:\x1b[0m {}\n",
-                            protube_core::paths::display_path(&latest.error.unwrap_or_else(|| "Unknown error".into()))
-                        );
-                        break;
+
+                    match latest.status {
+                        JobStatus::Completed => {
+                            pb.finish_and_clear();
+                            info_bar_1.finish_and_clear();
+                            info_bar_2.finish_and_clear();
+                            mp.clear().ok();
+                            let total_sz: u64 = latest.files.iter().map(|f| f.size_bytes).sum();
+                            let elapsed_s = format_elapsed(start.elapsed().as_secs());
+                            if latest.source == InputKind::Instagram && !latest.failed_social_items.is_empty() {
+                                let summary = latest
+                                    .message
+                                    .as_deref()
+                                    .unwrap_or("Some media items failed.");
+                                println!("\n  \x1b[33m!\x1b[0m {summary} ({elapsed_s} · {})", format_bytes_human(total_sz));
+                            } else {
+                                println!(
+                                    "\n  ✓ Done in {} · {} saved ({} file(s))",
+                                    elapsed_s,
+                                    format_bytes_human(total_sz),
+                                    latest.files.len()
+                                );
+                            }
+                            for f in &latest.files {
+                                println!("    → {} ({})", protube_core::paths::display_path(&f.path), format_bytes_human(f.size_bytes));
+                            }
+                            if !latest.failed_social_items.is_empty() {
+                                println!("\n  \x1b[33mFailed items:\x1b[0m");
+                                for item in &latest.failed_social_items {
+                                    println!("    ✗ {} (#{} {})", item.filename, item.index, item.kind);
+                                }
+                                let theme = ColorfulTheme::default();
+                                if Confirm::with_theme(&theme)
+                                    .with_prompt(format!(
+                                        "Retry the {} failed item(s) now?",
+                                        latest.failed_social_items.len()
+                                    ))
+                                    .default(true)
+                                    .interact()
+                                    .unwrap_or(false)
+                                {
+                                    match engine
+                                        .retry_failed_social(&job_id, protube_core::path_guard::RequestOrigin::Local)
+                                        .await
+                                    {
+                                        Ok(next_job) => {
+                                            retry_next_job = Some(next_job);
+                                        }
+                                        Err(e) => {
+                                            eprintln!("\x1b[31mRetry failed:\x1b[0m {e}");
+                                        }
+                                    }
+                                }
+                            }
+                            println!();
+                            break;
+                        }
+                        JobStatus::Failed => {
+                            pb.finish_and_clear();
+                            info_bar_1.finish_and_clear();
+                            info_bar_2.finish_and_clear();
+                            mp.clear().ok();
+                            eprintln!(
+                                "\x1b[31mDownload failed:\x1b[0m {}\n",
+                                protube_core::paths::display_path(&latest.error.unwrap_or_else(|| "Unknown error".into()))
+                            );
+                            break;
+                        }
+                        JobStatus::Cancelled => {
+                            pb.finish_and_clear();
+                            info_bar_1.finish_and_clear();
+                            info_bar_2.finish_and_clear();
+                            mp.clear().ok();
+                            println!("Cancelled.\n");
+                            break;
+                        }
+                        _ => {}
                     }
-                    JobStatus::Cancelled => {
-                        pb.finish_and_clear();
-                        info_bar_1.finish_and_clear();
-                        info_bar_2.finish_and_clear();
-                        mp.clear().ok();
-                        println!("Cancelled.\n");
-                        break;
-                    }
-                    _ => {}
                 }
             }
         }
+
+        if let Some(next_job) = retry_next_job {
+            active_job = next_job;
+            continue;
+        }
+        break;
     }
 
     Ok(())

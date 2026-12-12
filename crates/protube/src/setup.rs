@@ -571,6 +571,7 @@ mod tests {
             ready_dep("ffprobe", "7.1"),
             ready_dep("deno", "2.3.5"),
             ready_dep("yt-dlp-ejs", "0.3.2"),
+            ready_dep("gallery-dl", "1.32.22"),
         ];
         let plan_ok = build_setup_plan(&plat, &all_ok, false);
         let ok_report = DependencyReport {

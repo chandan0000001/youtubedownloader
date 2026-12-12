@@ -86,6 +86,7 @@ try {
                         "ffmpeg" { "Gyan.FFmpeg" }
                         "ffprobe" { "Gyan.FFmpeg" }
                         "deno" { "DenoLand.Deno" }
+                        "gallery-dl" { "mikf.gallery-dl" }
                         default { throw "Unknown dependency $_" }
                     }
                 } | Select-Object -Unique)

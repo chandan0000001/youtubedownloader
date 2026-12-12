@@ -32,7 +32,7 @@ fn is_youtube_host(host: &str) -> bool {
     is_youtube_main_host(host) || is_youtu_be_host(host)
 }
 
-fn is_instagram_host(host: &str) -> bool {
+pub fn is_instagram_host(host: &str) -> bool {
     matches!(
         host,
         "instagram.com" | "www.instagram.com" | "m.instagram.com"
@@ -76,18 +76,139 @@ fn non_empty_path_segments(url: &Url) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-fn is_instagram_post_url(url: &Url) -> bool {
-    let segs = non_empty_path_segments(url);
-    if segs.len() != 2 {
-        return false;
-    }
-    let kind = segs[0].to_ascii_lowercase();
-    let code = segs[1];
-    matches!(kind.as_str(), "reel" | "reels" | "p" | "tv")
-        && (3..=64).contains(&code.len())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeferredInstagramKind {
+    Story,
+    Highlight,
+    ProfileOrCollection,
+}
+
+fn is_valid_ig_shortcode(code: &str) -> bool {
+    (3..=64).contains(&code.len())
         && code
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_valid_ig_username(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.len() <= 40
+        && !matches!(
+            lower.as_str(),
+            "p" | "reel"
+                | "reels"
+                | "tv"
+                | "share"
+                | "stories"
+                | "explore"
+                | "accounts"
+                | "s"
+                | "challenge"
+                | "direct"
+        )
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
+/// Extract `(kind, shortcode)` for direct Instagram post/reel/TV URLs (`/p/<id>`, `/reel/<id>`,
+/// `/reels/<id>`, `/tv/<id>`, or `/<user>/<kind>/<id>`). Returns `None` for `/share/...` URLs
+/// so share tokens are never mistaken for media shortcodes.
+pub fn extract_instagram_post_parts(raw: &str) -> Option<(String, String)> {
+    let parsed = validate_http_url_syntax(raw.trim()).ok()?;
+    let host = normalize_host(parsed.host_str()?);
+    if !is_instagram_host(&host) {
+        return None;
+    }
+    let segs = non_empty_path_segments(&parsed);
+    match segs.as_slice() {
+        [kind, code] => {
+            let k = kind.to_ascii_lowercase();
+            (matches!(k.as_str(), "reel" | "reels" | "p" | "tv") && is_valid_ig_shortcode(code))
+                .then(|| (k, (*code).to_string()))
+        }
+        [user, kind, code] => {
+            let k = kind.to_ascii_lowercase();
+            (is_valid_ig_username(user)
+                && matches!(k.as_str(), "reel" | "reels" | "p" | "tv")
+                && is_valid_ig_shortcode(code))
+            .then(|| (k, (*code).to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Returns `true` when the URL is an Instagram share link (`/share/<token>`,
+/// `/share/p/<token>`, `/share/reel/<token>`, `/share/reels/<token>`, `/share/tv/<token>`).
+pub fn is_instagram_share_url(raw: &str) -> bool {
+    let Ok(parsed) = validate_http_url_syntax(raw.trim()) else {
+        return false;
+    };
+    let host = normalize_host(parsed.host_str().unwrap_or(""));
+    if !is_instagram_host(&host) {
+        return false;
+    }
+    let segs = non_empty_path_segments(&parsed);
+    match segs.as_slice() {
+        [s, token] if s.eq_ignore_ascii_case("share") => is_valid_ig_shortcode(token),
+        [s, kind, token] if s.eq_ignore_ascii_case("share") => {
+            let k = kind.to_ascii_lowercase();
+            matches!(k.as_str(), "reel" | "reels" | "p" | "tv") && is_valid_ig_shortcode(token)
+        }
+        _ => false,
+    }
+}
+
+pub fn classify_deferred_instagram_url(url: &Url) -> Option<DeferredInstagramKind> {
+    let segs = non_empty_path_segments(url);
+    match segs.as_slice() {
+        [s, rest @ ..] if s.eq_ignore_ascii_case("stories") => {
+            if rest
+                .first()
+                .is_some_and(|seg| seg.eq_ignore_ascii_case("highlights"))
+            {
+                Some(DeferredInstagramKind::Highlight)
+            } else {
+                Some(DeferredInstagramKind::Story)
+            }
+        }
+        [s, ..] if s.eq_ignore_ascii_case("s") => Some(DeferredInstagramKind::Story),
+        [user, sub, ..] if is_valid_ig_username(user) && sub.eq_ignore_ascii_case("highlights") => {
+            Some(DeferredInstagramKind::Highlight)
+        }
+        [user] if is_valid_ig_username(user) => Some(DeferredInstagramKind::ProfileOrCollection),
+        [user, tab, ..]
+            if is_valid_ig_username(user)
+                && matches!(
+                    tab.to_ascii_lowercase().as_str(),
+                    "reels"
+                        | "posts"
+                        | "tagged"
+                        | "saved"
+                        | "followers"
+                        | "following"
+                        | "info"
+                        | "guide"
+                ) =>
+        {
+            Some(DeferredInstagramKind::ProfileOrCollection)
+        }
+        _ => None,
+    }
+}
+
+pub fn deferred_instagram_error_message(kind: DeferredInstagramKind) -> String {
+    match kind {
+        DeferredInstagramKind::Story => "Instagram Stories are not supported in ProTube v0.1.6 yet (deferred feature). Public stories may be accessed externally via https://www.snapgram.io/instagram-story-downloader/ (open manually if desired; ProTube does not forward your URL or credentials, and external tools cannot access private stories).".to_string(),
+        DeferredInstagramKind::Highlight => "Instagram Highlights are not supported in ProTube v0.1.6 yet (deferred feature).".to_string(),
+        DeferredInstagramKind::ProfileOrCollection => "Instagram profile pictures, full profiles, and account tabs are not supported in ProTube v0.1.6 yet (deferred feature). Submit a specific /p/, /reel/, /reels/, /tv/, or /share/ post URL.".to_string(),
+    }
+}
+
+fn is_instagram_post_url(url: &Url) -> bool {
+    let raw = url.as_str();
+    extract_instagram_post_parts(raw).is_some() || is_instagram_share_url(raw)
 }
 
 fn is_twitter_status_url(url: &Url) -> bool {
@@ -130,10 +251,13 @@ pub fn validate_and_classify_input(raw: &str) -> Result<InputKind> {
     let host = normalize_host(parsed.host_str().unwrap_or(""));
 
     if is_instagram_host(&host) {
-        if !is_instagram_post_url(&parsed) {
-            bail!("Unsupported Instagram URL: expected a valid post or reel path like /p/<id> or /reel/<id>");
+        if is_instagram_post_url(&parsed) {
+            return Ok(InputKind::Instagram);
         }
-        return Ok(InputKind::Instagram);
+        if let Some(deferred) = classify_deferred_instagram_url(&parsed) {
+            bail!("{}", deferred_instagram_error_message(deferred));
+        }
+        bail!("Unsupported Instagram URL: expected a valid post, reel, TV, or share path like /p/<id>, /reel/<id>, /reels/<id>, /tv/<id>, or /share/<token>");
     }
     if is_twitter_host(&host) {
         if !is_twitter_status_url(&parsed) {

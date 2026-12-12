@@ -17,7 +17,7 @@ The installers automatically detect your OS, CPU architecture, Linux package man
 
 ## 2. Recommended: Precompiled Binary Installation
 
-> **Release Integrity & Setup Handoff:** `install.sh` and `install.ps1` verify the published GitHub release asset ([`v0.1.5`](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) or rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`).
+> **Release Integrity & Setup Handoff:** `install.sh` and `install.ps1` verify the published GitHub release asset (currently published [`v0.1.5`](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) or rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest); `v0.1.6` pending release publication) against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`).
 
 Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the same GitHub Release and provide integrity/corruption verification rather than independent cryptographic publisher signatures.
 
@@ -45,8 +45,8 @@ Get-Content .\install.ps1
 .\install.ps1 -Version v0.1.5
 ```
 
-- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.5`) to run `protube.exe setup --auto` via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
-- **Windows PATH refresh:** After WinGet installs packages, `protube setup` reads `HKLM` and `HKCU` `Path` entries from the Windows Registry (plus `%LOCALAPPDATA%\Microsoft\WinGet\Links` and `%USERPROFILE%\.deno\bin`) and refreshes the current process `PATH` automatically before rechecking dependencies—no terminal restart or reboot required.
+- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.5`) to run `protube.exe setup --auto` via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
+- **Windows PATH refresh:** After WinGet installs packages, `protube setup` reads `HKLM` and `HKCU` `Path` entries from the Windows Registry (plus `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%USERPROFILE%\.deno\bin`, and `%USERPROFILE%\.local\bin`) and refreshes the current process `PATH` automatically before rechecking dependencies—no terminal restart or reboot required.
 - Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and appends `%LOCALAPPDATA%\ProTube\bin` once to User `Path`. If a previous `protube.exe` process is running during an upgrade, the old binary is moved to `.protube-backup-*.old` until the process exits.
 
 ---
@@ -62,6 +62,7 @@ Binary users do **not** need Rust, Cargo, Node.js, npm, CMake, or Visual Studio 
 | **`ffprobe`** | `4.4` | Stream verification (bundled with `ffmpeg` on standard packages) | Included in `ffmpeg` / `Gyan.FFmpeg` |
 | **`deno`** | `2.3.0` | Local JavaScript challenge solving for full YouTube extraction | `deno` / `winget install --id DenoLand.Deno` |
 | **Local `yt-dlp-ejs`** | Detected in `yt-dlp --ignore-config --no-remote-components --verbose --simulate` | Challenge scripts for YouTube JS extraction | Bundled in official `yt-dlp` releases / distro `yt-dlp-ejs` |
+| **`gallery-dl`** (`v0.1.6+`) | `1.32.20` | Full Instagram posts, `/share/` fallback & multi-item carousels (non-blocking for YouTube & X) | `pacman -S gallery-dl` / `pipx install gallery-dl` / `winget install --id mikf.gallery-dl` / `brew install gallery-dl` |
 
 - ProTube checks actual executable launch capability and parsed versions—not merely package manager database records—with bounded 8-second local probes and **zero** network requests or unrestricted `--remote-components`.
 - Installing Node.js alone does **not** satisfy ProTube's Deno/EJS YouTube JavaScript check. Consult the official [yt-dlp Dependencies](https://github.com/yt-dlp/yt-dlp#dependencies) and [yt-dlp EJS Guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) if your Linux distribution packages `yt-dlp` without `yt-dlp-ejs`.
@@ -76,6 +77,8 @@ Run `protube setup` directly anytime (also invoked automatically on first launch
 - **`[3] Recheck Dependencies`:** Refreshes `PATH` and reruns parallel 8-second local executable probes (`Installed`, `Missing`, `Incompatible`, `Inaccessible`, `Unverified`).
 - **`[4] Skip for Now`:** Saves `(version, missing_fingerprint)` in SQLite so ProTube stops interrupting startup until you upgrade to a newer version or your installed dependency set changes.
 - **`[5] Quit`:** Exits cleanly without altering your installation.
+
+> **Note:** Missing or outdated `gallery-dl` disables Instagram `gallery-dl` fallback extraction while leaving YouTube, playlists, YouTube Music, and X (Twitter) completely operational (`require_for_source`). Never use unsafe `pip --break-system-packages` flags; ProTube uses OS packages or isolated `pipx` when auto-installing.
 
 CLI quick commands (`--doctor` reports all ready without repair instructions when healthy):
 ```bash
@@ -109,10 +112,10 @@ cd youtubedownloader
 ```
 
 #### OS-Specific Manual Build Packages
-- **Arch Linux:** `sudo pacman -S --needed base-devel cmake rust nodejs npm yt-dlp ffmpeg deno git`
-- **Fedora:** `sudo dnf install -y @development-tools cmake gcc gcc-c++ git nodejs npm yt-dlp ffmpeg deno && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-- **Ubuntu / Debian:** `sudo apt update && sudo apt install -y curl git ffmpeg nodejs npm build-essential cmake pkg-config`, install official `yt-dlp` (with EJS) & `deno` (`>= 2.3.0`), and install Rust via `rustup`.
-- **Windows Manual Toolchain:** `Microsoft.VisualStudio.2022.BuildTools` (C++ Desktop workload), `Kitware.CMake`, `OpenJS.NodeJS.LTS`, `Rustlang.Rustup`, plus `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`.
+- **Arch Linux:** `sudo pacman -S --needed base-devel cmake rust nodejs npm yt-dlp ffmpeg deno gallery-dl git`
+- **Fedora:** `sudo dnf install -y @development-tools cmake gcc gcc-c++ git nodejs npm yt-dlp ffmpeg deno pipx && pipx install gallery-dl && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+- **Ubuntu / Debian:** `sudo apt update && sudo apt install -y curl git ffmpeg nodejs npm pipx build-essential cmake pkg-config`, install official `yt-dlp` (with EJS), `deno` (`>= 2.3.0`), `pipx install gallery-dl`, and Rust via `rustup`.
+- **Windows Manual Toolchain:** `Microsoft.VisualStudio.2022.BuildTools` (C++ Desktop workload), `Kitware.CMake`, `OpenJS.NodeJS.LTS`, `Rustlang.Rustup`, plus `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`.
 
 ---
 
@@ -135,7 +138,7 @@ From an existing git clone: `git pull --ff-only origin main` then re-run `bash b
 
 **What is removed vs. preserved:**
 - Removes **only** `~/.local/bin/protube` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\protube.exe` plus its empty `ProTube\bin` folder & dedicated User `PATH` entry (Windows). Shared `~/.local/bin` is never deleted.
-- **Explicitly preserves** every shared system dependency—including **`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `Python`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, and `Visual Studio Build Tools`**—even if originally installed via ProTube Auto Setup.
+- **Explicitly preserves** every shared system dependency—including **`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `gallery-dl`, `Python`/`pipx`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, and `Visual Studio Build Tools`**—even if originally installed via ProTube Auto Setup.
 - **Explicitly preserves** all downloaded media (`~/Downloads/ProDownloader`), settings, download history, and cookies. If you ever choose to remove ProTube app data manually, inspect `~/.local/share/protube`, `~/.config/protube`, `~/.cache/protube` (Linux) or `%LOCALAPPDATA%\protube` (Windows).
 
 ---
@@ -169,6 +172,6 @@ From an existing git clone: `git pull --ff-only origin main` then re-run `bash b
 
 ---
 
-## 7. Release Verification Status (`v0.1.5`)
+## 7. Release Verification Status (`v0.1.5` published; `v0.1.6` candidate)
 
-ProTube `v0.1.5` has passed CircleCI `ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`, `windows-compat` (`win-setup`), and live Arch Linux binary smoke checks (`protube --version`, `protube --doctor`, `protube setup --manual`, `v0.1.4` → `v0.1.5` upgrade discovery). Package-manager installs across WinGet/Pacman/DNF/APT/Zypper/Homebrew were exercised in isolated Rust/Python tests; interactive Windows 11 x64 desktop verification of `install.ps1 -Version v0.1.5`, `protube setup --auto` WinGet installation + live Registry `PATH` refresh, and `uninstall.ps1` remains to be run interactively on Windows 11.
+Published `v0.1.5` passed CircleCI `ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`, `windows-compat` (`win-setup`), and live Arch Linux binary smoke checks. The `v0.1.6` Instagram media engine candidate on `feature/instagram-media-engine` adds unit/integration coverage for `/share/` canonical resolution, `gallery-dl` sandboxed JSON parsing, carousel order/retry, isolated cookie management, and `gallery-dl` dependency integration while remaining subject to final CircleCI validation and explicit release approval before merging into `main`.

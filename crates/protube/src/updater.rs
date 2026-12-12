@@ -2340,15 +2340,38 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *protube-window
             "assets": {}
         }"#;
         let parsed_v015: ReleaseManifest = serde_json::from_str(with_deps).unwrap();
-        assert_eq!(parsed_v015.dependencies.unwrap().deno, "2.3.0");
+        let v015_deps = parsed_v015.dependencies.unwrap();
+        assert_eq!(v015_deps.deno, "2.3.0");
+        assert!(v015_deps.gallery_dl.is_none());
+
+        let with_v016_deps = r#"{
+            "schema_version": 1,
+            "version": "0.1.6",
+            "commit_sha": "2222222222222222222222222222222222222222",
+            "dependencies": {
+                "yt_dlp": "2025.11.12",
+                "ffmpeg": "4.4",
+                "ffprobe": "4.4",
+                "deno": "2.3.0",
+                "local_yt_dlp_ejs": true,
+                "gallery_dl": "1.32.20"
+            },
+            "assets": {}
+        }"#;
+        let parsed_v016: ReleaseManifest = serde_json::from_str(with_v016_deps).unwrap();
+        assert_eq!(
+            parsed_v016.dependencies.unwrap().gallery_dl.as_deref(),
+            Some("1.32.20")
+        );
 
         let doctor_out = r#"[
             {"name":"yt-dlp","ready":true},
-            {"name":"deno","ready":false}
+            {"name":"deno","ready":false},
+            {"name":"gallery-dl","ready":false}
         ]"#;
         assert_eq!(
             parse_missing_deps_from_doctor_json(doctor_out),
-            vec!["deno".to_string()]
+            vec!["deno".to_string(), "gallery-dl".to_string()]
         );
     }
 }

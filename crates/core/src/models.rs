@@ -64,6 +64,8 @@ pub struct SocialMediaItem {
     pub thumbnail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http_headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +101,8 @@ pub enum InspectResult {
         author: Option<String>,
         thumbnail: Option<String>,
         items: Vec<SocialMediaItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authentication: Option<String>,
     },
 }
 
@@ -252,6 +256,7 @@ pub struct BatchDownloadOutcome {
     pub files: Vec<std::path::PathBuf>,
     pub total_items: usize,
     pub failed_items: Vec<String>,
+    pub failed_media_items: Vec<SocialMediaItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -294,6 +299,8 @@ pub struct JobRecord {
     pub isolation_tier: Option<IsolationTier>,
     #[serde(default)]
     pub cleanup_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_social_items: Vec<SocialMediaItem>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -327,6 +334,10 @@ fn default_staging_on_dest_volume() -> bool {
     true
 }
 
+fn default_instagram_cookie_source() -> String {
+    "none".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub output_dir: String,
@@ -334,6 +345,10 @@ pub struct AppSettings {
     pub organize_by_platform: bool,
     pub cookie_source: String, // "none" | "file" | "chrome" | "brave" | "firefox" | "chromium"
     pub cookie_file_path: String,
+    #[serde(default = "default_instagram_cookie_source")]
+    pub instagram_cookie_source: String, // "none" | "file" | "chrome" | "brave" | "firefox" | "chromium"
+    #[serde(default)]
+    pub instagram_cookie_file_path: String,
     pub max_concurrent_jobs: usize,
     pub default_video_quality: String,
     pub default_audio_format: String,

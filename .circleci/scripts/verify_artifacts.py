@@ -134,6 +134,7 @@ def main() -> int:
             "ffprobe": "4.4",
             "deno": "2.3.0",
             "local_yt_dlp_ejs": True,
+            "gallery_dl": "1.32.20",
         },
         "assets": assets_manifest,
     }

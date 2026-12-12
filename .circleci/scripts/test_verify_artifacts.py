@@ -70,6 +70,11 @@ class VerifyArtifactsChangelogTests(unittest.TestCase):
         self.assertIn("protube setup", joined_015)
         self.assertIn("dependency manager", joined_015)
 
+        notes_016 = verify_artifacts.extract_release_notes("0.1.6", "", changelog)
+        joined_016 = " ".join(notes_016).lower()
+        self.assertIn("instagram", joined_016)
+        self.assertIn("gallery-dl", joined_016)
+
     def test_fails_when_version_missing_from_changelog(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "CHANGELOG.md"
@@ -98,7 +103,7 @@ class VerifyArtifactsChangelogTests(unittest.TestCase):
             short_sha = commit_sha[:12]
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
-                (tmp_path / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.5"\n', encoding="utf-8")
+                (tmp_path / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.6"\n', encoding="utf-8")
                 shutil.copy(REPO_ROOT / "CHANGELOG.md", tmp_path / "CHANGELOG.md")
                 assets_dir = tmp_path / "verified" / "release-assets"
                 meta_dir = tmp_path / "verified" / "meta"
@@ -138,15 +143,16 @@ class VerifyArtifactsChangelogTests(unittest.TestCase):
                                 "CIRCLE_TAG": "",
                             },
                         ),
-                        patch.object(verify_artifacts.subprocess, "check_output", return_value="protube 0.1.5\n"),
+                        patch.object(verify_artifacts.subprocess, "check_output", return_value="protube 0.1.6\n"),
                     ):
                         self.assertEqual(verify_artifacts.main(), 0)
                 finally:
                     os.chdir(old_cwd)
 
                 manifest = json.loads((assets_dir / "release-manifest.json").read_text(encoding="utf-8"))
-                self.assertEqual(manifest["version"], "0.1.5")
+                self.assertEqual(manifest["version"], "0.1.6")
                 self.assertEqual(manifest["dependencies"]["deno"], "2.3.0")
+                self.assertEqual(manifest["dependencies"]["gallery_dl"], "1.32.20")
                 self.assertEqual(manifest["commit_sha"], commit_sha)
                 self.assertEqual(manifest["short_sha"], short_sha)
                 self.assertIn("protube-windows-x86_64.exe", manifest["assets"])

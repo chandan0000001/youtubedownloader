@@ -20,6 +20,7 @@ pub const MIN_YTDLP_VERSION: &[u32] = &[2025, 11, 12];
 pub const MIN_FFMPEG_VERSION: &[u32] = &[4, 4];
 pub const MIN_FFPROBE_VERSION: &[u32] = &[4, 4];
 pub const MIN_DENO_VERSION: &[u32] = &[2, 3, 0];
+pub const MIN_GALLERY_DL_VERSION: &[u32] = &[1, 32, 20];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +88,8 @@ pub struct PlatformProfile {
     pub package_manager: Option<PackageManager>,
     pub prebuilt_binary_supported: bool,
     pub platform_note: Option<String>,
+    #[serde(default)]
+    pub pipx_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +141,8 @@ pub struct DependencyRequirementsMeta {
     pub ffprobe: String,
     pub deno: String,
     pub local_yt_dlp_ejs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery_dl: Option<String>,
 }
 
 impl Default for DependencyRequirementsMeta {
@@ -148,6 +153,7 @@ impl Default for DependencyRequirementsMeta {
             ffprobe: "4.4".to_string(),
             deno: "2.3.0".to_string(),
             local_yt_dlp_ejs: true,
+            gallery_dl: Some("1.32.20".to_string()),
         }
     }
 }
@@ -388,6 +394,7 @@ where
     F: Fn(&str) -> bool,
 {
     let prebuilt_binary_supported = supports_prebuilt_binary(os, arch);
+    let pipx_available = has_cmd("pipx");
     match os {
         "windows" => PlatformProfile {
             os: "windows".into(),
@@ -399,6 +406,7 @@ where
             platform_note: (!prebuilt_binary_supported).then(|| {
                 format!("No precompiled binary is published for Windows {arch}; build from source with build.ps1.")
             }),
+            pipx_available,
         },
         "linux" => {
             let (distro_id, id_like, distro_pretty) = os_release_text
@@ -458,6 +466,7 @@ where
                 package_manager: fallback_pm,
                 prebuilt_binary_supported,
                 platform_note: note,
+                pipx_available,
             }
         }
         "macos" => PlatformProfile {
@@ -471,6 +480,7 @@ where
                 "Precompiled macOS binaries are unavailable and native macOS execution has not been validated; build from source with build.sh and install tools via Homebrew."
                     .into(),
             ),
+            pipx_available,
         },
         other => PlatformProfile {
             os: other.into(),
@@ -482,6 +492,7 @@ where
             platform_note: Some(format!(
                 "Platform {other}/{arch} does not ship a precompiled binary; build from source if supported."
             )),
+            pipx_available,
         },
     }
 }
@@ -554,9 +565,13 @@ pub async fn refresh_process_path() -> bool {
             }
         }
         if let Some(home) = dirs::home_dir() {
-            let deno_bin = home.join(".deno").join("bin");
-            if deno_bin.is_dir() {
-                collected.push(deno_bin.to_string_lossy().to_string());
+            for candidate in [
+                home.join(".deno").join("bin"),
+                home.join(".local").join("bin"),
+            ] {
+                if candidate.is_dir() {
+                    collected.push(candidate.to_string_lossy().to_string());
+                }
             }
         }
 
@@ -795,11 +810,12 @@ pub async fn evaluate_dependencies<F>(probe_fn: F) -> Vec<Dependency>
 where
     F: Fn(&'static str, &'static [&'static str]) -> ProbeFuture,
 {
-    let (yt, ff, probe, deno) = tokio::join!(
+    let (yt, ff, probe, deno, gdl) = tokio::join!(
         probe_fn("yt-dlp", &["--version"]),
         probe_fn("ffmpeg", &["-version"]),
         probe_fn("ffprobe", &["-version"]),
         probe_fn("deno", &["--version"]),
+        probe_fn("gallery-dl", &["--version"]),
     );
 
     let yt_dep = evaluate_tool_probe("yt-dlp", "downloads", MIN_YTDLP_VERSION, "2025.11.12", yt);
@@ -817,6 +833,13 @@ where
         MIN_DENO_VERSION,
         "2.3.0",
         deno,
+    );
+    let gdl_dep = evaluate_tool_probe(
+        "gallery-dl",
+        "Instagram extraction",
+        MIN_GALLERY_DL_VERSION,
+        "1.32.20",
+        gdl,
     );
 
     // Inspect local yt-dlp component inventory without network access (--no-remote-components).
@@ -918,7 +941,7 @@ where
         }
     };
 
-    vec![yt_dep, ff_dep, probe_dep, deno_dep, ejs_dep]
+    vec![yt_dep, ff_dep, probe_dep, deno_dep, ejs_dep, gdl_dep]
 }
 
 fn extract_ytdlp_ejs_version(inventory: &str) -> Option<String> {
@@ -988,6 +1011,9 @@ pub fn build_setup_plan(
         .iter()
         .any(|n| n == "ffmpeg" || n == "ffprobe");
     let need_deno = missing_or_incompatible.iter().any(|n| n == "deno");
+    let gdl_dep = deps.iter().find(|d| d.name == "gallery-dl");
+    let need_gdl = missing_or_incompatible.iter().any(|n| n == "gallery-dl");
+    let gdl_incompatible = gdl_dep.is_some_and(|d| d.state == DependencyState::Incompatible);
 
     let mut commands = Vec::new();
     let mut manual_steps = Vec::new();
@@ -1004,6 +1030,9 @@ pub fn build_setup_plan(
             }
             if need_deno {
                 ids.insert("DenoLand.Deno");
+            }
+            if need_gdl {
+                ids.insert("mikf.gallery-dl");
             }
             for id in ids {
                 let args = vec![
@@ -1030,6 +1059,12 @@ pub fn build_setup_plan(
                         .into(),
                 );
             }
+            if need_gdl {
+                warnings.push(
+                    "WinGet mikf.gallery-dl provides gallery-dl without requiring a separate Python installation; Codeberg releases also provide standalone assets: https://codeberg.org/mikf/gallery-dl/releases"
+                        .into(),
+                );
+            }
         }
         Some(PackageManager::Pacman) => {
             let mut pkgs: BTreeSet<&'static str> = BTreeSet::new();
@@ -1044,6 +1079,9 @@ pub fn build_setup_plan(
             }
             if need_deno {
                 pkgs.insert("deno");
+            }
+            if need_gdl {
+                pkgs.insert("gallery-dl");
             }
             let (program, args) = privileged_cmd(
                 is_elevated,
@@ -1073,6 +1111,9 @@ pub fn build_setup_plan(
             if need_ffmpeg {
                 pkgs.insert("ffmpeg");
             }
+            if need_gdl && !platform.pipx_available {
+                pkgs.insert("pipx");
+            }
             if !pkgs.is_empty() {
                 let (program, args) = privileged_cmd(
                     is_elevated,
@@ -1093,6 +1134,31 @@ pub fn build_setup_plan(
                     requires_privilege: !is_elevated,
                     description: "Install available Fedora packages via DNF".into(),
                 });
+            }
+            if need_gdl {
+                let args = vec![
+                    if gdl_incompatible {
+                        "upgrade"
+                    } else {
+                        "install"
+                    }
+                    .into(),
+                    "gallery-dl".into(),
+                ];
+                let disp = format_shell_display("pipx", &args);
+                manual_steps.push(disp.clone());
+                commands.push(SetupCommand {
+                    program: "pipx".into(),
+                    args,
+                    display: disp,
+                    requires_privilege: false,
+                    description: "Install/upgrade gallery-dl in an isolated pipx environment"
+                        .into(),
+                });
+                warnings.push(
+                    "Fedora base repos omit gallery-dl; ProTube uses isolated pipx (never system-wide pip --break-system-packages). Official upstream releases: https://codeberg.org/mikf/gallery-dl/releases"
+                        .into(),
+                );
             }
             if need_ffmpeg {
                 warnings.push(
@@ -1127,6 +1193,9 @@ pub fn build_setup_plan(
             if need_ytdlp {
                 pkgs.insert("yt-dlp");
             }
+            if need_gdl && !gdl_incompatible && !platform.pipx_available {
+                pkgs.insert("pipx");
+            }
             if !pkgs.is_empty() {
                 let (upd_prog, upd_args) =
                     privileged_cmd(is_elevated, "apt-get", vec!["update".into()]);
@@ -1157,6 +1226,50 @@ pub fn build_setup_plan(
                     requires_privilege: !is_elevated,
                     description: "Install available Debian/Ubuntu packages via APT".into(),
                 });
+            }
+            if need_gdl {
+                if !gdl_incompatible && !platform.pipx_available {
+                    let pipx_args = vec!["install".into(), "gallery-dl".into()];
+                    let pipx_disp = format_shell_display("pipx", &pipx_args);
+                    manual_steps.push(pipx_disp.clone());
+                    commands.push(SetupCommand {
+                        program: "pipx".into(),
+                        args: pipx_args,
+                        display: pipx_disp,
+                        requires_privilege: false,
+                        description: "Install current gallery-dl via isolated pipx".into(),
+                    });
+                } else {
+                    let sub = if gdl_incompatible && !platform.pipx_available {
+                        manual_steps.push(
+                            "sudo apt-get install -y -- pipx && pipx install --force gallery-dl"
+                                .into(),
+                        );
+                        None
+                    } else {
+                        Some(if gdl_incompatible {
+                            "upgrade"
+                        } else {
+                            "install"
+                        })
+                    };
+                    if let Some(subcmd) = sub {
+                        let pipx_args = vec![subcmd.into(), "gallery-dl".into()];
+                        let pipx_disp = format_shell_display("pipx", &pipx_args);
+                        manual_steps.push(pipx_disp.clone());
+                        commands.push(SetupCommand {
+                            program: "pipx".into(),
+                            args: pipx_args,
+                            display: pipx_disp,
+                            requires_privilege: false,
+                            description: "Install/upgrade gallery-dl via isolated pipx".into(),
+                        });
+                    }
+                }
+                warnings.push(
+                    "Debian/Ubuntu APT packages may lag behind gallery-dl >= 1.32.20 needed for Instagram carousels & /share/ links; isolated pipx or official Codeberg releases are recommended."
+                        .into(),
+                );
             }
             if need_ytdlp || need_ejs {
                 warnings.push(
@@ -1190,6 +1303,15 @@ pub fn build_setup_plan(
             if need_deno {
                 pkgs.insert("deno");
             }
+            if need_gdl {
+                if gdl_incompatible {
+                    if !platform.pipx_available {
+                        pkgs.insert("python3-pipx");
+                    }
+                } else {
+                    pkgs.insert("gallery-dl");
+                }
+            }
             if !pkgs.is_empty() {
                 let (prog, args) = privileged_cmd(
                     is_elevated,
@@ -1209,6 +1331,18 @@ pub fn build_setup_plan(
                     display: disp,
                     requires_privilege: !is_elevated,
                     description: "Install available openSUSE packages via Zypper".into(),
+                });
+            }
+            if need_gdl && gdl_incompatible {
+                let pipx_args = vec!["install".into(), "--force".into(), "gallery-dl".into()];
+                let pipx_disp = format_shell_display("pipx", &pipx_args);
+                manual_steps.push(pipx_disp.clone());
+                commands.push(SetupCommand {
+                    program: "pipx".into(),
+                    args: pipx_args,
+                    display: pipx_disp,
+                    requires_privilege: false,
+                    description: "Install current gallery-dl via isolated pipx".into(),
                 });
             }
             if need_ejs {
@@ -1231,6 +1365,9 @@ pub fn build_setup_plan(
             }
             if need_deno {
                 pkgs.insert("deno");
+            }
+            if need_gdl {
+                pkgs.insert("gallery-dl");
             }
             if !pkgs.is_empty() {
                 let args: Vec<String> = std::iter::once("install")
@@ -1265,12 +1402,15 @@ pub fn build_setup_plan(
                 manual_steps.push("winget install --id yt-dlp.yt-dlp --exact".into());
                 manual_steps.push("winget install --id Gyan.FFmpeg --exact".into());
                 manual_steps.push("winget install --id DenoLand.Deno --exact".into());
+                manual_steps.push("winget install --id mikf.gallery-dl --exact".into());
             } else {
                 manual_steps.push("yt-dlp (>= 2025.11.12, bundled EJS): https://github.com/yt-dlp/yt-dlp/releases".into());
                 manual_steps
                     .push("ffmpeg / ffprobe (>= 4.4): https://ffmpeg.org/download.html".into());
                 manual_steps
                     .push("deno (>= 2.3.0): https://github.com/denoland/deno/releases".into());
+                manual_steps
+                    .push("gallery-dl (>= 1.32.20): pipx install gallery-dl  OR  https://codeberg.org/mikf/gallery-dl/releases".into());
             }
         }
     }
@@ -1388,19 +1528,33 @@ where
     })
 }
 
-pub async fn require_for_source(source: crate::models::InputKind) -> Result<()> {
+pub fn missing_for_source_from(
+    source: crate::models::InputKind,
+    deps: &[Dependency],
+) -> Vec<String> {
     let youtube = matches!(
         source,
         crate::models::InputKind::YoutubeVideo
             | crate::models::InputKind::YoutubeMusic
             | crate::models::InputKind::YoutubePlaylist
     );
-    let missing: Vec<_> = check()
-        .await
-        .into_iter()
-        .filter(|d| !d.ready && (youtube || d.feature != "YouTube JavaScript"))
+    deps.iter()
+        .filter(|d| {
+            !d.ready
+                && match d.name.as_str() {
+                    "deno" | "yt-dlp-ejs" => youtube,
+                    // Do not unnecessarily block YouTube, X, or single-media native Instagram paths solely for missing gallery-dl.
+                    "gallery-dl" => false,
+                    _ => true,
+                }
+        })
         .map(|d| format!("{} ({})", d.name, d.state.label()))
-        .collect();
+        .collect()
+}
+
+pub async fn require_for_source(source: crate::models::InputKind) -> Result<()> {
+    let deps = check().await;
+    let missing = missing_for_source_from(source, &deps);
     if !missing.is_empty() {
         bail!(
             "Missing or incompatible requirements: {}. Run `protube setup` or `protube --doctor`.",
@@ -1425,7 +1579,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_installed_verifies_all_five_dependencies() {
+    async fn all_installed_verifies_all_six_dependencies() {
         let deps = evaluate_dependencies(|cmd, args| {
             let res = match (cmd, args.first().copied()) {
                 ("yt-dlp", Some("--version")) => ok_probe("2025.12.01\n", "/usr/bin/yt-dlp"),
@@ -1437,16 +1591,43 @@ mod tests {
                 ("yt-dlp", Some("--ignore-config")) => {
                     ok_probe("[debug] yt_dlp_ejs-0.3.2 present\n", "/usr/bin/yt-dlp")
                 }
+                ("gallery-dl", Some("--version")) => ok_probe("1.32.22\n", "/usr/bin/gallery-dl"),
                 _ => ProbeOutcome::Missing,
             };
             Box::pin(async move { res })
         })
         .await;
 
-        assert_eq!(deps.len(), 5);
+        assert_eq!(deps.len(), 6);
         assert!(deps
             .iter()
             .all(|d| d.ready && d.state == DependencyState::Installed));
+    }
+
+    #[tokio::test]
+    async fn gallery_dl_missing_or_old_does_not_block_youtube_or_x() {
+        let deps = evaluate_dependencies(|cmd, args| {
+            let res = match (cmd, args.first().copied()) {
+                ("yt-dlp", Some("--version")) => ok_probe("2025.12.01\n", "/usr/bin/yt-dlp"),
+                ("ffmpeg", Some("-version")) => ok_probe("ffmpeg version 7.1\n", "/usr/bin/ffmpeg"),
+                ("ffprobe", Some("-version")) => {
+                    ok_probe("ffprobe version 7.1\n", "/usr/bin/ffprobe")
+                }
+                ("deno", Some("--version")) => ok_probe("deno 2.3.5\n", "/usr/bin/deno"),
+                ("yt-dlp", Some("--ignore-config")) => {
+                    ok_probe("[debug] yt_dlp_ejs-0.9.0\n", "/usr/bin/yt-dlp")
+                }
+                ("gallery-dl", Some("--version")) => ok_probe("1.29.7\n", "/usr/bin/gallery-dl"),
+                _ => ProbeOutcome::Missing,
+            };
+            Box::pin(async move { res })
+        })
+        .await;
+        let gdl = deps.iter().find(|d| d.name == "gallery-dl").unwrap();
+        assert_eq!(gdl.state, DependencyState::Incompatible);
+        assert!(!gdl.ready);
+        assert!(missing_for_source_from(crate::models::InputKind::YoutubeVideo, &deps).is_empty());
+        assert!(missing_for_source_from(crate::models::InputKind::Twitter, &deps).is_empty());
     }
 
     #[tokio::test]
@@ -1585,6 +1766,38 @@ mod tests {
         assert!(plan.commands[0].display.contains("DenoLand.Deno"));
         assert!(!plan.commands[0].display.contains("Rust"));
         assert!(!plan.commands[0].display.contains("Node"));
+
+        // Missing only gallery-dl across Windows, Arch, Fedora (pipx), Debian/Ubuntu, openSUSE, macOS
+        let missing_gdl = vec![Dependency {
+            name: "gallery-dl".into(),
+            ready: false,
+            state: DependencyState::Missing,
+            required: true,
+            minimum_version: "1.32.20".into(),
+            installed_version: None,
+            executable_path: None,
+            detail: "Not found on PATH.".into(),
+            feature: "Instagram extraction".into(),
+        }];
+        let win_gdl = build_setup_plan(&win, &missing_gdl, false);
+        assert!(win_gdl
+            .commands
+            .iter()
+            .any(|c| c.display.contains("mikf.gallery-dl")));
+        let arch_gdl = build_setup_plan(&arch, &missing_gdl, false);
+        assert!(arch_gdl.commands[0].display.contains("gallery-dl"));
+        let fed_with_pipx = platform_from_parts("linux", "x86_64", Some("ID=fedora\n"), |c| {
+            c == "dnf" || c == "pipx"
+        });
+        let fed_gdl = build_setup_plan(&fed_with_pipx, &missing_gdl, false);
+        assert!(fed_gdl
+            .commands
+            .iter()
+            .any(|c| c.display.contains("pipx install gallery-dl")));
+        let mac_gdl = build_setup_plan(&mac, &missing_gdl, false);
+        assert!(mac_gdl.commands[0]
+            .display
+            .contains("brew install gallery-dl"));
     }
 
     struct MockRunner {

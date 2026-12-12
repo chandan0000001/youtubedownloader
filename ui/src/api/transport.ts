@@ -10,6 +10,7 @@ import type {
   HistoryEntry,
   InspectResult,
   InspectWithStorage,
+  InstagramAuthStatus,
   JobRecord,
   StoragePreflight,
   UpdateCheckInfo,
@@ -176,6 +177,33 @@ export async function cancelJob(id: string): Promise<boolean> {
     method: "DELETE",
   });
   return res.cancelled;
+}
+
+export async function retryJob(id: string): Promise<JobRecord> {
+  return httpJson<JobRecord>(`/api/jobs/${encodeURIComponent(id)}/retry`, {
+    method: "POST",
+  });
+}
+
+export async function getInstagramAuth(): Promise<InstagramAuthStatus> {
+  return httpJson<InstagramAuthStatus>("/api/instagram/auth");
+}
+
+export async function setInstagramAuth(payload: {
+  source: string;
+  file_path?: string;
+  cookie_content?: string;
+}): Promise<InstagramAuthStatus> {
+  return httpJson<InstagramAuthStatus>("/api/instagram/auth", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clearInstagramAuth(): Promise<InstagramAuthStatus> {
+  return httpJson<InstagramAuthStatus>("/api/instagram/auth", {
+    method: "DELETE",
+  });
 }
 
 export async function getSettings(): Promise<AppSettings> {

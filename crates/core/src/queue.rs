@@ -16,10 +16,10 @@ use crate::detector::{derive_authoritative_source, sanitize_filename};
 use crate::estimator::{
     estimate_storage_requirements, inspect_volume, min_free_reserve_bytes, temp_quota_max_bytes,
 };
-use crate::instagram::download_instagram_staged;
+use crate::instagram::{download_instagram_retry_items_staged, download_instagram_staged};
 use crate::models::{
     BatchDownloadOutcome, DeliveryMode, DownloadRequest, HistoryEntry, InputKind, InspectResult,
-    JobEvent, JobFile, JobRecord, JobStatus, PlaylistItem,
+    JobEvent, JobFile, JobRecord, JobStatus, PlaylistItem, SocialMediaItem,
 };
 use crate::path_guard::{
     is_symlink_or_reparse, resolve_output_dir, resolve_platform_download_dir, RequestOrigin,
@@ -65,6 +65,7 @@ impl std::error::Error for QueueFullError {}
 struct PendingWork {
     job_id: String,
     req: DownloadRequest,
+    retry_social_items: Vec<SocialMediaItem>,
     dest_dir: PathBuf,
     staging_dir: PathBuf,
     estimated_peak_bytes: u64,
@@ -285,7 +286,88 @@ impl JobQueue {
 
     pub async fn enqueue_with_origin(
         &self,
+        req: DownloadRequest,
+        origin: RequestOrigin,
+    ) -> Result<JobRecord> {
+        self.enqueue_internal(req, Vec::new(), origin).await
+    }
+
+    /// Retry only the failed social media items from a completed partial Instagram carousel job.
+    pub async fn retry_failed_social_with_origin(
+        &self,
+        job_id: &str,
+        origin: RequestOrigin,
+    ) -> Result<JobRecord> {
+        let (title, url, source, media_type, format, delivery, output_dir, failed_items) = {
+            let st = self.state.lock().await;
+            let job = st
+                .jobs
+                .get(job_id)
+                .ok_or_else(|| anyhow::anyhow!("Download job '{job_id}' was not found"))?;
+            if job.source != InputKind::Instagram {
+                bail!("Partial-item retry is currently supported for Instagram jobs only");
+            }
+            if job.failed_social_items.is_empty() {
+                bail!("This job has no failed media items to retry");
+            }
+            (
+                job.title.clone(),
+                job.url.clone(),
+                job.source,
+                job.media_type,
+                job.format.clone(),
+                job.delivery,
+                job.output_dir.clone(),
+                job.failed_social_items.clone(),
+            )
+        };
+
+        let settings = self.store.get_settings()?;
+        let base_override = if delivery == DeliveryMode::SaveToPc && !output_dir.is_empty() {
+            let dir_path = PathBuf::from(&output_dir);
+            let stripped = if settings.organize_by_platform
+                && dir_path.file_name().and_then(|s| s.to_str()) == Some("Instagram")
+            {
+                dir_path.parent().map(Path::to_path_buf)
+            } else {
+                Some(dir_path)
+            };
+            stripped.map(|p| p.to_string_lossy().to_string())
+        } else {
+            None
+        };
+
+        let est_sum: u64 = failed_items.iter().filter_map(|i| i.estimated_bytes).sum();
+
+        let retry_title = if title.ends_with("(Retry Failed)") {
+            title
+        } else {
+            format!("{title} (Retry Failed)")
+        };
+
+        let req = DownloadRequest {
+            url,
+            title: Some(retry_title),
+            source,
+            media_type,
+            format,
+            quality: None,
+            playlist_indices: Vec::new(),
+            playlist_title: None,
+            playlist_items: Vec::new(),
+            delivery,
+            output_dir: base_override,
+            estimated_media_bytes: (est_sum > 0).then_some(est_sum),
+            size_confidence: None,
+        };
+
+        self.enqueue_internal(req, failed_items, origin).await
+    }
+
+    async fn enqueue_internal(
+        &self,
         mut req: DownloadRequest,
+        retry_social_items: Vec<SocialMediaItem>,
         origin: RequestOrigin,
     ) -> Result<JobRecord> {
         // Validate URL and derive platform server-side; reject client platform spoofing.
@@ -453,6 +535,7 @@ impl JobQueue {
             size_confidence: Some(estimate.confidence),
             isolation_tier: Some(active_isolation_tier),
             cleanup_verified: None,
+            failed_social_items: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -463,6 +546,7 @@ impl JobQueue {
         st.pending.push_back(PendingWork {
             job_id,
             req,
+            retry_social_items,
             dest_dir: final_dest_dir,
             staging_dir,
             estimated_peak_bytes: estimate.peak_staging_bytes,
@@ -627,6 +711,7 @@ impl JobQueue {
         let PendingWork {
             job_id,
             req,
+            retry_social_items,
             dest_dir,
             staging_dir,
             estimated_peak_bytes,
@@ -742,6 +827,7 @@ impl JobQueue {
             .execute_download(
                 &job_id,
                 &req,
+                &retry_social_items,
                 &dest_dir,
                 &staging_dir,
                 &settings,
@@ -893,6 +979,14 @@ impl JobQueue {
 
                 let partial_msg = if outcome.failed_items.is_empty() {
                     None
+                } else if req.source == InputKind::Instagram {
+                    let ok_n = outcome.files.len();
+                    let tot_n = outcome.total_items;
+                    let fail_n = outcome.failed_items.len();
+                    Some(format!(
+                        "{ok_n} of {tot_n} media items downloaded successfully. {fail_n} item{} failed.",
+                        if fail_n == 1 { "" } else { "s" }
+                    ))
                 } else {
                     Some(format!(
                         "Completed {} of {}, {} failed",
@@ -906,6 +1000,7 @@ impl JobQueue {
                 } else {
                     Some(outcome.failed_items.join("; "))
                 };
+                let failed_social_items = outcome.failed_media_items;
 
                 self.update_job(&job_id, |j| {
                     j.status = JobStatus::Completed;
@@ -928,6 +1023,7 @@ impl JobQueue {
                     j.files = job_files;
                     j.download_file_name = dl_name;
                     j.error = partial_err;
+                    j.failed_social_items = failed_social_items;
                     j.cleanup_verified = Some(req.delivery == DeliveryMode::SaveToPc);
                     j.message = Some(partial_msg.unwrap_or_else(|| match req.delivery {
                         DeliveryMode::SaveToPc => "Saved to Downloads".into(),
@@ -987,6 +1083,7 @@ impl JobQueue {
         &self,
         job_id: &str,
         req: &DownloadRequest,
+        retry_social_items: &[SocialMediaItem],
         dest_dir: &Path,
         staging_dir: &Path,
         settings: &crate::models::AppSettings,
@@ -1073,33 +1170,67 @@ impl JobQueue {
                 .await
             }
             InputKind::Instagram => {
-                download_instagram_staged(
-                    &req.url,
-                    dest_dir,
-                    Some(staging_dir),
-                    settings,
-                    cancel_rx,
-                    shutdown_rx,
-                    move |p| {
-                        let q = queue_ref.clone();
-                        let id = jid.clone();
-                        rt.spawn(async move {
-                            q.update_active_progress(&id, |j| {
-                                j.progress_percent = p.percent.min(99.9);
-                                j.downloaded_bytes = p.downloaded_bytes;
-                                j.total_bytes = p.total_bytes;
-                                j.remaining_bytes = p.remaining_bytes;
-                                j.stream_phase = Some(p.stream_phase);
-                                j.speed = p.speed;
-                                j.eta = p.eta;
-                                j.message =
-                                    Some(format!("Downloading Instagram ({:.0}%)...", p.percent));
-                            })
-                            .await;
-                        });
-                    },
-                )
-                .await
+                if !retry_social_items.is_empty() {
+                    download_instagram_retry_items_staged(
+                        retry_social_items,
+                        dest_dir,
+                        Some(staging_dir),
+                        settings,
+                        cancel_rx,
+                        shutdown_rx,
+                        move |p| {
+                            let q = queue_ref.clone();
+                            let id = jid.clone();
+                            rt.spawn(async move {
+                                q.update_active_progress(&id, |j| {
+                                    j.progress_percent = p.percent.min(99.9);
+                                    j.downloaded_bytes = p.downloaded_bytes;
+                                    j.total_bytes = p.total_bytes;
+                                    j.remaining_bytes = p.remaining_bytes;
+                                    j.stream_phase = Some(p.stream_phase);
+                                    j.speed = p.speed;
+                                    j.eta = p.eta;
+                                    j.message = Some(format!(
+                                        "Retrying failed Instagram items ({:.0}%)...",
+                                        p.percent
+                                    ));
+                                })
+                                .await;
+                            });
+                        },
+                    )
+                    .await
+                } else {
+                    download_instagram_staged(
+                        &req.url,
+                        dest_dir,
+                        Some(staging_dir),
+                        settings,
+                        cancel_rx,
+                        shutdown_rx,
+                        move |p| {
+                            let q = queue_ref.clone();
+                            let id = jid.clone();
+                            rt.spawn(async move {
+                                q.update_active_progress(&id, |j| {
+                                    j.progress_percent = p.percent.min(99.9);
+                                    j.downloaded_bytes = p.downloaded_bytes;
+                                    j.total_bytes = p.total_bytes;
+                                    j.remaining_bytes = p.remaining_bytes;
+                                    j.stream_phase = Some(p.stream_phase);
+                                    j.speed = p.speed;
+                                    j.eta = p.eta;
+                                    j.message = Some(format!(
+                                        "Downloading Instagram ({:.0}%)...",
+                                        p.percent
+                                    ));
+                                })
+                                .await;
+                            });
+                        },
+                    )
+                    .await
+                }
             }
             InputKind::Twitter => {
                 download_twitter_staged(
@@ -1181,6 +1312,7 @@ impl JobQueue {
                     files: vec![path],
                     total_items: 1,
                     failed_items: Vec::new(),
+                    failed_media_items: Vec::new(),
                 })
             }
         }
@@ -1525,6 +1657,103 @@ mod tests {
 
         let _ = queue.cancel_job(&j1.id).await;
         let _ = queue.cancel_job(&j3.id).await;
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[tokio::test]
+    async fn test_retry_failed_social_enqueues_only_failed_items() {
+        let base = std::env::temp_dir().join(format!("protube_q_retry_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::open(&base.join("db.sqlite")).unwrap();
+        store
+            .save_settings(AppSettings {
+                output_dir: base.to_string_lossy().to_string(),
+                max_concurrent_jobs: 1,
+                ..AppSettings::default()
+            })
+            .unwrap();
+        let cleanup = CleanupManager::with_limits(
+            Some(base.join("temp")),
+            Duration::from_secs(60),
+            50 * 1024 * 1024,
+        );
+        let (_stx, srx) = watch::channel(false);
+        let queue = JobQueue::new(store, cleanup, srx);
+
+        // Missing or empty-failed-items job must be rejected clearly
+        assert!(queue
+            .retry_failed_social_with_origin("nonexistent", RequestOrigin::Local)
+            .await
+            .is_err());
+
+        // Inject a completed partial Instagram job directly into scheduler state
+        let failed_item = SocialMediaItem {
+            index: 2,
+            kind: "photo".into(),
+            url: "https://scontent.cdninstagram.com/item2.jpg".into(),
+            filename: "ig_ABC_00002.jpg".into(),
+            thumbnail: None,
+            estimated_bytes: Some(2048),
+            http_headers: Vec::new(),
+        };
+        let parent_id = "parentig0001".to_string();
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut st = queue.state.lock().await;
+            st.jobs.insert(
+                parent_id.clone(),
+                JobRecord {
+                    id: parent_id.clone(),
+                    title: "IG Carousel".into(),
+                    url: "https://www.instagram.com/p/ABC12345/".into(),
+                    source: InputKind::Instagram,
+                    media_type: DownloadMediaType::Video,
+                    format: "best".into(),
+                    delivery: DeliveryMode::SaveToPc,
+                    status: JobStatus::Completed,
+                    progress_percent: 100.0,
+                    downloaded_bytes: Some(4096),
+                    total_bytes: Some(4096),
+                    remaining_bytes: Some(0),
+                    stream_phase: Some("Playlist 1/2".into()),
+                    speed: None,
+                    eta: None,
+                    item_current: Some(1),
+                    item_total: Some(2),
+                    queue_position: None,
+                    message: Some(
+                        "1 of 2 media items downloaded successfully. 1 item failed.".into(),
+                    ),
+                    output_dir: base.join("Instagram").to_string_lossy().to_string(),
+                    files: vec![],
+                    download_file_name: None,
+                    error: Some("ig_ABC_00002.jpg: HTTP 503".into()),
+                    estimated_peak_bytes: Some(4096),
+                    size_confidence: Some(crate::models::SizeConfidence::Estimated),
+                    isolation_tier: Some(crate::models::IsolationTier::StrictOs),
+                    cleanup_verified: Some(true),
+                    failed_social_items: vec![failed_item.clone()],
+                    created_at: now.clone(),
+                    updated_at: now,
+                },
+            );
+        }
+
+        let retry_rec = queue
+            .retry_failed_social_with_origin(&parent_id, RequestOrigin::Local)
+            .await
+            .expect("retry enqueue should succeed");
+        assert_eq!(retry_rec.source, InputKind::Instagram);
+        assert!(retry_rec.title.contains("Retry Failed"));
+        assert!(!retry_rec.output_dir.ends_with("Instagram/Instagram"));
+        {
+            let st = queue.state.lock().await;
+            let pending = st.pending.back().expect("pending retry work");
+            assert_eq!(pending.retry_social_items.len(), 1);
+            assert_eq!(pending.retry_social_items[0].filename, "ig_ABC_00002.jpg");
+        }
+
+        let _ = queue.cancel_job(&retry_rec.id).await;
         std::fs::remove_dir_all(&base).ok();
     }
 }

@@ -1,5 +1,5 @@
 import { displayPath } from "../utils/format";
-import { Download, Laptop, Smartphone, X } from "lucide-react";
+import { Download, Laptop, RotateCcw, Smartphone, X } from "lucide-react";
 import { getJobDownloadUrl } from "../api/transport";
 import type { JobRecord } from "../types";
 import { formatBytes, sourceLabel, statusColor } from "../utils/format";
@@ -7,9 +7,10 @@ import { formatBytes, sourceLabel, statusColor } from "../utils/format";
 interface Props {
   jobs: JobRecord[];
   onCancel: (id: string) => void;
+  onRetry?: (id: string) => void;
 }
 
-export function QueuePanel({ jobs, onCancel }: Props) {
+export function QueuePanel({ jobs, onCancel, onRetry }: Props) {
   if (jobs.length === 0) {
     return (
       <div className="studio-panel p-10 text-center text-zinc-400 text-sm">
@@ -82,6 +83,21 @@ export function QueuePanel({ jobs, onCancel }: Props) {
                 )}
 
                 {job.status === "completed" &&
+                  job.source === "instagram" &&
+                  job.failed_social_items &&
+                  job.failed_social_items.length > 0 &&
+                  onRetry && (
+                    <button
+                      type="button"
+                      onClick={() => onRetry(job.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Retry Failed ({job.failed_social_items.length})
+                    </button>
+                  )}
+
+                {job.status === "completed" &&
                   job.delivery === "send_to_device" && (
                     <a
                       href={getJobDownloadUrl(job.id)}
@@ -148,6 +164,12 @@ export function QueuePanel({ jobs, onCancel }: Props) {
 
             {job.error && (
               <p className="text-xs text-rose-400 break-words">{job.error}</p>
+            )}
+
+            {job.failed_social_items && job.failed_social_items.length > 0 && (
+              <p className="text-[11px] text-amber-300/90 break-words">
+                Failed items: {job.failed_social_items.map((it) => it.filename).join(", ")}
+              </p>
             )}
           </div>
         );

@@ -328,6 +328,109 @@ pub async fn fetch_validated_media_response(raw_url: &str) -> Result<reqwest::Re
     .await
 }
 
+/// Perform a GET request for Instagram URLs with Sec-Fetch navigation headers, validating
+/// every redirect hop against `is_allowed_host` (enforcing HTTPS and SSRF/DNS checks) and
+/// returning the final URL + HTTP response.
+pub async fn fetch_validated_instagram_navigation(
+    raw_url: &str,
+    allow_loopback_for_test: bool,
+) -> Result<(Url, reqwest::Response)> {
+    use crate::detector::is_instagram_host;
+    use reqwest::header::HeaderValue;
+
+    let mut current = raw_url.to_string();
+    let mut headers = HeaderMap::new();
+    headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("empty"));
+    headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("navigate"));
+    headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let (parsed, host, addrs) = if allow_loopback_for_test {
+            let parsed = validate_http_url_syntax_allow_loopback(&current)?;
+            let host = normalize_host(parsed.host_str().context("Missing host")?);
+            let port = parsed.port_or_known_default().context("Missing port")?;
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host(format!("{host}:{port}"))
+                .await?
+                .collect();
+            (parsed, host, resolved)
+        } else {
+            let (parsed, host, addrs) = resolve_and_validate_url(&current).await?;
+            if !parsed.scheme().eq_ignore_ascii_case("https") {
+                bail!("Instagram share resolution refused non-HTTPS URL");
+            }
+            if !is_instagram_host(&host) {
+                bail!("Refused redirect off Instagram domain to unsupported host '{host}'");
+            }
+            (parsed, host, addrs)
+        };
+
+        let client = build_pinned_client(&host, &addrs, ClientKind::Metadata)?;
+        let resp = client
+            .get(parsed.as_str())
+            .headers(headers.clone())
+            .send()
+            .await?;
+
+        if matches!(
+            resp.status(),
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .context("Instagram share redirect missing Location header")?;
+            let next_url = parsed
+                .join(loc)
+                .with_context(|| format!("Invalid redirect URL '{loc}'"))?;
+            if !allow_loopback_for_test {
+                let next_host = normalize_host(next_url.host_str().unwrap_or(""));
+                if !next_url.scheme().eq_ignore_ascii_case("https") {
+                    bail!("Instagram share redirect attempted HTTPS downgrade");
+                }
+                if !is_instagram_host(&next_host) {
+                    bail!("Refused Instagram redirect to untrusted external host '{next_host}'");
+                }
+            }
+            strip_sensitive_headers_for_redirect(&mut headers, &parsed, &next_url);
+            current = next_url.to_string();
+            if crate::detector::extract_instagram_post_parts(&current).is_some()
+                || crate::detector::classify_deferred_instagram_url(&next_url).is_some()
+            {
+                let _ =
+                    resolve_and_validate_url_or_loopback(&current, allow_loopback_for_test).await?;
+                return Ok((next_url, resp));
+            }
+            continue;
+        }
+
+        return Ok((parsed, resp));
+    }
+
+    bail!("Exceeded maximum Instagram share redirect hops ({MAX_REDIRECTS})")
+}
+
+async fn resolve_and_validate_url_or_loopback(
+    current: &str,
+    allow_loopback_for_test: bool,
+) -> Result<(Url, String, Vec<SocketAddr>)> {
+    if allow_loopback_for_test {
+        let parsed = validate_http_url_syntax_allow_loopback(current)?;
+        let host = normalize_host(parsed.host_str().context("Missing host")?);
+        let port = parsed.port_or_known_default().context("Missing port")?;
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host(format!("{host}:{port}"))
+            .await?
+            .collect();
+        Ok((parsed, host, resolved))
+    } else {
+        resolve_and_validate_url(current).await
+    }
+}
+
 pub async fn fetch_validated_json(raw_url: &str) -> Result<Value> {
     let resp = fetch_validated_response(raw_url).await?;
     if !resp.status().is_success() {

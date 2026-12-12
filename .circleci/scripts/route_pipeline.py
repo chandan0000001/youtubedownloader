@@ -71,6 +71,8 @@ WINDOWS_SENSITIVE_PATHS = {
     "build.ps1",
     "uninstall.sh",
     "crates/core/src/dependencies.rs",
+    "crates/core/src/gallerydl.rs",
+    "crates/core/src/instagram.rs",
     "crates/core/src/ytdlp.rs",
     "crates/protube/src/cli.rs",
     "crates/protube/src/setup.rs",

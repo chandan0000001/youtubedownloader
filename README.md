@@ -2,7 +2,7 @@
 
 > Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — precompiled releases for **Linux (`x86_64`)** and **Windows (`x86_64`)**, with developer source-build support on compatible Unix/macOS hosts.
 >
-> **Latest published release:** `v0.1.5` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) · **Release candidate in branch:** `v0.1.6` ([v0.1.6 candidate notes](docs/RELEASE_NOTES_v0.1.6.md))
+> **Latest published release:** `v0.1.6` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) · [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md)
 
 ## Download studio
 
@@ -66,9 +66,9 @@ Normal users do **not** need Rust, Cargo, Node.js, CMake, or Visual Studio Build
 Download, inspect, and run the assistant as your normal user:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.5   # or v0.1.6 once released
+bash install.sh --version v0.1.6
 ```
 
 - Detects Linux OS/arch, distribution (`/etc/os-release`), and existing installation, then delegates interactive/auto dependency setup to staged `protube setup` (`pacman`, `apt-get`, `dnf`, `zypper`, plus `pipx` when needed for `gallery-dl`).
@@ -79,9 +79,9 @@ bash install.sh --version v0.1.5   # or v0.1.6 once released
 Download, inspect, and run as your normal user:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.5   # or v0.1.6 once released
+.\install.ps1 -Version v0.1.6
 ```
 
 - Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`, then launches `protube.exe setup` (`WinGet` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`) with automatic Registry/session `PATH` refresh.
@@ -144,7 +144,7 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 
 ---
 
-## Known Security & Resource Limitations (`v0.1.5` / `v0.1.6` RC)
+## Known Security & Resource Limitations (`v0.1.6`)
 
 - **Soft Storage Quotas:** Cross-process SQLite leases and ~400 ms directory polling bound active storage consumption and abort over-limit transfers, rather than enforcing OS kernel block quotas (`cgroups`/`setrlimit`); fast bursts may briefly overshoot before process termination completes.
 - **Windows vs. Linux Isolation:** On supported Linux hosts, `StrictOs` confines `yt-dlp` via `CLONE_NEWUSER | CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF proxy bridge, while `ffmpeg` runs airgapped. On Windows (`ProxyCompatibility`), Job Objects manage process trees alongside proxy flags/env vars, which is not equivalent to OS-enforced network namespace isolation.
@@ -157,7 +157,7 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 - **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)**
 - **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**
 - **[Changelog](CHANGELOG.md)**
-- **Release Notes:** [v0.1.6 (RC)](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
+- **Release Notes:** [v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
 
 ---
 

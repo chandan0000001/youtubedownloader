@@ -1,6 +1,6 @@
-# ProTube v0.1.6 — Instagram Media Engine, `gallery-dl` Integration & Dynamic Ports (Release Candidate)
+# ProTube v0.1.6 — Instagram Media Engine, `gallery-dl` Integration & Dynamic Ports
 
-> **Status:** Release candidate (`feature/instagram-media-engine`), pending final CircleCI validation and explicit release approval. The latest published stable release remains `v0.1.5` until `v0.1.6` is merged and published.
+> **Status:** Published on 2026-12-12. [Permanent v0.1.6](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6) and [rolling latest](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest) use commit `56ada504c761badd17d66706a63ac49bdd1be202e4728640c8d9b985a85e02f2`.
 
 ProTube `v0.1.6` introduces a dedicated hybrid Instagram extraction engine, canonical `/share/` link resolution, sandboxed external `gallery-dl` support, automatic full-carousel downloads with partial-failure retry, isolated response-based Instagram authentication, `gallery-dl >= 1.32.20` lifecycle management inside the `v0.1.5` dependency assistant, and dynamic port selection with per-port/per-instance session isolation.
 
@@ -30,5 +30,18 @@ ProTube `v0.1.6` introduces a dedicated hybrid Instagram extraction engine, cano
 
 ## Verification Scope & Limitations
 
-- Live verification on the host covers public `/share/` canonical resolution (`https://www.instagram.com/share/GmTlUB_wr`), full public multi-image carousel extraction (`Dgu0wankfmF` 12 items with `?img_index=1` and `DgsAkxKGMsf` 7 items), and public Reel HD download (`Dg1radxBcBj`), alongside sandboxed Rust/React/Python suites (mocked `gallery-dl` JSON, Netscape cookies, expired/invalid cookie rejection, HTTP LAN `403` guards, partial carousel failure & retry).
+- Pre-release live verification on the host covers public `/share/` canonical resolution (`https://www.instagram.com/share/GmTlUB_wr`), full public multi-image carousel extraction (`Dgu0wankfmF` 12 items with `?img_index=1` and `DgsAkxKGMsf` 7 items), and public Reel HD download (`Dg1radxBcBj`), alongside sandboxed Rust/React/Python suites (mocked `gallery-dl` JSON, Netscape cookies, expired/invalid cookie rejection, HTTP LAN `403` guards, partial carousel failure & retry).
 - Instagram posts where Meta explicitly gates anonymous access (`if_not_gated_logged_out: null` + `/api/v1/media/.../info/` `401 Unauthorized`) cannot be extracted anonymously without a user-configured Instagram session in `Settings -> Instagram Auth`.
+
+## Release Verification
+
+- [Validate-only pipeline #53](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/53): tests, Linux and Windows builds, and artifact verification passed for the exact feature commit.
+- [Production pipeline #54](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/54): main used that same commit; tests, both builds, verification and publishing passed.
+- [Tag promotion pipeline #56](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/56): verified artifact reuse and publishing passed without recompilation.
+
+| Binary | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Linux x86_64 | 27,991,880 | `59f2291142348e8276ad7c846cf113c1a8ffcff5d91d0189783cf258d399187a` |
+| Windows x86_64 | 20,670,464 | `870cc5707411a417c63c928ace0d7636c485a9cf3f1d2229a2b76d1980aa77e9` |
+
+Downloaded Linux binaries passed version/build-identity/help smoke checks. The published v0.1.5 Linux executable discovered v0.1.6 through live GitHub update lookup in an isolated test profile. Windows CI passed; interactive Windows 11 installation and real Instagram account sessions were not rerun during publication. No new macOS or ARM binary support is claimed.

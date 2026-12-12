@@ -17,7 +17,7 @@ The installers automatically detect your OS, CPU architecture, Linux package man
 
 ## 2. Recommended: Precompiled Binary Installation
 
-> **Release Integrity & Setup Handoff:** `install.sh` and `install.ps1` verify the published GitHub release asset (currently published [`v0.1.5`](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.5) or rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest); `v0.1.6` pending release publication) against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`).
+> **Release Integrity & Setup Handoff:** `install.sh` and `install.ps1` verify the published GitHub release asset (published [`v0.1.6`](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6) or rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`).
 
 Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the same GitHub Release and provide integrity/corruption verification rather than independent cryptographic publisher signatures.
 
@@ -26,12 +26,12 @@ Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the sam
 Run as your normal user (Python 3 is used only by the installer script for HTTPS, JSON, and SHA-256 verification; do **not** run the whole script as root):
 
 ```bash
-curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.5
+bash install.sh --version v0.1.6
 ```
 
-- Pass `--auto` (`bash install.sh --auto --version v0.1.5`) to consent directly to installing missing requirements via `protube setup --auto`. Supported adapters: **Arch/derivatives (`pacman`), Fedora (`dnf`), Ubuntu/Debian (`apt-get`), openSUSE (`zypper`), and macOS `Homebrew` (source builds only)**; `sudo` is requested only for privileged system packages and skipped/denied cleanly in non-interactive sessions.
+- Pass `--auto` (`bash install.sh --auto --version v0.1.6`) to consent directly to installing missing requirements via `protube setup --auto`. Supported adapters: **Arch/derivatives (`pacman`), Fedora (`dnf`), Ubuntu/Debian (`apt-get`), openSUSE (`zypper`), and macOS `Homebrew` (source builds only)**; `sudo` is requested only for privileged system packages and skipped/denied cleanly in non-interactive sessions.
 - Installs atomically into `~/.local/bin/protube` via a same-filesystem temporary file so any working binary stays intact if verification or replacement fails.
 - If `~/.local/bin` is not already on `PATH`, the installer prints the exact `PATH` line to add to your shell profile.
 
@@ -40,12 +40,12 @@ bash install.sh --version v0.1.5
 Run PowerShell as your normal user:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/main/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.5
+.\install.ps1 -Version v0.1.6
 ```
 
-- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.5`) to run `protube.exe setup --auto` via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
+- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.6`) to run `protube.exe setup --auto` via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
 - **Windows PATH refresh:** After WinGet installs packages, `protube setup` reads `HKLM` and `HKCU` `Path` entries from the Windows Registry (plus `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%USERPROFILE%\.deno\bin`, and `%USERPROFILE%\.local\bin`) and refreshes the current process `PATH` automatically before rechecking dependencies—no terminal restart or reboot required.
 - Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and appends `%LOCALAPPDATA%\ProTube\bin` once to User `Path`. If a previous `protube.exe` process is running during an upgrade, the old binary is moved to `.protube-backup-*.old` until the process exits.
 
@@ -177,6 +177,13 @@ From an existing git clone: `git pull --ff-only origin main` then re-run `bash b
 
 ---
 
-## 7. Release Verification Status (`v0.1.5` published; `v0.1.6` candidate)
+## 7. Release Verification Status (`v0.1.6` published)
 
-Published `v0.1.5` passed CircleCI `ci-tests`, `build-linux`, `build-windows`, `verify-artifacts`, `windows-compat` (`win-setup`), and live Arch Linux binary smoke checks. The `v0.1.6` Instagram media engine candidate on `feature/instagram-media-engine` adds unit/integration coverage for `/share/` canonical resolution, `gallery-dl` sandboxed JSON parsing, carousel order/retry, isolated cookie management, and `gallery-dl` dependency integration while remaining subject to final CircleCI validation and explicit release approval before merging into `main`.
+Published `v0.1.6` uses the exact validated commit `56ada504c761badd17d66706a63ac49bdd1be202e4728640c8d9b985a85e02f2`.
+[Validation pipeline #53](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/53) passed before main was fast-forwarded to that commit.
+[Production pipeline #54](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/54) passed tests, Linux and Windows builds, artifact verification and publishing.
+[Tag promotion #56](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/56) reused the verified production artifacts without recompilation.
+
+Linux `--version`, `--build-info` and `--help` smoke checks passed against the downloaded releases. The published v0.1.5 Linux executable discovered v0.1.6 through its live check-only updater using disposable configuration/data/cache directories. Both binary hashes match the production metadata, checksums and manifests.
+
+Interactive Windows 11 installation, real Windows Instagram login and native macOS were not rerun during this release publication. Windows release CI passed; native macOS remains unverified and has no precompiled asset. Auth-gated Instagram content still requires a valid user-provided session as documented.

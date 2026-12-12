@@ -14,13 +14,13 @@ export type Release = {
 };
 export const fallback: Release = {
   version: "v0.1.6",
-  published_at: "2026-12-12T00:00:00Z",
+  published_at: "2026-12-12T16:29:04Z",
   html_url: REPO + "/releases/tag/v0.1.6",
   body: stableReleaseNotes,
   assets: [
-    ["protube-linux-x86_64", 27029960],
-    ["protube-windows-x86_64.exe", 19627008],
-    ["release-manifest.json", 2230],
+    ["protube-linux-x86_64", 27991880],
+    ["protube-windows-x86_64.exe", 20670464],
+    ["release-manifest.json", 2978],
     ["SHA256SUMS.txt", 180],
   ].map(([name, size]) => ({
     name: String(name),

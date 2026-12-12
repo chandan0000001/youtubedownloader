@@ -1,6 +1,6 @@
 # ProTube Architecture, Security & Usage Guide
 
-**Candidate Version:** `v0.1.6` (Published stable: `v0.1.5`) · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
+**Published Version:** `v0.1.6` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
 
 ---
 
@@ -21,7 +21,7 @@ youtubedownloader/
 │   ├── RELEASE_NOTES_v0.1.3.md # Historical v0.1.3 sandbox & storage notes
 │   ├── RELEASE_NOTES_v0.1.4.md # Historical v0.1.4 progress UI, installer & updater notes
 │   ├── RELEASE_NOTES_v0.1.5.md # Historical v0.1.5 unified dependency manager & setup notes
-│   └── RELEASE_NOTES_v0.1.6.md # v0.1.6 hybrid Instagram engine & gallery-dl candidate notes
+│   └── RELEASE_NOTES_v0.1.6.md # v0.1.6 hybrid Instagram engine, gallery-dl & dynamic-port release notes
 ├── crates/
 │   ├── core/ (`protube-core`)
 │   │   └── src/
@@ -166,7 +166,7 @@ sequenceDiagram
 
 ---
 
-## 6. Documented Security & Resource Limitations (`v0.1.5` / `v0.1.6` RC)
+## 6. Documented Security & Resource Limitations (`v0.1.6`)
 
 - **Temporary Storage Quotas (`cleanup.rs`, `storage_coord.rs`, `queue.rs`):** Capacity enforcement uses cross-process SQLite leases, host disk-reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400 ms staging-directory polling to cancel over-budget downloads, rather than OS kernel block quotas (`cgroups` / `setrlimit`). Fast subprocess bursts can overshoot temporarily between scans before termination completes.
 - **Subprocess Network Isolation (`sandbox.rs`, `net_guard.rs`, `ytdlp.rs`):** Strong OS network namespace isolation (`StrictOs`) applies to Linux hosts with unprivileged user namespaces and Landlock ABI. On Windows (`ProxyCompatibility`) or when running under `BestEffort` compatibility fallback or `PROTUBE_DISABLE_YTDLP_PROXY=1`, external subprocesses are not kernel-confined to the proxy and can bypass application proxy variables.

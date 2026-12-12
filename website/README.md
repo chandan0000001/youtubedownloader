@@ -1,6 +1,6 @@
 # ProTube official website
 
-Standalone React 19 / TypeScript / Vite website for the ProTube **v0.1.6** application. This is a product, installation and documentation site. It does not run media downloads and has no backend, accounts, telemetry, analytics or tracking cookies.
+Standalone React 19 / TypeScript / Vite website for the published ProTube **v0.1.6** application. This is a product, installation and documentation site. It does not run media downloads and has no backend, accounts, telemetry, analytics or tracking cookies.
 
 Everything here builds separately. It does not use Cargo, replace `../ui`, or participate in the application's embedded frontend or release pipeline. The private website package version is independent of ProTube's application version.
 
@@ -211,3 +211,13 @@ the QR points to the same recipient. Wallet addresses are public configuration
 in `src/support.ts`; no payment API, tracking SDK, wallet connection, private
 key or transaction handling is added. Support does not introduce a new software
 license; the existing licensing caveat remains accurate.
+
+## Published v0.1.6 snapshot
+
+The release fallback uses the verified permanent GitHub release date, actual
+asset sizes and exact published notes. Binaries were built from
+`56ada504c761badd17d66706a63ac49bdd1be202e4728640c8d9b985a85e02f2`, validated in CircleCI #53,
+published by production #54 and reused by tag promotion #56. The website remains
+independent of Cargo and the embedded application UI; synchronizing its release
+snapshot does not rebuild application binaries. The separate documentation/site
+commit uses `[skip ci]`, and existing website/docs path routing remains intact.

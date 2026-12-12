@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -19,11 +20,16 @@ use crate::gallerydl::{
 };
 use crate::models::{AppSettings, BatchDownloadOutcome, InputKind, InspectResult, SocialMediaItem};
 use crate::net_guard::{
-    default_max_metadata_bytes, fetch_validated_instagram_navigation, fetch_validated_text,
-    normalize_host, read_bounded_response_bytes, resolve_and_validate_url,
+    default_max_metadata_bytes, fetch_validated_instagram_document_text,
+    fetch_validated_instagram_navigation, fetch_validated_text, normalize_host,
+    read_bounded_response_bytes, resolve_and_validate_url,
 };
 use crate::path_guard::ensure_directory_ready;
 use crate::ytdlp::{run_ytdlp_download_sandboxed, run_ytdlp_json_sandboxed, YtDlpProgress};
+
+static DATA_SJS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<script\b[^>]*\bdata-sjs\b[^>]*>(\{.+?\})</script>"#).expect("valid regex")
+});
 
 static GQL_JSON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"window\.__additionalDataLoaded\([^,]+,\s*(\{.*?\})\);"#).expect("valid regex")
@@ -119,8 +125,13 @@ pub struct InstagramInspectDetails {
 #[derive(Debug, Clone)]
 struct NativeExtractResult {
     items: Vec<SocialMediaItem>,
+    title: Option<String>,
+    author: Option<String>,
     incomplete_carousel: bool,
     saw_missing_video: bool,
+    requires_dash_ytdlp: bool,
+    auth_gated: bool,
+    known_image_post: bool,
 }
 
 fn extract_canonical_from_html(html: &str) -> Option<String> {
@@ -253,40 +264,68 @@ pub async fn inspect_instagram_detailed(
         }
     };
 
-    // 1. Primary path: Native Rust embed/GraphQL extractor (anonymous public content)
-    let native = extract_via_embed(&target.shortcode, &target.post_kind)
-        .await
-        .ok();
+    // 1. Primary path: Native Rust anonymous page data-sjs / embed extractor
+    let page_res = extract_via_page_data_sjs(
+        &target.canonical_url,
+        &target.shortcode,
+        &target.post_kind,
+        false,
+    )
+    .await;
+    let page_auth_err = matches!(
+        &page_res,
+        Err(e)
+            if matches!(
+                classify_instagram_error(&e.to_string()),
+                InstagramFailureKind::AuthenticationRequired | InstagramFailureKind::SessionExpired
+            )
+    );
+    let mut native = page_res.ok();
+    let page_complete = native
+        .as_ref()
+        .is_some_and(|n| is_native_complete(n, &target));
+    if !page_complete {
+        if let Ok(embed_res) = extract_via_embed(&target.shortcode, &target.post_kind).await {
+            let prev_auth = page_auth_err || native.as_ref().is_some_and(|n| n.auth_gated);
+            if is_native_complete(&embed_res, &target) || native.is_none() {
+                native = Some(NativeExtractResult {
+                    auth_gated: embed_res.auth_gated || prev_auth,
+                    ..embed_res
+                });
+            }
+        }
+    }
 
-    let native_complete = native.as_ref().is_some_and(|n| {
-        !n.items.is_empty()
-            && !n.incomplete_carousel
-            && !n.saw_missing_video
-            && !(is_reel_kind(&target.post_kind) && n.items.iter().all(|i| i.kind == "photo"))
-    });
-
-    if native_complete {
-        let items = native.expect("verified non-empty").items;
+    if let Some(n) = native.as_ref().filter(|n| is_native_complete(n, &target)) {
+        let items = n.items.clone();
         let thumb = pick_social_thumbnail(&items);
         let shortcode = target.shortcode.clone();
+        let title = n
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("Instagram {shortcode}"));
+        let author = n.author.clone();
+        let requires_page_dl =
+            n.requires_dash_ytdlp && items.len() == 1 && items[0].kind == "video";
         return Ok(InstagramInspectDetails {
             inspect: InspectResult::Social {
                 source: InputKind::Instagram,
                 url: target.canonical_url.clone(),
-                title: format!("Instagram {shortcode}"),
-                author: None,
+                title,
+                author,
                 thumbnail: thumb,
                 items,
                 authentication: Some("Not required".to_string()),
             },
             target,
             used_ytdlp_fallback: false,
-            requires_page_download: false,
+            requires_page_download: requires_page_dl,
         });
     }
 
     // 2. Controlled escalation: gallery-dl (--dump-json) with response-based auth retry
     let mut gdl_err: Option<anyhow::Error> = None;
+    let mut gdl_auth_rejected = false;
     if gallerydl_ready {
         match run_gallerydl_with_auth_retry(&target, settings).await {
             Ok((post, auth_label)) => {
@@ -310,8 +349,16 @@ pub async fn inspect_instagram_detailed(
             }
             Err(e) => {
                 let kind = classify_instagram_error(&e.to_string());
+                gdl_auth_rejected = matches!(
+                    kind,
+                    InstagramFailureKind::AuthenticationRequired
+                        | InstagramFailureKind::SessionExpired
+                        | InstagramFailureKind::PrivateContentDenied
+                        | InstagramFailureKind::AgeOrEligibilityRestricted
+                );
                 let allow_ytdlp_probe = matches!(kind, InstagramFailureKind::ExtractorFailure)
-                    || (!has_instagram_auth_configured(settings)
+                    || (is_reel_kind(&target.post_kind)
+                        && !has_instagram_auth_configured(settings)
                         && matches!(kind, InstagramFailureKind::AuthenticationRequired));
                 if !allow_ytdlp_probe {
                     return Err(e);
@@ -322,23 +369,43 @@ pub async fn inspect_instagram_detailed(
     }
 
     // 3. Controlled yt-dlp fallback for video/reel streams when gallery-dl is unavailable or returned extractor error
-    let ytdlp_allowed = !native.as_ref().is_some_and(|n| n.incomplete_carousel);
+    let blocked_by_incomplete = native.as_ref().is_some_and(|n| n.incomplete_carousel);
+    let known_image_only = native.as_ref().is_some_and(|n| n.known_image_post);
+    let auth_gated =
+        gdl_auth_rejected || page_auth_err || native.as_ref().is_some_and(|n| n.auth_gated);
+    let ytdlp_allowed = !blocked_by_incomplete && !known_image_only;
     if ytdlp_allowed {
         if let Ok(details) = inspect_via_ytdlp_fallback(&target, settings).await {
             return Ok(details);
         }
     }
 
+    if let Some(e) = gdl_err {
+        return Err(e);
+    }
+    if auth_gated {
+        bail!(
+            "{}",
+            InstagramFailureKind::AuthenticationRequired.format_user_error(
+                "Anonymous guest access gated",
+                has_instagram_auth_configured(settings)
+            )
+        );
+    }
     if !gallerydl_ready {
         bail!(
             "Instagram post/carousel extraction requires gallery-dl (>= 1.32.20), which is missing from PATH. Run `protube setup` or `protube --doctor` to install it."
         );
     }
-    if let Some(e) = gdl_err {
-        return Err(e);
-    }
 
     bail!("Instagram extraction returned no downloadable media items")
+}
+
+fn is_native_complete(n: &NativeExtractResult, target: &ResolvedInstagramTarget) -> bool {
+    !n.items.is_empty()
+        && !n.incomplete_carousel
+        && !n.saw_missing_video
+        && !(is_reel_kind(&target.post_kind) && n.items.iter().all(|i| i.kind == "photo"))
 }
 
 async fn try_gallerydl_extraction(
@@ -599,6 +666,121 @@ fn pick_social_thumbnail(items: &[SocialMediaItem]) -> Option<String> {
     })
 }
 
+async fn extract_via_page_data_sjs(
+    canonical_url: &str,
+    shortcode: &str,
+    kind: &str,
+    allow_loopback_for_test: bool,
+) -> Result<NativeExtractResult> {
+    let (_final_url, html) =
+        fetch_validated_instagram_document_text(canonical_url, allow_loopback_for_test).await?;
+    Ok(parse_page_data_sjs_for_items(&html, shortcode, kind))
+}
+
+fn find_xig_polaris_media(val: &Value) -> Option<&Value> {
+    match val {
+        Value::Object(map) => {
+            if let Some(v) = map.get("xig_polaris_media").filter(|v| v.is_object()) {
+                return Some(v);
+            }
+            for child in map.values() {
+                if let Some(found) = find_xig_polaris_media(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_xig_polaris_media),
+        _ => None,
+    }
+}
+
+fn parse_page_data_sjs_for_items(html: &str, shortcode: &str, kind: &str) -> NativeExtractResult {
+    for cap in DATA_SJS_RE.captures_iter(html) {
+        let Some(json_str) = cap.get(1).map(|m| m.as_str()) else {
+            continue;
+        };
+        if !json_str.contains("xig_polaris_media") {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(json_str) else {
+            continue;
+        };
+        let Some(xig) = find_xig_polaris_media(&val) else {
+            continue;
+        };
+
+        let product = &xig["if_not_gated_logged_out"];
+        if !product.is_object() {
+            return NativeExtractResult {
+                items: Vec::new(),
+                title: None,
+                author: None,
+                incomplete_carousel: false,
+                saw_missing_video: false,
+                requires_dash_ytdlp: false,
+                auth_gated: true,
+                known_image_post: false,
+            };
+        }
+
+        let author = product["user"]["username"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string);
+        let caption_title = product["caption"]["text"]
+            .as_str()
+            .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
+            .map(|l| l.trim().chars().take(80).collect::<String>());
+        let title = caption_title.or_else(|| author.as_ref().map(|a| format!("Post by @{a}")));
+
+        let mut items = Vec::new();
+        let (saw_missing_video, expected_count) =
+            parse_graphql_node(product, shortcode, &mut items);
+
+        let expected_hint = product["carousel_media_count"]
+            .as_u64()
+            .map(|n| n as usize)
+            .or(expected_count);
+        let is_carousel = product["carousel_media"].as_array().is_some()
+            || product["media_type"].as_i64() == Some(8);
+        let incomplete_carousel =
+            is_carousel && (items.is_empty() || expected_hint.is_some_and(|exp| items.len() < exp));
+        let requires_dash_ytdlp = !is_carousel
+            && items.len() == 1
+            && items[0].kind == "video"
+            && (product["is_dash_eligible"].as_bool().unwrap_or(false)
+                || product["video_dash_manifest"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()));
+        let known_image_post = !is_reel_kind(kind)
+            && ((product["media_type"].as_i64() == Some(1))
+                || (!items.is_empty() && items.iter().all(|i| i.kind == "photo")));
+
+        return NativeExtractResult {
+            items,
+            title,
+            author,
+            incomplete_carousel,
+            saw_missing_video,
+            requires_dash_ytdlp,
+            auth_gated: false,
+            known_image_post,
+        };
+    }
+
+    NativeExtractResult {
+        items: Vec::new(),
+        title: None,
+        author: None,
+        incomplete_carousel: false,
+        saw_missing_video: false,
+        requires_dash_ytdlp: false,
+        auth_gated: false,
+        known_image_post: false,
+    }
+}
+
 async fn extract_via_embed(shortcode: &str, kind: &str) -> Result<NativeExtractResult> {
     let seg = if kind.eq_ignore_ascii_case("reel") || kind.eq_ignore_ascii_case("reels") {
         "reel"
@@ -655,7 +837,7 @@ fn parse_embed_html_for_items(html: &str, shortcode: &str, kind: &str) -> Native
                     filename: format_ig_filename(shortcode, 1, &ext),
                     thumbnail: None,
                     estimated_bytes: None,
-                    http_headers: Vec::new(),
+                    http_headers: vec![("Referer".into(), "https://www.instagram.com/".into())],
                 });
             }
         }
@@ -666,9 +848,111 @@ fn parse_embed_html_for_items(html: &str, shortcode: &str, kind: &str) -> Native
 
     NativeExtractResult {
         items,
+        title: None,
+        author: None,
         incomplete_carousel,
         saw_missing_video,
+        requires_dash_ytdlp: false,
+        auth_gated: false,
+        known_image_post: false,
     }
+}
+
+fn is_node_video(node: &Value) -> bool {
+    node["is_video"].as_bool().unwrap_or(false)
+        || node["media_type"].as_i64() == Some(2)
+        || node["__typename"]
+            .as_str()
+            .is_some_and(|t| t.to_ascii_lowercase().contains("video"))
+        || node["video_versions"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+}
+
+fn pick_best_video_candidate(node: &Value) -> Option<String> {
+    if let Some(vurl) = node["video_url"].as_str().filter(|u| !u.is_empty()) {
+        return Some(vurl.to_string());
+    }
+    let versions = node["video_versions"].as_array()?;
+    versions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let u = v["url"].as_str().filter(|s| !s.is_empty())?;
+            let area = v["width"].as_u64().unwrap_or(0) * v["height"].as_u64().unwrap_or(0);
+            Some((area, Reverse(i), u.to_string()))
+        })
+        .max_by_key(|(area, rev_idx, _)| (*area, *rev_idx))
+        .map(|(_, _, u)| u)
+}
+
+fn pick_best_image_candidate(item: &Value) -> Option<String> {
+    if let Some(candidates) = item["image_versions2"]["candidates"].as_array() {
+        if let Some((_, _, _, u)) = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let u = c["url"].as_str().filter(|s| !s.is_empty())?;
+                let area = c["width"].as_u64().unwrap_or(0) * c["height"].as_u64().unwrap_or(0);
+                // Instagram carousel image_versions2 candidates frequently omit width/height;
+                // index 0 without an `stp=` crop/downscale parameter is the full-resolution original.
+                let uncropped = !u.contains("stp=");
+                Some((area, uncropped, Reverse(i), u.to_string()))
+            })
+            .max_by_key(|(area, uncropped, rev_idx, _)| (*area, *uncropped, *rev_idx))
+        {
+            return Some(u);
+        }
+    }
+    item["display_url"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(ToString::to_string)
+}
+
+fn push_node_media_item(
+    node: &Value,
+    shortcode: &str,
+    items: &mut Vec<SocialMediaItem>,
+    seen_urls: &mut HashSet<String>,
+) -> bool {
+    let headers = vec![("Referer".into(), "https://www.instagram.com/".into())];
+    if is_node_video(node) {
+        if let Some(vurl) = pick_best_video_candidate(node) {
+            if seen_urls.insert(vurl.clone()) {
+                let ext = infer_ext_from_url(&vurl, "mp4");
+                let idx = items.len() + 1;
+                items.push(SocialMediaItem {
+                    index: idx,
+                    kind: "video".into(),
+                    url: vurl,
+                    filename: format_ig_filename(shortcode, idx, &ext),
+                    thumbnail: pick_best_image_candidate(node),
+                    estimated_bytes: None,
+                    http_headers: headers,
+                });
+            }
+            return false;
+        }
+        return true;
+    }
+
+    if let Some(purl) = pick_best_image_candidate(node) {
+        if seen_urls.insert(purl.clone()) {
+            let ext = infer_ext_from_url(&purl, "jpg");
+            let idx = items.len() + 1;
+            items.push(SocialMediaItem {
+                index: idx,
+                kind: "photo".into(),
+                url: purl,
+                filename: format_ig_filename(shortcode, idx, &ext),
+                thumbnail: None,
+                estimated_bytes: None,
+                http_headers: headers,
+            });
+        }
+    }
+    false
 }
 
 fn parse_graphql_node(
@@ -681,44 +965,9 @@ fn parse_graphql_node(
 
     if let Some(edges) = node["edge_sidecar_to_children"]["edges"].as_array() {
         let exp = edges.len();
-        for (i, edge) in edges.iter().enumerate() {
+        for edge in edges {
             let child = &edge["node"];
-            if child["is_video"].as_bool().unwrap_or(false) {
-                if let Some(vurl) = child["video_url"].as_str().filter(|u| !u.is_empty()) {
-                    if !seen_urls.insert(vurl.to_string()) {
-                        continue;
-                    }
-                    let ext = infer_ext_from_url(vurl, "mp4");
-                    let idx = items.len() + 1;
-                    items.push(SocialMediaItem {
-                        index: idx,
-                        kind: "video".into(),
-                        url: vurl.to_string(),
-                        filename: format_ig_filename(shortcode, idx, &ext),
-                        thumbnail: child["display_url"].as_str().map(ToString::to_string),
-                        estimated_bytes: None,
-                        http_headers: Vec::new(),
-                    });
-                } else {
-                    saw_missing_video = true;
-                }
-            } else if let Some(purl) = child["display_url"].as_str().filter(|u| !u.is_empty()) {
-                if !seen_urls.insert(purl.to_string()) {
-                    continue;
-                }
-                let ext = infer_ext_from_url(purl, "jpg");
-                let idx = items.len() + 1;
-                items.push(SocialMediaItem {
-                    index: idx,
-                    kind: "photo".into(),
-                    url: purl.to_string(),
-                    filename: format_ig_filename(shortcode, idx, &ext),
-                    thumbnail: None,
-                    estimated_bytes: None,
-                    http_headers: Vec::new(),
-                });
-            }
-            let _ = i;
+            saw_missing_video |= push_node_media_item(child, shortcode, items, &mut seen_urls);
         }
         return (saw_missing_video, Some(exp));
     }
@@ -726,85 +975,13 @@ fn parse_graphql_node(
     if let Some(carousel_media) = node["carousel_media"].as_array() {
         let exp = carousel_media.len();
         for child in carousel_media {
-            if let Some(vurl) = child["video_versions"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|v| v["url"].as_str())
-                .filter(|u| !u.is_empty())
-            {
-                let ext = infer_ext_from_url(vurl, "mp4");
-                let idx = items.len() + 1;
-                items.push(SocialMediaItem {
-                    index: idx,
-                    kind: "video".into(),
-                    url: vurl.to_string(),
-                    filename: format_ig_filename(shortcode, idx, &ext),
-                    thumbnail: child["image_versions2"]["candidates"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|c| c["url"].as_str())
-                        .map(ToString::to_string),
-                    estimated_bytes: None,
-                    http_headers: Vec::new(),
-                });
-            } else if let Some(purl) = pick_best_image_candidate(child) {
-                let ext = infer_ext_from_url(&purl, "jpg");
-                let idx = items.len() + 1;
-                items.push(SocialMediaItem {
-                    index: idx,
-                    kind: "photo".into(),
-                    url: purl,
-                    filename: format_ig_filename(shortcode, idx, &ext),
-                    thumbnail: None,
-                    estimated_bytes: None,
-                    http_headers: Vec::new(),
-                });
-            }
+            saw_missing_video |= push_node_media_item(child, shortcode, items, &mut seen_urls);
         }
         return (saw_missing_video, Some(exp));
     }
 
-    if node["is_video"].as_bool().unwrap_or(false) {
-        if let Some(vurl) = node["video_url"].as_str().filter(|u| !u.is_empty()) {
-            let ext = infer_ext_from_url(vurl, "mp4");
-            items.push(SocialMediaItem {
-                index: 1,
-                kind: "video".into(),
-                url: vurl.to_string(),
-                filename: format_ig_filename(shortcode, 1, &ext),
-                thumbnail: node["display_url"].as_str().map(ToString::to_string),
-                estimated_bytes: None,
-                http_headers: Vec::new(),
-            });
-        } else {
-            saw_missing_video = true;
-        }
-    } else if let Some(purl) = node["display_url"].as_str().filter(|u| !u.is_empty()) {
-        let ext = infer_ext_from_url(purl, "jpg");
-        items.push(SocialMediaItem {
-            index: 1,
-            kind: "photo".into(),
-            url: purl.to_string(),
-            filename: format_ig_filename(shortcode, 1, &ext),
-            thumbnail: None,
-            estimated_bytes: None,
-            http_headers: Vec::new(),
-        });
-    }
+    saw_missing_video |= push_node_media_item(node, shortcode, items, &mut seen_urls);
     (saw_missing_video, None)
-}
-
-fn pick_best_image_candidate(item: &Value) -> Option<String> {
-    let candidates = item["image_versions2"]["candidates"].as_array()?;
-    candidates
-        .iter()
-        .filter_map(|c| {
-            let u = c["url"].as_str().filter(|s| !s.is_empty())?;
-            let area = c["width"].as_u64().unwrap_or(0) * c["height"].as_u64().unwrap_or(0);
-            Some((area, u.to_string()))
-        })
-        .max_by_key(|(area, _)| *area)
-        .map(|(_, u)| u)
 }
 
 pub async fn download_instagram<F>(
@@ -939,13 +1116,27 @@ where
         &stage_dir,
         settings.isolation_mode,
         ro_paths,
-        cancel_rx,
-        shutdown_rx,
-        on_progress,
+        cancel_rx.clone(),
+        shutdown_rx.clone(),
+        &mut on_progress,
     )
     .await;
     if let Err(e) = res {
         std::fs::remove_dir_all(&stage_dir).ok();
+        if !items.is_empty() && items.iter().all(|i| i.kind == "video") {
+            let outcome = crate::chunked::download_direct_social_items_in_stage(
+                &items,
+                dest_dir,
+                staging_root,
+                cancel_rx,
+                shutdown_rx,
+                &mut on_progress,
+            )
+            .await?;
+            if !outcome.files.is_empty() {
+                return Ok(outcome);
+            }
+        }
         return Err(e);
     }
 
@@ -1170,5 +1361,159 @@ mod tests {
                 .unwrap();
         assert_eq!(resolved_html.shortcode, "HTMLREEL1");
         assert_eq!(resolved_html.post_kind, "reel");
+    }
+
+    #[tokio::test]
+    async fn test_page_data_sjs_polaris_extracts_carousels_gating_and_ignores_img_index() {
+        // 1. Canonicalization ignores ?img_index= presentation parameter
+        let resolved_idx = resolve_canonical_instagram_target(
+            "https://www.instagram.com/p/Dgu0wankfmF/?img_index=5",
+        );
+        // Check deterministic parsing via extract_instagram_post_parts + canonicalize_post_url
+        drop(resolved_idx);
+        let (kind, sc) =
+            extract_instagram_post_parts("https://www.instagram.com/p/Dgu0wankfmF/?img_index=5")
+                .unwrap();
+        assert_eq!(
+            canonicalize_post_url(&kind, &sc),
+            "https://www.instagram.com/p/Dgu0wankfmF/"
+        );
+
+        // 2. XIGPolarisImageMedia candidates omit width/height: index 0 without stp= MUST beat tiny stp= thumbnails
+        let carousel_html = format!(
+            r#"<html><body><script type="application/json" data-sjs>{}</script></body></html>"#,
+            json!({
+                "require": [[ "RelayPrefetchedStreamCache", "next", [], {
+                    "__bbox": {
+                        "result": {
+                            "data": {
+                                "xig_polaris_media": {
+                                    "if_not_gated_logged_out": {
+                                        "media_type": 8,
+                                        "user": { "username": "creator_name" },
+                                        "caption": { "text": "Mixed carousel caption\nSecond line" },
+                                        "carousel_media_count": 3,
+                                        "carousel_media": [
+                                            {
+                                                "__typename": "XIGPolarisImageMedia",
+                                                "media_type": 1,
+                                                "display_uri": "https://cdn.example/crop_640.webp?stp=dst-jpg_e35_s640x640",
+                                                "image_versions2": {
+                                                    "candidates": [
+                                                        { "url": "https://cdn.example/full_1080x1440.webp?efg=original" },
+                                                        { "url": "https://cdn.example/med_640.webp?stp=dst-jpg_e35_s640x640" },
+                                                        { "url": "https://cdn.example/tiny_150.webp?stp=s150x150" }
+                                                    ]
+                                                }
+                                            },
+                                            {
+                                                "__typename": "XIGPolarisVideoMedia",
+                                                "media_type": 2,
+                                                "video_versions": [
+                                                    { "type": 101, "url": "https://cdn.example/slide2.mp4" }
+                                                ],
+                                                "image_versions2": {
+                                                    "candidates": [
+                                                        { "url": "https://cdn.example/slide2_thumb.jpg", "width": 1080, "height": 1920 }
+                                                    ]
+                                                }
+                                            },
+                                            {
+                                                "__typename": "XIGPolarisImageMedia",
+                                                "media_type": 1,
+                                                "image_versions2": {
+                                                    "candidates": [
+                                                        { "url": "https://cdn.example/slide3.jpg", "width": 1080, "height": 1350 }
+                                                    ]
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }]]
+            })
+        );
+        let parsed = parse_page_data_sjs_for_items(&carousel_html, "Dgu0wankfmF", "p");
+        assert!(!parsed.incomplete_carousel);
+        assert!(!parsed.saw_missing_video);
+        assert_eq!(parsed.author.as_deref(), Some("creator_name"));
+        assert_eq!(parsed.title.as_deref(), Some("Mixed carousel caption"));
+        assert_eq!(parsed.items.len(), 3);
+        assert_eq!(parsed.items[0].kind, "photo");
+        assert_eq!(
+            parsed.items[0].url,
+            "https://cdn.example/full_1080x1440.webp?efg=original"
+        );
+        assert_eq!(parsed.items[0].filename, "ig_Dgu0wankfmF_00001.webp");
+        assert_eq!(parsed.items[1].kind, "video");
+        assert_eq!(parsed.items[1].url, "https://cdn.example/slide2.mp4");
+        assert_eq!(parsed.items[1].filename, "ig_Dgu0wankfmF_00002.mp4");
+        assert_eq!(parsed.items[2].kind, "photo");
+        assert_eq!(parsed.items[2].filename, "ig_Dgu0wankfmF_00003.jpg");
+
+        // 3. Video item without video_versions MUST set saw_missing_video (no thumbnail fallback!)
+        let missing_vid_html = format!(
+            r#"<html><body><script data-sjs>{}</script></body></html>"#,
+            json!({
+                "xig_polaris_media": {
+                    "if_not_gated_logged_out": {
+                        "media_type": 8,
+                        "carousel_media": [
+                            {
+                                "__typename": "XIGPolarisVideoMedia",
+                                "media_type": 2,
+                                "video_versions": [],
+                                "image_versions2": {
+                                    "candidates": [
+                                        { "url": "https://cdn.example/cover_only.jpg", "width": 1080, "height": 1920 }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            })
+        );
+        let mv = parse_page_data_sjs_for_items(&missing_vid_html, "MIXBAD", "p");
+        assert!(mv.saw_missing_video);
+        assert!(mv.items.is_empty());
+
+        // 4. Null if_not_gated_logged_out marks auth_gated = true cleanly
+        let gated_html = r#"<html><script data-sjs>{"xig_polaris_media":{"if_not_gated_logged_out":null}}</script></html>"#;
+        let gated = parse_page_data_sjs_for_items(gated_html, "GATED1", "p");
+        assert!(gated.auth_gated);
+        assert!(gated.items.is_empty());
+
+        // 5. End-to-end loopback document fetch via fetch_validated_instagram_document_text
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let doc_html = carousel_html.clone();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req.contains("sec-fetch-dest: document"));
+            assert!(req.contains("sec-fetch-site: none"));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{doc_html}",
+                doc_html.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let doc_res = extract_via_page_data_sjs(
+            &format!("http://127.0.0.1:{port}/p/Dgu0wankfmF/"),
+            "Dgu0wankfmF",
+            "p",
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(doc_res.items.len(), 3);
     }
 }

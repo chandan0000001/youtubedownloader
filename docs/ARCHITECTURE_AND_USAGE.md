@@ -40,7 +40,7 @@ youtubedownloader/
 │   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + live/premiere VOD & stage callbacks
 │   │       ├── playlist.rs     # Flat playlist inspection, max-tier fallback & concurrent batch downloader
 │   │       ├── gallerydl.rs    # Sandboxed gallery-dl (--dump-json) runner, carousel parser, error & auth helpers
-│   │       ├── instagram.rs    # Canonical /share/ resolver, embed/GraphQL -> gallery-dl -> yt-dlp + retry
+│   │       ├── instagram.rs    # Canonical /share/ resolver, Polaris data-sjs/embed -> gallery-dl -> yt-dlp + retry
 │   │       ├── twitter.rs      # Validated vxtwitter/fxtwitter JSON + yt-dlp fallback
 │   │       ├── ytdlp.rs        # Sandboxed yt-dlp runner (--ignore-config, --no-remote-components, DL_PROG)
 │   │       ├── ffmpeg.rs       # Airgapped FFmpeg execution & M4A/MP3 cover-art tagging

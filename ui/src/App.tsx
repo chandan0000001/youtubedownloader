@@ -756,12 +756,22 @@ export default function App() {
                   );
                 }
                 return (
-                  <p
+                  <div
                     role="alert"
-                    className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2"
+                    className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 space-y-2"
                   >
-                    {inspectError}
-                  </p>
+                    <p className="whitespace-pre-line">{inspectError}</p>
+                    {inspectError.includes("Settings -> Instagram Auth") && (
+                      <button
+                        type="button"
+                        onClick={() => setTab("settings")}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 font-medium transition cursor-pointer"
+                      >
+                        <SettingsIcon className="w-3.5 h-3.5" />
+                        Open Instagram Auth Settings
+                      </button>
+                    )}
+                  </div>
                 );
               })()}
               {(inspecting || (prepareSteps.length > 0 && !inspectError && !result)) && (

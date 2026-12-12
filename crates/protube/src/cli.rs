@@ -176,26 +176,51 @@ pub async fn run_interactive(
                 .interact()?;
         }
 
-        let prep_res = run_parallel_prepare(&engine, trimmed, force_playlist).await;
-        let prep = match prep_res {
-            Ok(res) => res,
-            Err(err) => {
-                let msg = err.to_string();
-                eprintln!(
-                    "\x1b[31mError:\x1b[0m {}\n",
-                    protube_core::paths::display_path(&msg)
-                );
-                if msg.contains("Missing or incompatible requirements")
-                    && std::io::IsTerminal::is_terminal(&std::io::stdin())
-                    && Confirm::with_theme(&theme)
-                        .with_prompt("Launch Dependency & Setup Assistant now?")
-                        .default(true)
-                        .interact()?
-                {
-                    let _ = run_setup_cli(SetupMode::Interactive, false).await?;
+        let mut prep_res = run_parallel_prepare(&engine, trimmed, force_playlist).await;
+        if let Err(err) = &prep_res {
+            let msg = err.to_string();
+            eprintln!(
+                "\x1b[31mError:\x1b[0m {}\n",
+                protube_core::paths::display_path(&msg).replace('\n', "\n  ")
+            );
+            if msg.contains("Settings -> Instagram Auth")
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                && Confirm::with_theme(&theme)
+                    .with_prompt("Configure Instagram session cookies now and retry?")
+                    .default(true)
+                    .interact()?
+            {
+                let mut ig_s = engine.get_settings()?;
+                run_instagram_auth_submenu(&engine, &theme, &mut ig_s).await?;
+                if protube_core::gallerydl::has_instagram_auth_configured(&ig_s) {
+                    prep_res = run_parallel_prepare(&engine, trimmed, force_playlist).await;
+                    if let Err(retry_err) = &prep_res {
+                        eprintln!(
+                            "\x1b[31mError:\x1b[0m {}\n",
+                            protube_core::paths::display_path(&retry_err.to_string())
+                                .replace('\n', "\n  ")
+                        );
+                        continue;
+                    }
+                } else {
+                    continue;
                 }
+            } else if msg.contains("Missing or incompatible requirements")
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                && Confirm::with_theme(&theme)
+                    .with_prompt("Launch Dependency & Setup Assistant now?")
+                    .default(true)
+                    .interact()?
+            {
+                let _ = run_setup_cli(SetupMode::Interactive, false).await?;
+                continue;
+            } else {
                 continue;
             }
+        }
+        let prep = match prep_res {
+            Ok(res) => res,
+            Err(_) => continue,
         };
 
         settings = engine.get_settings()?;

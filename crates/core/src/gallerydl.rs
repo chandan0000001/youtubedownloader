@@ -40,42 +40,47 @@ impl InstagramFailureKind {
     }
 
     pub fn format_user_error(self, detail: &str, had_configured_auth: bool) -> String {
+        tracing::warn!(
+            failure_kind = ?self,
+            had_configured_auth = had_configured_auth,
+            "Instagram extraction error detail: {detail}"
+        );
         match self {
             Self::AuthenticationRequired => {
                 if had_configured_auth {
-                    format!("Instagram authentication required or session rejected: {detail}. Replace or refresh your Instagram cookie session in Settings -> Instagram Auth.")
+                    "Instagram rejected the configured session cookies while retrieving this post's media (expired or invalid session).\n\nReplace or refresh your Instagram session cookies in Settings -> Instagram Auth, then retry.".to_string()
                 } else {
-                    format!("Instagram requires authentication to access this post ({detail}). Import an Instagram cookie file or authorize browser cookies in Settings -> Instagram Auth.")
+                    "Instagram requires authentication to retrieve this post's complete media. This can also occur with public posts.\n\nConfigure Instagram session cookies in Settings -> Instagram Auth, then retry.".to_string()
                 }
             }
             Self::SessionExpired => {
-                format!("Instagram session expired or challenged ({detail}). Replace or remove the expired cookie in Settings -> Instagram Auth.")
+                "Your Instagram session expired or requires security verification on Instagram.\n\nRemove or replace your Instagram session cookies in Settings -> Instagram Auth, then retry.".to_string()
             }
             Self::PrivateContentDenied => {
-                "Private Instagram content: only accounts already authorized to view this post can access it with an authenticated Instagram session.".to_string()
+                "Private Instagram content: only accounts authorized to view this post can download it using configured Instagram session cookies in Settings -> Instagram Auth.".to_string()
             }
             Self::AgeOrEligibilityRestricted => {
                 if had_configured_auth {
                     "Instagram age- or eligibility-restricted post cannot be accessed with the current account.".to_string()
                 } else {
-                    "Instagram age- or eligibility-restricted post requires an authorized account session (configure in Settings -> Instagram Auth).".to_string()
+                    "Instagram age- or eligibility-restricted post requires an authorized account session.\n\nConfigure Instagram session cookies in Settings -> Instagram Auth, then retry.".to_string()
                 }
             }
             Self::ContentUnavailable => {
-                format!("Instagram content unavailable or deleted ({detail}).")
+                "Instagram post is unavailable or has been deleted.".to_string()
             }
             Self::RateLimited => {
-                format!("Instagram rate limit reached ({detail}). Wait a few minutes before trying again (do not repeatedly retry).")
+                "Instagram rate limit reached. Wait a few minutes before trying again (do not repeatedly retry).".to_string()
             }
             Self::NetworkFailure => {
-                format!("Network failure while contacting Instagram ({detail}).")
+                "Network failure while contacting Instagram. Check your connection and retry.".to_string()
             }
             Self::UnsupportedUrl => detail.to_string(),
             Self::PartialExtraction => {
                 format!("Instagram extractor returned incomplete media metadata ({detail}).")
             }
             Self::ExtractorFailure => {
-                format!("Instagram extractor failed ({detail}).")
+                "Could not extract media from this Instagram post anonymously. If this is a public post blocked for guests, configure Instagram session cookies in Settings -> Instagram Auth, then retry.".to_string()
             }
         }
     }
@@ -781,5 +786,33 @@ mod tests {
         assert!(!InstagramFailureKind::RateLimited.should_retry_with_auth());
         assert!(!InstagramFailureKind::NetworkFailure.should_retry_with_auth());
         assert!(InstagramFailureKind::AuthenticationRequired.should_retry_with_auth());
+
+        let guest_msg = InstagramFailureKind::AuthenticationRequired.format_user_error(
+            "HttpError: '401 Unauthorized' for 'https://www.instagram.com/api/v1/media/4048405140587280773/info/'",
+            false,
+        );
+        assert!(guest_msg.contains("This can also occur with public posts"));
+        assert!(guest_msg.contains("Settings -> Instagram Auth"));
+        assert!(!guest_msg.contains("HttpError"));
+        assert!(!guest_msg.contains("/api/v1/media/"));
+
+        let expired_msg = InstagramFailureKind::AuthenticationRequired
+            .format_user_error("401 Unauthorized", true);
+        assert!(expired_msg.contains("expired or invalid session"));
+        assert!(expired_msg.contains("Settings -> Instagram Auth"));
+    }
+
+    #[test]
+    fn validates_netscape_instagram_cookies_and_rejects_missing_sessionid() {
+        let good = "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\tabc123token\n";
+        assert_eq!(validate_instagram_cookie_str(good).unwrap(), 1);
+
+        let missing_session =
+            "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t1893456000\tcsrftoken\tzzz\n";
+        assert!(validate_instagram_cookie_str(missing_session).is_err());
+
+        let wrong_domain =
+            "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\tabc123\n";
+        assert!(validate_instagram_cookie_str(wrong_domain).is_err());
     }
 }

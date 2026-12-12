@@ -328,21 +328,15 @@ pub async fn fetch_validated_media_response(raw_url: &str) -> Result<reqwest::Re
     .await
 }
 
-/// Perform a GET request for Instagram URLs with Sec-Fetch navigation headers, validating
-/// every redirect hop against `is_allowed_host` (enforcing HTTPS and SSRF/DNS checks) and
-/// returning the final URL + HTTP response.
-pub async fn fetch_validated_instagram_navigation(
+async fn fetch_validated_instagram_hops(
     raw_url: &str,
+    mut headers: HeaderMap,
+    stop_on_post_redirect: bool,
     allow_loopback_for_test: bool,
 ) -> Result<(Url, reqwest::Response)> {
     use crate::detector::is_instagram_host;
-    use reqwest::header::HeaderValue;
 
     let mut current = raw_url.to_string();
-    let mut headers = HeaderMap::new();
-    headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("empty"));
-    headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("navigate"));
-    headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
 
     for _hop in 0..=MAX_REDIRECTS {
         let (parsed, host, addrs) = if allow_loopback_for_test {
@@ -356,7 +350,7 @@ pub async fn fetch_validated_instagram_navigation(
         } else {
             let (parsed, host, addrs) = resolve_and_validate_url(&current).await?;
             if !parsed.scheme().eq_ignore_ascii_case("https") {
-                bail!("Instagram share resolution refused non-HTTPS URL");
+                bail!("Instagram request refused non-HTTPS URL");
             }
             if !is_instagram_host(&host) {
                 bail!("Refused redirect off Instagram domain to unsupported host '{host}'");
@@ -383,14 +377,14 @@ pub async fn fetch_validated_instagram_navigation(
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .context("Instagram share redirect missing Location header")?;
+                .context("Instagram redirect missing Location header")?;
             let next_url = parsed
                 .join(loc)
                 .with_context(|| format!("Invalid redirect URL '{loc}'"))?;
             if !allow_loopback_for_test {
                 let next_host = normalize_host(next_url.host_str().unwrap_or(""));
                 if !next_url.scheme().eq_ignore_ascii_case("https") {
-                    bail!("Instagram share redirect attempted HTTPS downgrade");
+                    bail!("Instagram redirect attempted HTTPS downgrade");
                 }
                 if !is_instagram_host(&next_host) {
                     bail!("Refused Instagram redirect to untrusted external host '{next_host}'");
@@ -398,8 +392,9 @@ pub async fn fetch_validated_instagram_navigation(
             }
             strip_sensitive_headers_for_redirect(&mut headers, &parsed, &next_url);
             current = next_url.to_string();
-            if crate::detector::extract_instagram_post_parts(&current).is_some()
-                || crate::detector::classify_deferred_instagram_url(&next_url).is_some()
+            if stop_on_post_redirect
+                && (crate::detector::extract_instagram_post_parts(&current).is_some()
+                    || crate::detector::classify_deferred_instagram_url(&next_url).is_some())
             {
                 let _ =
                     resolve_and_validate_url_or_loopback(&current, allow_loopback_for_test).await?;
@@ -411,7 +406,72 @@ pub async fn fetch_validated_instagram_navigation(
         return Ok((parsed, resp));
     }
 
-    bail!("Exceeded maximum Instagram share redirect hops ({MAX_REDIRECTS})")
+    bail!("Exceeded maximum Instagram redirect hops ({MAX_REDIRECTS})")
+}
+
+/// Perform a GET request for Instagram `/share/` URLs with Sec-Fetch navigation headers,
+/// validating every redirect hop against `is_instagram_host` and returning the resolved URL + response.
+pub async fn fetch_validated_instagram_navigation(
+    raw_url: &str,
+    allow_loopback_for_test: bool,
+) -> Result<(Url, reqwest::Response)> {
+    use reqwest::header::HeaderValue;
+
+    let mut headers = HeaderMap::new();
+    headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("empty"));
+    headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("navigate"));
+    headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
+
+    fetch_validated_instagram_hops(raw_url, headers, true, allow_loopback_for_test).await
+}
+
+/// Perform an anonymous GET document fetch for an Instagram post/reel page with browser
+/// document navigation headers, enforcing HTTPS + Instagram host pinning + bounded UTF-8 HTML read.
+pub async fn fetch_validated_instagram_document_text(
+    raw_url: &str,
+    allow_loopback_for_test: bool,
+) -> Result<(Url, String)> {
+    use reqwest::header::{HeaderValue, ACCEPT, ACCEPT_LANGUAGE};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        ACCEPT,
+        HeaderValue::from_static("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+    );
+    headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
+    headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("document"));
+    headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("navigate"));
+    headers.insert("Sec-Fetch-Site", HeaderValue::from_static("none"));
+
+    let (final_url, resp) =
+        fetch_validated_instagram_hops(raw_url, headers, false, allow_loopback_for_test).await?;
+
+    let path = final_url.path();
+    if path.contains("/accounts/login") {
+        bail!("Authentication required: Instagram redirected to login page");
+    }
+    if path.contains("/challenge") {
+        bail!("Session expired or challenged: Instagram redirected to challenge");
+    }
+
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        bail!("HTTP 404 Not Found: Instagram post unavailable or deleted");
+    }
+    if status.as_u16() == 429 {
+        bail!("HTTP 429 Too Many Requests: Instagram rate limited");
+    }
+    if !status.is_success() {
+        bail!(
+            "HTTP {}: Instagram post document fetch rejected",
+            status.as_u16()
+        );
+    }
+
+    let bytes = read_bounded_response_bytes(resp, default_max_metadata_bytes()).await?;
+    let text =
+        String::from_utf8(bytes).context("Instagram document response is not valid UTF-8")?;
+    Ok((final_url, text))
 }
 
 async fn resolve_and_validate_url_or_loopback(

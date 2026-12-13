@@ -81,7 +81,7 @@
       "destination": "/contact/index.html"
     },
     {
-      "source": "/((?!\\.well-known/|llms\\.txt|.*\\.md$|assets/|media/|fonts/|images/|icons/|favicon.ico|site.webmanifest|social-card.png|robots.txt|sitemap.xml).*)",
+      "source": "/((?!api/|_vercel/|\\.well-known/|llms\\.txt|.*\\.md$|assets/|media/|fonts/|images/|icons/|favicon.ico|site.webmanifest|social-card.png|robots.txt|sitemap.xml).*)",
       "destination": "/index.html"
     }
   ],

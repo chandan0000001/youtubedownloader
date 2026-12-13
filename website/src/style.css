@@ -7102,3 +7102,42 @@ h3 {
   color: #2b3830;
   font-weight: 600;
 }
+.home-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 22px;
+  margin-top: 20px;
+}
+.home-meta .home-release {
+  margin-top: 0;
+}
+.total-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 10px;
+  min-height: 34px;
+}
+.total-views strong {
+  color: var(--text);
+  font-weight: 780;
+  font-variant-numeric: tabular-nums;
+}
+.total-views:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+@media (max-width: 360px) {
+  .home-meta {
+    gap: 10px 14px;
+  }
+  .total-views {
+    font-size: 11px;
+  }
+}

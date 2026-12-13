@@ -114,6 +114,7 @@ export default function Info({
     ],
     privacy: [
       "This website",
+      "Website views",
       "GitHub and external requests",
       "Video preview delivery",
       "Optional project support",
@@ -419,9 +420,10 @@ export default function Info({
           <section id="this-website">
             <h2>This website</h2>
             <p>
-              This is a static product and documentation website. It has no
-              account system, application database, advertising, analytics or
-              tracking scripts. It does not accept media URLs or perform
+              This is a product and documentation website with no account system
+              or advertising. Production hosting can use Vercel Web Analytics to
+              measure page views. A read-only server endpoint publishes the
+              aggregate total; it does not accept media URLs or perform
               third-party media downloads.
             </p>
             <p>
@@ -429,6 +431,47 @@ export default function Info({
               timestamps, user-agent information, access logs and operational
               security data. Its collection and retention policies depend on the
               chosen provider and deployment configuration.
+            </p>
+          </section>
+          <section id="website-views">
+            <h2>Website views</h2>
+            <p>
+              When enabled in production, Vercel Web Analytics records page
+              views, including client-side navigation. The public badge shows
+              total recorded views since analytics was enabled, not unique
+              people or application downloads. Refreshing or revisiting a page
+              can count again. Ad blockers and privacy controls can cause
+              undercounting.
+            </p>
+            <p>
+              Vercel uses request-derived identifiers without analytics cookies
+              and discards visitor identification after 24 hours. This does not
+              reset the aggregate view total. This website does not build a
+              raw-IP database or use browser fingerprinting APIs. Local and
+              preview builds do not inject the analytics script, and the
+              integration respects Do Not Track and Global Privacy Control. URLs
+              sent by the integration have query strings and fragments removed;
+              unknown routes and custom events are dropped.
+            </p>
+            <p>
+              The public counter exposes only an aggregate number and update
+              status. Its server-side access token is never sent to visitors.
+              Totals are cached briefly and remain associated with the Vercel
+              project across redeployments. Deleting project data, changing
+              projects, disabling collection or provider changes can affect
+              availability. Counts do not include unrecorded visits before
+              analytics was enabled.
+            </p>
+            <p>
+              See{" "}
+              <a
+                href="https://vercel.com/docs/analytics/privacy-policy"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Vercel Web Analytics privacy documentation
+              </a>{" "}
+              for provider collection and retention details.
             </p>
           </section>
           <section id="github-and-external-requests">
@@ -478,8 +521,10 @@ export default function Info({
               Local storage holds the theme preference and public release
               metadata with a one-hour cache lifetime. No user identifier is
               created. Browser-provided operating-system information is used
-              locally to suggest a download platform. It is not stored as a
-              profile or sent to an analytics service.
+              locally to suggest a download platform. This local platform
+              suggestion is not sent as a custom analytics event. Vercel may
+              independently derive browser and device information from analytics
+              requests.
             </p>
             <p>
               Clear this site’s browser storage to remove preferences and cached

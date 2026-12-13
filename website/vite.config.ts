@@ -6,6 +6,9 @@ import { discoveryServer } from "./scripts/discovery-server.mjs";
 import { resolveSiteOrigin } from "./scripts/site-config.mjs";
 export default defineConfig(({ mode }) => ({
   define: {
+    "import.meta.env.VITE_VERCEL_ANALYTICS": JSON.stringify(
+      process.env.VERCEL_ENV === "production" ? "true" : "false",
+    ),
     "import.meta.env.VITE_SITE_URL": JSON.stringify(
       resolveSiteOrigin({
         ...loadEnv(mode, process.cwd(), "VITE_"),

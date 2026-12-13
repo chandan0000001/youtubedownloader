@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   TerminalSquare,
 } from "lucide-react";
+import { TotalViews } from "../components/TotalViews";
 import { Terminal } from "../components/Terminal";
 import { Command } from "../components/Command";
 import { Meta } from "../components/Meta";
@@ -40,10 +41,13 @@ export default function Home({ release }: { release: Release }) {
             <br />
             <span>Yours to control.</span>
           </h1>
-          <Link to="/changelog" className="home-release">
-            <span className="status-dot" /> {release.version}{" "}
-            <ArrowUpRight size={14} />
-          </Link>
+          <div className="home-meta">
+            <Link to="/changelog" className="home-release">
+              <span className="status-dot" /> {release.version}{" "}
+              <ArrowUpRight size={14} />
+            </Link>
+            <TotalViews />
+          </div>
         </div>
         <div className="home-intro-action">
           <p>Your privacy matters.</p>

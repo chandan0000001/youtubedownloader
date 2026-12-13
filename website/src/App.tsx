@@ -15,6 +15,7 @@ import { fallback, fetchRelease, parseRelease } from "./release";
 import type { Release } from "./release";
 import { REPO, TELEGRAM } from "./config";
 import Home from "./pages/Home";
+import { WebsiteAnalytics } from "./components/WebsiteAnalytics";
 import { NavigationMarker } from "./components/NavigationMarker";
 const Walkthrough = lazy(() => import("./pages/Walkthrough"));
 const Downloads = lazy(() => import("./pages/Downloads"));
@@ -167,6 +168,7 @@ function Layout() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
+      <WebsiteAnalytics />
       <header className="site-header">
         <div className="container nav-inner">
           <Link className="brand-link" to="/" aria-label="ProTube home">

@@ -1,9 +1,19 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import views from "../api/views.js";
 import { paths } from "./generate-meta.mjs";
 export function discoveryServer() {
   return {
     name: "protube-discovery-responses",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if ((req.url || "").split("?")[0] === "/api/views") {
+          void views(req, res).catch(next);
+          return;
+        }
+        next();
+      });
+    },
     configurePreviewServer(server) {
       const directory = resolve(server.config.root, server.config.build.outDir);
       server.middlewares.use((req, res, next) => {
@@ -14,6 +24,10 @@ export function discoveryServer() {
           server.config.preview.headers || {},
         )) {
           if (value !== undefined) res.setHeader(key, value);
+        }
+        if (path === "/api/views") {
+          void views(req, res).catch(next);
+          return;
         }
         const page = paths.includes(path)
           ? path === "/"

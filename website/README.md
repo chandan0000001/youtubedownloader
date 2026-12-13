@@ -1,6 +1,6 @@
 # ProTube official website
 
-Standalone React 19 / TypeScript / Vite website for the published ProTube **v0.1.7** application. This is a product, installation and documentation site. It does not run media downloads and has no backend, accounts, telemetry, analytics or tracking cookies.
+Standalone React 19 / TypeScript / Vite website for the published ProTube **v0.1.7** application. This is a product, installation and documentation site. It does not run media downloads or provide user accounts. Vercel production hosting can collect cookie-free Web Analytics, and a read-only server function displays the aggregate total website views.
 
 Everything here builds separately. It does not use Cargo, replace `../ui`, or participate in the application's embedded frontend or release pipeline. The private website package version is independent of ProTube's application version.
 
@@ -258,3 +258,19 @@ The hero emphasizes the Rust core, local control and terminal/browser interfaces
 ## Privacy reaction scenes
 
 The comparison uses two owner-supplied reaction GIFs, delivered as small silent MP4 loops with WebP posters. See [asset provenance](assets/privacy-reactions/README.md). Playback begins when the sequence reaches the device, pauses offscreen and respects reduced-motion/Save-Data. No player controls or click-to-pause behavior is introduced. The scene labels distinguish an illustrative risk from a detected attack.
+
+## Total website views and Vercel setup
+
+The homepage badge next to the release version displays **total recorded page views**, not unique visitors. Refreshes and client-side page navigation can count again. No raw-IP list, browser fingerprint, identity cookie or custom visitor database is implemented. Browser privacy controls/ad blockers can reduce the recorded total. Do Not Track and Global Privacy Control disable collection in this integration.
+
+1. Open the existing **protube** Vercel project and enable **Web Analytics**.
+2. Create a Vercel access token under Account Settings → Tokens, scoped to the owning team with an appropriate expiry. Never paste the token into a public issue/chat or repository.
+3. In Project → Settings → Environment Variables, add server-only `PROTUBE_ANALYTICS_TOKEN`. The function automatically uses Vercel’s `VERCEL_PROJECT_ID` when system environment variables are exposed; `PROTUBE_ANALYTICS_PROJECT_ID` can explicitly override it with the existing project ID or name. For the existing team project use `PROTUBE_ANALYTICS_TEAM_SLUG=chandans-projects-5ba0efd3` (or supply `PROTUBE_ANALYTICS_TEAM_ID` instead). For the project override, `PROTUBE_ANALYTICS_PROJECT_ID=protube` is sufficient. Apply to Production. Never use `VITE_` for secrets.
+4. Deploy the website after those settings are in place. The standard script endpoint `/_vercel/insights/script.js` and `/api/views` bypass SPA fallback. The existing CSP permits these same-origin requests without broader script permissions.
+5. Visit production, then verify Analytics and `/api/views`. The view total may lag by five minutes; provider ingestion may also lag. Missing credentials, disabled analytics, unsupported provider responses and network/API errors show **—**, never a fabricated zero. A genuine zero is shown only when returned by the provider.
+
+The function queries Vercel’s production lifetime `visits/count` endpoint for `data.pageviews`, without date filters. The total belongs to the existing Vercel project, so a normal redeploy does not reset it. Neither local storage nor function memory is the source of truth: the in-memory/CDN cache only reduces API reads. New deployments and cold starts fetch the same provider total. Deleting analytics data or the project, moving to a new project or disabling analytics can still affect data; views before collection was enabled cannot be reconstructed.
+
+No API token is available in the development workspace, so native account activation and an authenticated production read must be verified after owner configuration. The feature works without credentials as an unavailable badge and does not prevent the rest of the website from loading.
+
+The website remains independent of Cargo, the embedded app and CircleCI. Static-only hosting needs an equivalent server function for `/api/views`; Vite preview serves the same handler locally.

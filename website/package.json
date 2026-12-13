@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "lint": "eslint .",
-    "test": "node tests/release.test.ts && node tests/meta.test.mjs && node tests/website-push.test.mjs",
+    "test": "node tests/release.test.ts && node tests/meta.test.mjs && node tests/website-push.test.mjs && node tests/views.test.mjs && node tests/analytics.test.ts",
     "test:e2e": "playwright test",
     "format": "prettier --write src tests scripts *.ts *.js *.json index.html *.md",
     "format:check": "prettier --check src tests scripts *.ts *.js *.json index.html *.md",
@@ -22,6 +22,7 @@
   "dependencies": {
     "@remotion/player": "4.0.549",
     "@tailwindcss/vite": "4.3.5",
+    "@vercel/analytics": "2.0.1",
     "gsap": "3.15.0",
     "hls.js": "1.7.5",
     "lucide-react": "^0.577.0",

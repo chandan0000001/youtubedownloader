@@ -94,3 +94,9 @@ The privacy comparison now contrasts a bounded amber warning gesture (a small de
 The final privacy treatment uses distinct supplied reaction scenes at the sequence hit: a sly-cat reaction for the remote-service example and a relaxed reaction for local control. These are deliberate editorial reactions rather than footage of hacking. Larger 16–21px node/lane headings, 13–15px explanation text and direct copy replace the earlier small captions. Sources and exact optimized derivatives are documented in assets/privacy-reactions/README.md.
 
 The privacy sequence advances every 0.9 seconds with a shorter loop hold. Comparison labels use stronger weights, and light-theme body text uses deeper purple/green neutrals; dark-theme foregrounds retain readable contrast.
+
+## Total views badge
+
+A small eye-icon badge beside the release link displays aggregate recorded website page views. Tabular numerals, a 34px minimum height, theme-aware colors and wrapping preserve the hero hierarchy at 320px. Unavailable data displays an em dash, not a made-up zero. The badge links to the updated privacy explanation. There is no count-up animation, IP-based deduplication or user identity store.
+
+The website now has one read-only server function for Vercel’s aggregate count. Provider storage owns the total across deployments; the CDN/in-memory cache only reduces reads. Official Vercel Analytics is injected only on the configured production origin, with query/fragment redaction and DNT/GPC handling. Local/preview builds do not collect analytics. The application and release pipeline remain independent.

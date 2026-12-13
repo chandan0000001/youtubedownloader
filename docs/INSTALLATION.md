@@ -1,29 +1,25 @@
-# ProTube Installation, Dependencies & Removal Guide
+# ProTube installation, application lifecycle and removal
 
-## 1. Binary Platforms & Support Matrix
+The published stable release remains [v0.1.6](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6). This branch implements **v0.1.7, a release candidate**. New lifecycle flags require a v0.1.7 executable; they cannot be added to an old executable by downloading a newer script. No v0.1.7 release is published until final validation and owner approval.
 
-Published CircleCI release packaging targets:
+## Supported platforms
 
-| Platform | Architecture | Precompiled Asset | Status |
-| :--- | :--- | :--- | :--- |
-| **Linux** | `x86_64` (`amd64`) | `protube-linux-x86_64` | Precompiled binary & installer supported (`install.sh`) |
-| **Windows** | `x86_64` (`AMD64`, Windows 11 x64) | `protube-windows-x86_64.exe` | Precompiled binary & installer supported (`install.ps1`, CircleCI `build-windows` + `windows-compat` unit tests verified; interactive Windows 11 desktop QA pending) |
-| **macOS** | Apple Silicon / Intel | None published | Source build via `build.sh` only (no precompiled binary; native macOS validation pending) |
-| **ARM / Other Linux** | `aarch64`, etc. | None published | Source build via `build.sh` only |
+| Platform | Official asset | Installation | Validation boundary |
+| --- | --- | --- | --- |
+| Linux x86_64 | `protube-linux-x86_64` | Per-user binary or shell installer | Linux runtime and release CI |
+| Windows x86_64 | `protube-windows-x86_64.exe` | Per-user binary or PowerShell installer | Native Windows CircleCI; interactive Windows 11 desktop QA is separate |
+| macOS Intel / Apple Silicon | None | Source compilation where compatible | Native runtime unverified without a macOS host |
+| ARM Linux / other CPUs | None | Source compilation where compatible | No published ARM binary or universal compatibility claim |
 
-The installers automatically detect your OS, CPU architecture, Linux package manager, and any existing ProTube binary on `PATH`, and refuse incompatible architectures cleanly without downloading mismatched executables.
+Never rename an incompatible executable to make it appear compatible. GitHub's automatic **Source code ZIP** and **tar.gz** links contain source snapshots, not a precompiled portable installer. ProTube does not currently publish portable ZIP packages, MSI or MSIX installers.
 
----
+## Recommended installation for normal users
 
-## 2. Recommended: Precompiled Binary Installation
+Binary users need no Rust, Cargo, Node.js, npm, CMake or compiler toolchain. The Linux bootstrap script uses Python 3 for HTTPS, JSON and checksum handling; Python is not a dependency of the Rust executable itself.
 
-> **Release Integrity & Setup Handoff:** `install.sh` and `install.ps1` verify the published GitHub release asset (published [`v0.1.6`](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6) or rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) against `SHA256SUMS.txt`, `release-manifest.json`, and `protube --build-info`, and delegate dependency setup directly to staged `protube setup` (`v0.1.5+`).
+### Current published stable scripts
 
-Checksums (`SHA256SUMS.txt`) and `release-manifest.json` are served from the same GitHub Release and provide integrity/corruption verification rather than independent cryptographic publisher signatures.
-
-### Linux (`x86_64`)
-
-Run as your normal user (Python 3 is used only by the installer script for HTTPS, JSON, and SHA-256 verification; do **not** run the whole script as root):
+Linux x86_64, as your normal user:
 
 ```bash
 curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.sh -o install.sh
@@ -31,13 +27,7 @@ less install.sh
 bash install.sh --version v0.1.6
 ```
 
-- Pass `--auto` (`bash install.sh --auto --version v0.1.6`) to consent directly to installing missing requirements via `protube setup --auto`. Supported adapters: **Arch/derivatives (`pacman`), Fedora (`dnf`), Ubuntu/Debian (`apt-get`), openSUSE (`zypper`), and macOS `Homebrew` (source builds only)**; `sudo` is requested only for privileged system packages and skipped/denied cleanly in non-interactive sessions.
-- Installs atomically into `~/.local/bin/protube` via a same-filesystem temporary file so any working binary stays intact if verification or replacement fails.
-- If `~/.local/bin` is not already on `PATH`, the installer prints the exact `PATH` line to add to your shell profile.
-
-### Windows (`x86_64`, PowerShell)
-
-Run PowerShell as your normal user:
+Windows x86_64, in Windows Terminal or PowerShell as your normal user:
 
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.ps1 -OutFile install.ps1
@@ -45,42 +35,83 @@ Get-Content .\install.ps1
 .\install.ps1 -Version v0.1.6
 ```
 
-- Pass `-Auto` (`.\install.ps1 -Auto -Version v0.1.6`) to run `protube.exe setup --auto` via **WinGet** (`yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`; `Gyan.FFmpeg` supplies both `ffmpeg` and `ffprobe`, so it is requested once).
-- **Windows PATH refresh:** After WinGet installs packages, `protube setup` reads `HKLM` and `HKCU` `Path` entries from the Windows Registry (plus `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%USERPROFILE%\.deno\bin`, and `%USERPROFILE%\.local\bin`) and refreshes the current process `PATH` automatically before rechecking dependencies—no terminal restart or reboot required.
-- Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and appends `%LOCALAPPDATA%\ProTube\bin` once to User `Path`. If a previous `protube.exe` process is running during an upgrade, the old binary is moved to `.protube-backup-*.old` until the process exits.
+Respect your organization's script policy. Do not disable system-wide execution policies, Defender, SmartScreen or Mark of the Web. The installer refreshes session PATH after WinGet updates persistent user/machine PATH. A new terminal may still be needed after application installation.
 
----
+### v0.1.7 script workflow after publication
 
-## 3. Runtime Requirements & Dependency Checking (`--doctor`)
+The following version-pinned URLs become usable **after the approved v0.1.7 tag exists**. Until then use a validated candidate artifact or the published stable instructions above.
 
-Binary users do **not** need Rust, Cargo, Node.js, npm, CMake, or Visual Studio Build Tools.
+```bash
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.sh -o install.sh
+less install.sh
+bash install.sh --version v0.1.7
+```
 
-| Requirement | Minimum Verified | Feature / Purpose | Package Examples |
-| :--- | :--- | :--- | :--- |
-| **`yt-dlp`** | `2025.11.12` | Core extraction & downloads | `yt-dlp` / `winget install --id yt-dlp.yt-dlp` |
-| **`ffmpeg`** | `4.4` | Merging 720p+/4K streams, MP3/M4A/WAV encoding, cover-art tagging | `ffmpeg` / `winget install --id Gyan.FFmpeg` |
-| **`ffprobe`** | `4.4` | Stream verification (bundled with `ffmpeg` on standard packages) | Included in `ffmpeg` / `Gyan.FFmpeg` |
-| **`deno`** | `2.3.0` | Local JavaScript challenge solving for full YouTube extraction | `deno` / `winget install --id DenoLand.Deno` |
-| **Local `yt-dlp-ejs`** | Detected in `yt-dlp --ignore-config --no-remote-components --verbose --simulate` | Challenge scripts for YouTube JS extraction | Bundled in official `yt-dlp` releases / distro `yt-dlp-ejs` |
-| **`gallery-dl`** (`v0.1.6+`) | `1.32.20` | Full Instagram posts, `/share/` fallback & multi-item carousels (non-blocking for YouTube & X) | `pacman -S gallery-dl` / `pipx install gallery-dl` / `winget install --id mikf.gallery-dl` / `brew install gallery-dl` |
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.ps1 -OutFile install.ps1
+Get-Content .\install.ps1
+.\install.ps1 -Version v0.1.7
+```
 
-- ProTube checks actual executable launch capability and parsed versions—not merely package manager database records—with bounded 8-second local probes and **zero** network requests or unrestricted `--remote-components`.
-- Installing Node.js alone does **not** satisfy ProTube's Deno/EJS YouTube JavaScript check. Consult the official [yt-dlp Dependencies](https://github.com/yt-dlp/yt-dlp#dependencies) and [yt-dlp EJS Guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) if your Linux distribution packages `yt-dlp` without `yt-dlp-ejs`.
-- Compatible preinstalled dependencies are reused automatically.
-- **Application startup & pre-download guard:** Run `protube --doctor` or `protube --doctor --json` anytime (and `/api/health` in Browser UI). Before starting a download, `dependencies::require_for_source` verifies required executables so jobs fail clearly upfront rather than halfway through; unrelated Settings, History, Diagnostics, and Help commands stay usable even when tools are missing.
+Both scripts select the correct published platform asset, verify SHA-256/checksum/manifest/build identity, then delegate installation to the staged executable's native lifecycle manager. Legacy script logic is retained only for releases without lifecycle flags. Missing-only automatic dependency setup is selected with `bash install.sh --auto` or `.\install.ps1 -Auto`.
 
-### Integrated Setup Assistant (`protube setup`)
+## Direct executable installation (v0.1.7+)
 
-Run `protube setup` directly anytime (also invoked automatically on first launch or after `protube update` introduces new runtime requirements such as Deno `>= 2.3.0`):
-- **`[1] Auto Setup`:** Shows the exact missing-only packages and structured subprocess commands, asks explicit confirmation, acquires `~/.local/share/protube/setup.lock` (`%LOCALAPPDATA%\protube\setup.lock`) to prevent concurrent setup runs, executes system installs, refreshes `PATH`, and rechecks all five dependencies.
-- **`[2] Manual Setup`:** Prints copyable OS/distro-specific commands and official upstream release URLs without invoking package managers, then pauses cleanly for a **Recheck Dependencies** pass.
-- **`[3] Recheck Dependencies`:** Refreshes `PATH` and reruns parallel 8-second local executable probes (`Installed`, `Missing`, `Incompatible`, `Inaccessible`, `Unverified`).
-- **`[4] Skip for Now`:** Saves `(version, missing_fingerprint)` in SQLite so ProTube stops interrupting startup until you upgrade to a newer version or your installed dependency set changes.
-- **`[5] Quit`:** Exits cleanly without altering your installation.
+Download the matching executable, `SHA256SUMS.txt` and `release-manifest.json` from the **same approved release or validated candidate artifact set**. Check integrity before executing. Keep the metadata beside the downloaded Windows executable. The lifecycle manager checks published release integrity when it recognizes an official release filename; renamed/custom/source executables have local build-identity checks rather than an independent publisher signature.
 
-> **Note:** Missing or outdated `gallery-dl` disables Instagram `gallery-dl` fallback extraction while leaving YouTube, playlists, YouTube Music, and X (Twitter) completely operational (`require_for_source`). Never use unsafe `pip --break-system-packages` flags; ProTube uses OS packages or isolated `pipx` when auto-installing.
+Linux:
 
-CLI quick commands (`--doctor` reports all ready without repair instructions when healthy):
+```bash
+chmod +x protube-linux-x86_64
+./protube-linux-x86_64 --install
+protube --install-info
+protube --doctor
+protube
+```
+
+Windows:
+
+```powershell
+.\protube-windows-x86_64.exe --install
+protube --install-info
+protube --doctor
+protube
+```
+
+The destination is `~/.local/bin/protube` on Unix and `%LOCALAPPDATA%\ProTube\bin\protube.exe` on Windows. Installation stages on the destination filesystem, locks competing lifecycle operations, verifies identity, refuses unrelated executables/newer versions, and rolls back failed replacements. No whole-system search is performed.
+
+On Unix, a lifecycle-owned PATH activation line is added once to `.profile` and existing `.bashrc`/`.zshrc` files. A fixed activation file lives under the lifecycle metadata directory. Existing shell content is preserved. Start a new terminal, or source the displayed activation file. Uninstall removes only its exact activation line; shared `~/.local/bin` remains.
+
+On Windows the native manager maintains the dedicated user PATH entry and one HKCU Installed Apps entry. Windows Settings → Apps → Installed apps → **ProTube** → Uninstall invokes the same native `--uninstall` command. Application icons/version metadata do not confer Authenticode signatures or SmartScreen reputation. An optional Start Menu shortcut is created with `--install --start-menu` (or PowerShell installer `-StartMenu`).
+
+Existing unregistered v0.1.6 executables at the managed location are inspected and migrated in place. History/settings/media are not reset. External package-managed locations are not modified by the native remover; use their owning package manager. `--install-info` reports managed, legacy, portable, direct, custom, source or package-location detection. Detection is conservative, not a claim to recognize every third-party package manager.
+
+## Portable and custom execution
+
+An executable can be used without installation:
+
+```powershell
+.\protube-windows-x86_64.exe --version
+.\protube-windows-x86_64.exe --port auto
+```
+
+```bash
+chmod +x protube-linux-x86_64
+./protube-linux-x86_64 --port auto
+```
+
+Portable use does not register Windows Installed Apps. Close the program and delete **only its executable** when finished. `--uninstall` prints precise manual-removal guidance for portable/custom/source locations. Never recursively delete an extraction directory or Git checkout because it happens to contain ProTube. Source repositories and Cargo build directories remain user-owned.
+
+## Runtime dependencies and setup
+
+| Tool | Minimum | Purpose |
+| --- | --- | --- |
+| yt-dlp | 2025.11.12 | Supported extraction/download paths |
+| FFmpeg / FFprobe | 4.4 | Conversion, merge and stream verification |
+| Deno | 2.3.0 | Full YouTube JavaScript solving |
+| Local yt-dlp-ejs | Matching yt-dlp distribution | Local challenge scripts; Deno alone is insufficient |
+| gallery-dl | 1.32.20 | Instagram fallback; absence does not block YouTube/X |
+
 ```bash
 protube --doctor
 protube --doctor --json
@@ -88,102 +119,124 @@ protube setup
 protube setup --auto
 protube setup --manual
 ```
-And in Browser UI Settings, the **Dependency Manager** card displays statuses, versions, paths, copyable commands, and **Recheck Dependencies** (`/api/dependencies/recheck`, while blocking remote LAN setup execution with `403`).
 
----
+The assistant checks actual executable launch/version compatibility, offers **Auto Setup**, **Manual Setup**, **Recheck Dependencies**, **Skip for Now**, and **Quit**. Auto Setup displays its missing-only plan and asks consent before package changes/elevation. Manual Setup prints commands; it does not run package managers. Skipping allows application installation but does not claim runtime readiness. Lifecycle information and removal work without media tools. Local EJS and Deno stay compatible with the existing sandbox; unrestricted remote components remain disabled.
 
-## 4. Developer Source Compilation (`build.sh` / `build.ps1`)
+### Distribution-specific packages
 
-Compiling from source is separate from end-user binary installation and requires Rust (`cargo`), Node.js + `npm`, `cmake`, and a C/C++ toolchain (`gcc`/`base-devel` on Linux; Visual Studio C++ Build Tools on Windows):
+Review the generated `protube setup --manual` plan on your actual host. Repository versions and enabled repositories differ.
 
-### Linux / macOS (From Source Checkout)
 ```bash
-git clone https://github.com/chandan0000001/youtubedownloader.git
-cd youtubedownloader
+# Arch and supported derivatives
+sudo pacman -S --needed -- yt-dlp yt-dlp-ejs ffmpeg deno gallery-dl
+
+# Fedora: verify compatible Deno and local EJS separately if repositories omit them
+sudo dnf install -y -- yt-dlp ffmpeg gallery-dl
+
+# Ubuntu / Debian: official repositories can contain older versions
+sudo apt-get update
+sudo apt-get install -y -- yt-dlp ffmpeg pipx
+pipx install gallery-dl
+
+# openSUSE, where the packages/repositories are available
+sudo zypper install -y -- yt-dlp ffmpeg deno gallery-dl
+```
+
+Windows Auto Setup uses WinGet IDs `yt-dlp.yt-dlp`, `Gyan.FFmpeg` (also FFprobe), `DenoLand.Deno`, and `mikf.gallery-dl`. macOS source environments use the existing Homebrew adapter. Do not reinstall compatible dependencies or use `pip --break-system-packages`.
+
+Official requirements: [yt-dlp dependencies](https://github.com/yt-dlp/yt-dlp#dependencies), [local EJS guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Distro packages need their own compatibility checks.
+
+## Developer source builds
+
+Build dependencies are Git, Rust/Cargo, Node.js/npm, CMake, and a native C/C++ toolchain. Windows uses MSVC/Visual Studio C++ Build Tools; Unix uses the host compiler. These are separate from runtime dependencies. Install source toolchains deliberately; normal binary users do not need them.
+
+From this candidate checkout:
+
+```bash
+git switch feature/unified-application-lifecycle
 bash build.sh
 ```
-*(Installers also support `--from-source` / `-FromSource`, which delegates to `build.sh` / `build.ps1` inside a source checkout.)*
 
-### Windows (PowerShell, From Source Checkout)
 ```powershell
-git clone https://github.com/chandan0000001/youtubedownloader.git
-cd youtubedownloader
+git switch feature/unified-application-lifecycle
 .\build.ps1
 ```
 
-#### OS-Specific Manual Build Packages
-- **Arch Linux:** `sudo pacman -S --needed base-devel cmake rust nodejs npm yt-dlp ffmpeg deno gallery-dl git`
-- **Fedora:** `sudo dnf install -y @development-tools cmake gcc gcc-c++ git nodejs npm yt-dlp ffmpeg deno pipx && pipx install gallery-dl && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-- **Ubuntu / Debian:** `sudo apt update && sudo apt install -y curl git ffmpeg nodejs npm pipx build-essential cmake pkg-config`, install official `yt-dlp` (with EJS), `deno` (`>= 2.3.0`), `pipx install gallery-dl`, and Rust via `rustup`.
-- **Windows Manual Toolchain:** `Microsoft.VisualStudio.2022.BuildTools` (C++ Desktop workload), `Kitware.CMake`, `OpenJS.NodeJS.LTS`, `Rustlang.Rustup`, plus `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`.
+After publication, a version-pinned clone is:
 
----
-
-## 5. Updating & Safe Uninstallation
-
-### Updating ProTube
 ```bash
-protube --version
-protube --build-info
-protube --check-update
-protube update           # Verified release download + SHA-256 staging + rollback
-protube update --manual  # Explicit source rebuild from clean official git checkout
+git clone --branch v0.1.7 --depth 1 https://github.com/chandan0000001/youtubedownloader.git
+cd youtubedownloader
+bash build.sh
 ```
-From an existing git clone: `git pull --ff-only origin main` then re-run `bash build.sh` (or `.\build.ps1`).
 
-### Safe Uninstallation (Application-Only)
+Windows uses `.\build.ps1` instead. macOS source compilation uses `bash build.sh` after manually installing the required compatible toolchain; native macOS behavior remains unverified. Source scripts delegate final installation to the same native manager.
 
-- **Linux / macOS:** `bash uninstall.sh`
-- **Windows:** `.\uninstall.ps1`
+For GitHub Source code ZIP/tar.gz, extract the source snapshot into a directory you own, inspect it, install build prerequisites, then run `bash build.sh` or `.\build.ps1`. Source archives may lack embedded Git commit identity; this does not make them verified release binaries. Retain the checkout/archive extraction directory after uninstalling.
 
-**What is removed vs. preserved:**
-- Removes **only** `~/.local/bin/protube` (Linux/macOS) or `%LOCALAPPDATA%\ProTube\bin\protube.exe` plus its empty `ProTube\bin` folder & dedicated User `PATH` entry (Windows). Shared `~/.local/bin` is never deleted.
-- **Explicitly preserves** every shared system dependency—including **`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `gallery-dl`, `Python`/`pipx`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, and `Visual Studio Build Tools`**—even if originally installed via ProTube Auto Setup.
-- **Explicitly preserves** all downloaded media (`~/Downloads/ProDownloader`), settings, download history, and cookies. If you ever choose to remove ProTube app data manually, inspect `~/.local/share/protube`, `~/.config/protube`, `~/.cache/protube` (Linux) or `%LOCALAPPDATA%\protube` (Windows).
+Manual compilation without installation:
 
----
+```bash
+npm --prefix ui ci
+npm --prefix ui run build
+cargo build --release --locked
+./target/release/protube --build-info
+```
 
-## 6. Staging (`.protube_tmp`), Storage Numbers & Environment Variables
+On Windows the last command is `.\target\release\protube.exe --build-info`. The standalone `website/` is never needed to build ProTube.
 
-- **Purpose of `.protube_tmp`:** Created inside your destination root (with `0o700` on Unix and the `FILE_ATTRIBUTE_HIDDEN` attribute preserved alongside existing attributes on Windows) so multi-part streams and FFmpeg merges stay on the same filesystem for atomic final publication (`rename`). Successful jobs remove temporary job files immediately; failed/cancelled transfers are cleaned or deferred cleanly when Windows holds temporary locks, while preserving active sibling instances and lock/ownership markers. An empty `.protube_tmp` root or active lock marker is normal and not a leak.
-- **Storage Estimates vs. Reservations:** ProTube intentionally displays **Est. media** (predicted final size), **Est. peak** (simultaneous temp + mux overhead before publication), **Reserved** (active cross-process SQLite leases), **Available** (excluding `PROTUBE_MIN_FREE_DISK_BYTES`), and actual final file sizes separately.
+## Updates and restart
 
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `PROTUBE_DATA_DIR` | `~/.local/share/protube` (`%LOCALAPPDATA%\protube`) | SQLite database, cross-process lease state, and LAN TLS certificates |
-| `PROTUBE_CONFIG_DIR` | `~/.config/protube` | Configuration directory |
-| `PROTUBE_CACHE_DIR` | `~/.cache/protube` | Fallback instance temp/cache directory |
-| `PROTUBE_MAX_PENDING` | `32` | Maximum bounded pending-job queue depth |
-| `PROTUBE_TEMP_TTL_SECS` | `1800` (30 min) | Retention period for interrupted/resumable temp files |
-| `PROTUBE_SERVED_TTL_SECS` | `600` (10 min) | Post-delivery retention before eviction eligibility |
-| `PROTUBE_TEMP_MAX_BYTES` | `4294967296` (4 GiB) | Cross-process temporary storage ceiling |
-| `PROTUBE_MIN_FREE_DISK_BYTES` | `1073741824` (1 GiB) | Minimum host free-disk reserve during admission checks |
-| `PROTUBE_UNKNOWN_SIZE_RESERVATION_BYTES` | `268435456` (256 MiB) | Conservative floor when size metadata is unavailable |
-| `PROTUBE_MAX_METADATA_BYTES` | `8388608` (8 MiB) | Max metadata payload size (`net_guard.rs`) |
-| `PROTUBE_METADATA_TIMEOUT_SECS` | `45` | Metadata inspection timeout |
-| `PROTUBE_INACTIVITY_TIMEOUT_SECS` | `120` | Active transfer inactivity stall timeout |
-| `PROTUBE_DISABLE_YTDLP_PROXY` | unset (`0`) | Set `1` to bypass ProTube's SSRF proxy (compatibility opt-out; lowers isolation) |
-| `PROTUBE_INSECURE_HTTP` | `0` | Opt-in to plain HTTP in `--lan` mode (`1` to enable) |
-| `PROTUBE_BANNER_THEME` | `rgb_fade` | Override terminal banner gradient (`rgb_fade`, `aurora`, `classic_purple`, `monochrome`) |
-| `PROTUBE_NO_UPDATE_CHECK` | unset | Set to disable startup background update checks |
-| `PROTUBE_UPDATE_TIMEOUT_SECS` | `12` | Background HTTP request timeout for update discovery |
-| `PROTUBE_UPDATE_CACHE_TTL_SECS` | `300` (5 min) | Shared SQLite update-check cache TTL |
-| `NO_COLOR` | unset | Disable terminal ANSI color & OSC 8 hyperlink escapes (`no-color.org` standard) |
-| `PROTUBE_API_ORIGIN` | `http://127.0.0.1:5050` | Vite frontend dev proxy target when running `ui` standalone against a custom server port |
+```bash
+protube --check-update
+protube update
+protube update --manual
+```
 
-### Dynamic Port Options (Browser / Mobile Mode)
-- Pass `--port <1-65535|auto>` or numeric shorthand `--<PORT>` (e.g., `protube --5050`, `protube --5173`, `protube --8080`, `protube --9000`, `protube --port auto`). Plain `protube` launches interactive terminal mode; `5050` remains the default documented port.
-- ProTube rejects browser-blocked ports per the WHATWG Fetch standard (e.g., `6000`, `22`, `5060`, `10080`), binds and retains the TCP listener atomically, suggests an open port when an explicit port is busy (interactive approval or clean non-interactive error), and never terminates other running processes.
+A verified binary replacement does not change the running process. The terminal explicitly distinguishes previous, installed and running versions, then offers **Restart ProTube now** or **Exit and restart manually**. The old input loop exits after a successful update. Choosing restart launches the verified new executable after owned resources are released. Launch failure leaves the installed update available for manual launch; no repeated restart loop is created.
 
----
+Browser updates leave a persistent restart-required notice. Only local loopback users can request restart, and active/queued downloads block it. The browser reconnects on the same concrete port. Remote LAN users cannot install, uninstall, run privileged setup or restart the host. Restart creates new live browser sessions; pair again where required. No active download is automatically terminated for a restart.
 
-## 7. Release Verification Status (`v0.1.6` published)
+`protube update --manual` protects user Git checkouts and reports a skipped outcome when it only prints instructions or the user cancels. It must not report a successful update in those cases.
 
-Published `v0.1.6` uses the exact validated commit `56ada504c761badd17d66706a63ac49bdd1be202e4728640c8d9b985a85e02f2`.
-[Validation pipeline #53](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/53) passed before main was fast-forwarded to that commit.
-[Production pipeline #54](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/54) passed tests, Linux and Windows builds, artifact verification and publishing.
-[Tag promotion #56](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/56) reused the verified production artifacts without recompilation.
+## Safe removal (v0.1.7+)
 
-Linux `--version`, `--build-info` and `--help` smoke checks passed against the downloaded releases. The published v0.1.5 Linux executable discovered v0.1.6 through its live check-only updater using disposable configuration/data/cache directories. Both binary hashes match the production metadata, checksums and manifests.
+```bash
+protube --uninstall --dry-run
+protube --uninstall
+protube --uninstall --purge
+```
 
-Interactive Windows 11 installation, real Windows Instagram login and native macOS were not rerun during this release publication. Windows release CI passed; native macOS remains unverified and has no precompiled asset. Auth-gated Instagram content still requires a valid user-provided session as documented.
+Normal uninstall shows its method, paths and preservation policy, requires terminal confirmation, refuses active instances, and removes only verified owned application/integration files. Windows Settings uses the same command. Windows self-removal uses a copied native helper with a token-bound plan, a bounded parent-exit wait and a fixed deletion scope; no temporary shell script or arbitrary shell command is used. Unsupported/locked helper cleanup is reported as deferred rather than claiming total removal.
+
+By default preserve **all downloaded media, settings/history, managed and user-supplied cookies, repositories, user content and every shared dependency**: yt-dlp, FFmpeg, FFprobe, Deno, gallery-dl, Python/pipx, Rust/Cargo, Node.js/npm, Git, CMake, VS Build Tools and unrelated packages.
+
+Purge requires separate explicit confirmation after the exact scope is shown. It deletes only the default ProTube `db.sqlite`/WAL/SHM and managed `instagram_cookies.txt` files. It does not recursively erase data/cache directories, active instance staging, reservations, custom cookie files or media. Coordination lock files and empty metadata directories may remain. Unsafe overrides (`PROTUBE_DATA_DIR`, `PROTUBE_CONFIG_DIR`, `PROTUBE_CACHE_DIR`), symlinks/reparse points and filesystem-root layouts are rejected; inspect custom locations manually.
+
+Legacy releases use the inspected `bash uninstall.sh` / `.\uninstall.ps1` scripts from their source/tag. The new scripts delegate when lifecycle flags exist and otherwise use a verified, confirmed, application-only fallback. Old binaries cannot execute `--uninstall` until upgraded. For developer builds installed into the managed location, native uninstall removes the installed copy while retaining the source and `target/` directory.
+
+After removal open a new terminal and check command resolution:
+
+```bash
+command -v protube
+command -v ffmpeg
+command -v yt-dlp
+```
+
+```powershell
+Get-Command protube -ErrorAction SilentlyContinue
+Get-Command ffmpeg, yt-dlp
+Test-Path "$env:LOCALAPPDATA\ProTube\bin\protube.exe"
+```
+
+Another portable/package-managed ProTube on PATH can still resolve. Do not delete it automatically.
+
+## Storage, authentication and security boundaries
+
+The download engine is unchanged. `.protube_tmp` is private per-job staging on the appropriate filesystem; Windows adds Hidden without clearing attributes. Successfully completed/cancelled/failed job artifacts follow existing guarded cleanup; active siblings and reservations remain protected. An empty staging root is not a leak.
+
+Est. media, reserved processing peak, actual downloaded bytes, final output size and usable free space are separate values. Storage quotas are soft monitoring/reservations rather than kernel-enforced quotas. Linux strict namespace/Landlock support and Windows ProxyCompatibility have different isolation guarantees. Checksums from a release do not provide independent publisher authentication.
+
+See [architecture and limitations](ARCHITECTURE_AND_USAGE.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), and [v0.1.7 release notes](RELEASE_NOTES_v0.1.7.md).
+
+Lifecycle ownership/coordination live in `~/.protube/lifecycle` (Windows: `%USERPROFILE%\.protube\lifecycle`), independently of application data overrides. After upgrading an unregistered v0.1.6 copy, run `protube --install` once to explicitly opt into native registration. Portable copies are never automatically registered. Manual source updates retain previous source caches for inspection instead of deleting ignored user files.

@@ -320,6 +320,8 @@ export interface HealthInfo {
   auth_required: boolean;
   tls_enabled: boolean;
   lan_mode: boolean;
+  restart_required?: boolean;
+  installed_version?: string | null;
 }
 
 export interface UpdateCheckInfo {
@@ -347,6 +349,7 @@ export interface UpdateCheckInfo {
 }
 
 export interface ApplyUpdateResp {
+  restart_required?: boolean;
   ok: boolean;
   already_current?: boolean;
   version?: string | null;

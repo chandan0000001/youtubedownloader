@@ -119,6 +119,10 @@ def main() -> int:
         "size_bytes": len(sums_bytes),
     }
 
+    from verify_windows_resources import inspect_resources
+    if tuple(map(int,version.split("."))) >= (0,1,7):
+        inspect_resources(Path("verified/release-assets/protube-windows-x86_64.exe"), version)
+
     manifest = {
         "schema_version": 1,
         "version": version,

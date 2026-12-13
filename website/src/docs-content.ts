@@ -8,6 +8,113 @@ export type DocSection = {
 };
 export type Doc = { title: string; intro: string; sections: DocSection[] };
 export const docs: Record<string, Doc> = {
+  lifecycle: {
+    title: "Application lifecycle · v0.1.7 candidate",
+    intro:
+      "One native manager for installation, ownership, update registration and safe removal. These flags require v0.1.7; published v0.1.6 downloads do not support them.",
+    sections: [
+      {
+        title: "Release availability",
+        text: [
+          "v0.1.7 is a development candidate awaiting full Linux/Windows artifact validation and owner release approval. The download portal continues to serve the verified published stable release. Do not assume the candidate version tag or its scripts are already published.",
+        ],
+      },
+      {
+        title: "Direct Windows executable installation",
+        shell: "PowerShell",
+        code: ".\\protube-windows-x86_64.exe --install\nprotube --install-info\nprotube --doctor",
+        text: [
+          "For a verified v0.1.7 candidate or approved release, keep its executable, SHA256SUMS.txt and release-manifest.json together. Install as your normal user. The managed destination is %LOCALAPPDATA%\\ProTube\\bin\\protube.exe, with a dedicated user PATH entry and one HKCU Windows Installed Apps registration.",
+          "Windows Settings → Apps → Installed apps → ProTube → Uninstall invokes the same native remover. A portable executable is not registered unless installation is explicitly selected. An optional native Start Menu shortcut is selected with --install --start-menu.",
+        ],
+      },
+      {
+        title: "Direct Linux release binary",
+        shell: "bash",
+        code: "chmod +x protube-linux-x86_64\n./protube-linux-x86_64 --install\nprotube --install-info\nprotube --doctor",
+        text: [
+          "Installation uses ~/.local/bin/protube, per-user ownership metadata, staging, verification, locking and rollback. Existing v0.1.6 copies at the managed path are migrated without resetting settings/history/media. Existing unrelated/newer executables are not silently overwritten.",
+          "The shell activation line is added once to .profile and existing .bashrc/.zshrc files. Open a new terminal or source the printed activation file. Shared executable directories and unrelated profile content are preserved.",
+        ],
+      },
+      {
+        title: "Runtime tools are separate",
+        code: "protube setup\nprotube setup --auto\nprotube setup --manual\nprotube --doctor --json",
+        text: [
+          "Auto, Manual, Recheck, Skip and Quit reuse the existing missing-only dependency assistant. Skipping installation requirements does not claim that downloads are ready. Lifecycle information and removal work without yt-dlp, FFmpeg, Deno or gallery-dl.",
+          "Binary users do not need Rust/Cargo/Node.js or a compiler. Source developers do. macOS and ARM do not have published binary assets; native macOS lifecycle behavior remains unverified.",
+        ],
+      },
+      {
+        title: "Portable, source ZIP and package installations",
+        text: [
+          "An extracted executable can run without registration. Close it and delete only the verified executable; never recursively remove its extraction folder. GitHub Source code ZIP/tar.gz downloads are source snapshots requiring compilation, not binary installers. No portable ZIP package is currently published.",
+          "A developer-installed managed copy can be removed while its repository/target directory stays intact. An executable running from a source/custom location receives manual-removal guidance. Use the owning package manager for external package installations.",
+        ],
+      },
+      {
+        title: "Update and restart",
+        code: "protube --check-update\nprotube update\nprotube update --manual",
+        text: [
+          "Replacement on disk does not upgrade the running process. The terminal shows previous and installed versions, then offers Restart ProTube now or Exit and restart manually. It leaves the old input loop after a successful update.",
+          "The browser keeps a restart-required notice after reload. Restart is local-host-only, blocks active/queued jobs, preserves the concrete port and reconnects with bounded polling. LAN users cannot restart, install or uninstall the host. Restart creates new live browser sessions; re-pair where necessary. Launch failures leave the verified executable available for manual restart.",
+        ],
+      },
+      {
+        title: "Inspect removal before confirming",
+        code: "protube --uninstall --dry-run\nprotube --uninstall\nprotube --uninstall --purge",
+        text: [
+          "The manager lists its verified scope before interactive confirmation, checks ownership and active instances, and removes application-owned executable/registration/activation entries. Every shared dependency, source checkout and downloaded file is preserved by default.",
+          "Purge additionally confirms only the default database/WAL/SHM and managed Instagram cookie files. It refuses custom data-directory overrides and symlink/reparse escapes. It does not recursively delete caches, active staging, storage reservations, arbitrary cookie files or media. Coordination locks/empty metadata roots may remain.",
+          "Windows self-removal uses a bounded native helper with verified paths and hashes, not a shell script. Unsupported helper-image cleanup is reported as deferred with the exact remaining file.",
+        ],
+      },
+      {
+        title: "SmartScreen and future signing",
+        text: [
+          "The RGB icon and PE version metadata identify the application; they do not provide Authenticode signing or remove low-reputation SmartScreen warnings. Keep Defender, SmartScreen and Mark of the Web protections enabled. Checksums provide integrity, not independent publisher authentication.",
+          "Future optional signing must happen before checksums/manifests are generated and use separately managed owner credentials. No paid signing service or mandatory signing secret is added to CI.",
+        ],
+      },
+    ],
+  },
+  instagram: {
+    title: "Instagram authentication",
+    intro:
+      "Configure an authorized local session when an eligible post requires it. Never submit account credentials to this public website.",
+    sections: [
+      {
+        title: "Exact terminal menu",
+        code: "protube",
+        text: [
+          "Enter s for Settings → Instagram Auth. Select Import & Validate Netscape cookies.txt file, or Use Chrome / Brave / Firefox / Chromium browser cookies (for Instagram only). Reopen the submenu and select Check active Instagram session status, then retry the eligible media URL.",
+          "To clear it, select Remove / Clear Instagram session. This clears ProTube's setting and managed copy, not the original supplied file or your browser account. Local browser Settings expose the same application feature; LAN clients cannot mutate host cookies.",
+        ],
+      },
+      {
+        title: "Choose the correct browser profile",
+        text: [
+          "Browser selection uses the existing local extractor and the configured browser name. The current menu has no named-profile picker. For another profile, export an authorized Netscape cookies.txt file locally and import it.",
+          "Browser database locks, Windows app-bound encryption, macOS keychain permissions and Linux secret-store access can prevent extraction. Use the same OS account, respect browser restrictions and use an authorized local export when necessary. Do not disable OS protections.",
+        ],
+      },
+      {
+        title: "Storage and validation",
+        text: [
+          "The managed copy is protube_config_dir()/instagram_cookies.txt: Linux ~/.config/protube (or XDG), Windows %APPDATA%\\protube, macOS ~/Library/Application Support/protube. PROTUBE_CONFIG_DIR can override application configuration; native purge refuses arbitrary overrides. Imported originals remain user-owned.",
+          "Local validation checks Netscape format, Instagram rows and an active sessionid within guarded size/path limits. It is not a live account authentication check. Browser status confirms configuration, not that Instagram will accept the session. Replace expired/revoked sessions locally and retry without spamming rate limits.",
+        ],
+      },
+      {
+        title: "Supported content and responsible support",
+        text: [
+          "Posts, Reels, eligible share links and carousels remain supported by the existing engine. Stories, Highlights and profile-picture extraction are planned/deferred, not implemented in v0.1.7. Authentication does not bypass private-account permission or age/eligibility restrictions.",
+          "Never send raw cookies, passwords, tokens or session IDs to the developer or issue tracker. Share only sanitized version/build/OS/error details. Necessary authenticated platform requests still contact Instagram; this website never collects your Instagram credentials.",
+        ],
+      },
+    ],
+  },
+
   installation: {
     title: "Installation & setup",
     intro:
@@ -293,6 +400,15 @@ export const docs: Record<string, Doc> = {
     intro:
       "Remove ProTube while preserving shared tools and the media you downloaded.",
     sections: [
+      {
+        title: "Native v0.1.7 removal",
+        code: "protube --uninstall --dry-run\nprotube --uninstall\nprotube --uninstall --purge",
+        text: [
+          "These lifecycle flags require v0.1.7, currently a release candidate. The native guide explains ownership validation, explicit purge scope, Windows Installed Apps removal, active-instance protection and portable/source behavior. Existing v0.1.6 users should use the legacy commands below until upgraded.",
+          "Uninstalling ProTube never uninstalls shared dependencies. Settings/history/cookies and media remain by default; purge never removes downloaded media or arbitrary supplied cookies.",
+        ],
+      },
+
       {
         title: "Linux / Unix removal",
         text: [

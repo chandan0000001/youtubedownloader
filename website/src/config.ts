@@ -1,6 +1,7 @@
 export const REPO = "https://github.com/chandan0000001/youtubedownloader";
 export const TELEGRAM = "https://t.me/coder_chandan";
 export const STABLE = "v0.1.6";
+export const CANDIDATE = "v0.1.7";
 export const RAW =
   "https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6";
 export const installLinux = `curl -fL ${RAW}/install.sh -o install.sh
@@ -20,6 +21,8 @@ export const docLinks = [
   ["configuration", "Configuration"],
   ["troubleshooting", "Troubleshooting"],
   ["uninstall", "Uninstall"],
+  ["lifecycle", "Install, update & remove"],
+  ["instagram", "Instagram authentication"],
 ] as const;
 export const routePaths = [
   "/",

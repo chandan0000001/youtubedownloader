@@ -154,6 +154,17 @@ def main():
         info = subprocess.check_output([str(binary), "--build-info"], text=True, timeout=15)
         if ("v" + version) not in info or commit[:12] not in info:
             raise ValueError("Executable version or embedded commit identity mismatch")
+        # v0.1.7+ owns installation, registration and rollback in one native module.
+        try:
+            help_text = subprocess.check_output([str(binary), "--help"], text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            help_text = ""
+        if "--install-info" in help_text:
+            command = [str(binary), "--install", "--install-method", "shell_script"]
+            if args.auto:
+                command.append("--auto")
+            run(command, timeout=1800)
+            return
         setup(binary, "auto" if args.auto else "interactive")
         bindir = Path.home() / ".local/bin"
         bindir.mkdir(parents=True, exist_ok=True)

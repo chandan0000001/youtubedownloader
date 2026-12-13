@@ -1,6 +1,7 @@
 pub mod ascii_art;
 pub mod auth;
 pub mod cli;
+pub mod lifecycle;
 pub mod ports;
 pub mod range;
 pub mod setup;
@@ -23,6 +24,29 @@ use web::ServerOptions;
     about = "ProTube — Secure Local & LAN YouTube, Playlist, YT Music, Instagram & X Downloader (Terminal + Browser/Mobile)"
 )]
 struct CliArgs {
+    /// Install this executable into the managed per-user application location
+    #[arg(long, conflicts_with_all=["uninstall", "install_info", "doctor", "update", "check_update", "setup", "port"])]
+    install: bool,
+    /// Show installation detection and validated ownership metadata
+    #[arg(long, conflicts_with_all=["install", "uninstall"])]
+    install_info: bool,
+    /// Remove only verified ProTube-owned installation resources
+    #[arg(long, conflicts_with_all=["install", "install_info", "update", "doctor", "setup", "port"])]
+    uninstall: bool,
+    /// Also purge explicitly listed managed application data (never media)
+    #[arg(long, requires = "uninstall")]
+    purge: bool,
+    /// List uninstall targets without changing files
+    #[arg(long, requires = "uninstall")]
+    dry_run: bool,
+    /// Create a per-user Start Menu shortcut (Windows only)
+    #[arg(long, requires = "install")]
+    start_menu: bool,
+    #[arg(long, hide = true, requires = "install")]
+    install_method: Option<String>,
+    #[arg(long, hide = true)]
+    lifecycle_helper: Option<String>,
+
     /// Start the local website UI on a port or `auto` (e.g. --port 5050, --5050, --port auto)
     #[arg(short, long, value_name = "PORT|auto")]
     port: Option<String>,
@@ -114,6 +138,44 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
         Err(err) => err.exit(),
     };
 
+    lifecycle::initialize_executable()?;
+    #[cfg(windows)]
+    if let Some(token) = args.lifecycle_helper.as_deref() {
+        return lifecycle::run_helper(token).await;
+    }
+    #[cfg(not(windows))]
+    if args.lifecycle_helper.is_some() {
+        anyhow::bail!("Windows lifecycle helper is unavailable on this platform")
+    }
+    if args.install || args.install_info || args.uninstall {
+        let method = match args.install_method.as_deref() {
+            None => None,
+            Some("shell_script") => Some(lifecycle::InstallMethod::ShellScript),
+            Some("power_shell_script") => Some(lifecycle::InstallMethod::PowerShellScript),
+            Some("developer_source") => Some(lifecycle::InstallMethod::DeveloperSource),
+            Some(_) => anyhow::bail!("Unknown installation method"),
+        };
+        let outcome = lifecycle::run_cli(
+            args.install,
+            args.install_info,
+            args.purge,
+            args.dry_run,
+            method,
+            if args.auto {
+                setup::SetupMode::Auto
+            } else if args.manual {
+                setup::SetupMode::Manual
+            } else {
+                setup::SetupMode::Interactive
+            },
+            args.start_menu,
+        )
+        .await?;
+        if !args.install_info {
+            println!("{}", serde_json::to_string(&outcome)?);
+        }
+        return Ok(());
+    }
     let port_spec = args.port.as_deref().map(parse_port_spec).transpose()?;
 
     if args.doctor
@@ -163,12 +225,16 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
             .as_deref()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("update"))
     {
-        return updater::run_update_cli(
+        updater::run_update_cli(
             args.from_source || args.manual,
             args.init_git,
             args.check_update,
         )
-        .await;
+        .await?;
+        if lifecycle::restart_requested() {
+            lifecycle::launch_restart().await?;
+        }
+        return Ok(());
     }
 
     // Only write tracing logs to the console in web-server mode or when RUST_LOG is explicitly set,
@@ -182,6 +248,7 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
             .init();
     }
 
+    let runtime_guard = lifecycle::runtime_guard()?;
     let engine = ProTubeEngine::init()?;
 
     if let Some(port) = port_spec {
@@ -189,7 +256,7 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         web::run_server(
-            engine,
+            engine.clone(),
             ServerOptions {
                 port,
                 lan_mode: args.lan,
@@ -203,9 +270,15 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
         )
         .await?;
     } else {
-        cli::run_interactive(engine, args.input, args.playlist, args.settings).await?;
+        cli::run_interactive(engine.clone(), args.input, args.playlist, args.settings).await?;
     }
 
+    engine.trigger_shutdown();
+    drop(engine);
+    drop(runtime_guard);
+    if lifecycle::restart_requested() {
+        lifecycle::launch_restart().await?;
+    }
     Ok(())
 }
 

@@ -1,6 +1,14 @@
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=resources/protube.rc");
+    println!("cargo:rerun-if-changed=resources/protube.ico");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_resource::compile("resources/protube.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("Windows executable resources are required");
+    }
     let sha = Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()

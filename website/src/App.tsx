@@ -139,9 +139,9 @@ function Layout() {
   const [menu, setMenu] = useState(false);
   const [light, setLight] = useState(() => {
     try {
-      return localStorage.getItem("protube-theme") === "light";
+      return localStorage.getItem("protube-theme") !== "dark";
     } catch {
-      return false;
+      return true;
     }
   });
   useEffect(() => {

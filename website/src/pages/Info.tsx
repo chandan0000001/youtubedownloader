@@ -8,6 +8,15 @@ import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
 const changes = [
   [
+    "0.1.7",
+    "Unified application lifecycle (not published).",
+    [
+      "Native installation information, per-user ownership, safe removal/purge and legacy migration.",
+      "Windows Installed Apps/PE icon branding and explicit installed-versus-running restart behavior.",
+      "The existing downloader is preserved. Final validation and owner release approval remain required.",
+    ],
+  ],
+  [
     "0.1.6",
     "Instagram media engine and dynamic ports.",
     [
@@ -120,13 +129,15 @@ export default function Info({
               <div>
                 <span className="version-tag">v{version}</span>
                 <p>
-                  {version === "0.1.0"
-                    ? "December 9, 2026"
-                    : ["0.1.1", "0.1.2"].includes(version)
-                      ? "December 10, 2026"
-                      : version === "0.1.6"
-                        ? "December 12, 2026"
-                        : "December 11, 2026"}
+                  {version.startsWith("0.1.7")
+                    ? "Unreleased candidate"
+                    : version === "0.1.0"
+                      ? "December 9, 2026"
+                      : ["0.1.1", "0.1.2"].includes(version)
+                        ? "December 10, 2026"
+                        : version === "0.1.6"
+                          ? "December 12, 2026"
+                          : "December 11, 2026"}
                 </p>
                 {version === "0.1.6" && (
                   <span className="tiny-label">CURRENT GUIDE BASELINE</span>

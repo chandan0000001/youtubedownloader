@@ -4,6 +4,8 @@
 >
 > **Latest published release:** `v0.1.6` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) · [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md)
 
+> **Development candidate:** v0.1.7 — [unified lifecycle release notes](docs/RELEASE_NOTES_v0.1.7.md). Native installation/removal/restart features below require the candidate or an eventual approved v0.1.7 release; v0.1.6 remains published stable.
+
 ## Download studio
 
 Run `protube` for the interactive terminal studio or `protube --port 5050` for the local browser UI. Both share SQLite-backed settings, download history, and cross-process storage reservations, while each instance maintains its own live job queue and private staging workspace (`.protube_tmp`).
@@ -87,7 +89,24 @@ Get-Content .\install.ps1
 - Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`, then launches `protube.exe setup` (`WinGet` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`) with automatic Registry/session `PATH` refresh.
 - Installs atomically into `%LOCALAPPDATA%\ProTube\bin\protube.exe` and adds that dedicated directory to User `PATH` once.
 
-### Developer Source Builds & Safe Uninstall
+### v0.1.7 native installation and removal
+
+From a verified candidate or approved v0.1.7 release executable:
+
+```bash
+# Linux
+chmod +x protube-linux-x86_64
+./protube-linux-x86_64 --install
+protube --install-info
+protube --uninstall --dry-run
+protube --uninstall
+# Optional, explicitly confirmed managed-data deletion; never media/shared tools
+protube --uninstall --purge
+```
+
+Windows uses `.\protube-windows-x86_64.exe --install`. The native manager registers **ProTube** in Windows Settings → Apps → Installed apps; the same `--uninstall` command handles removal. Portable/source executables are not automatically registered or recursively deleted. Runtime dependencies can be skipped without claiming feature readiness. Normal removal preserves history, settings, cookies, media and every shared system package. See the [complete platform/portable/source/migration guide](docs/INSTALLATION.md).
+
+### Developer Source Builds & Legacy Uninstall
 
 - **Source compilation (developers / macOS / unsupported binary archs):**
   - Linux / macOS: `git clone https://github.com/chandan0000001/youtubedownloader.git && cd youtubedownloader && bash build.sh`
@@ -95,7 +114,7 @@ Get-Content .\install.ps1
 - **Safe application-only uninstall:**
   - Linux / macOS: `bash uninstall.sh`
   - Windows: `.\uninstall.ps1`
-  - Removing ProTube deletes **only** the ProTube executable (and its empty dedicated Windows `ProTube\bin` folder / `PATH` entry). All shared system tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `gallery-dl`, `Python`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, `VS Build Tools`) as well as your downloaded media, settings, history, and cookies remain untouched.
+  - Legacy scripts remove only the verified application copy and its owned integration. v0.1.7 uses a validated ownership manifest and confirmed native removal. All shared system tools (`yt-dlp`, `FFmpeg`, `FFprobe`, `Deno`, `gallery-dl`, `Python`, `Rust`, `Cargo`, `Node.js`, `npm`, `Git`, `CMake`, `VS Build Tools`) as well as your downloaded media, settings, history, and cookies remain untouched.
 
 See the **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)** for minimum dependency versions, OS package commands, `.protube_tmp` details, and `PROTUBE_*` environment variables.
 
@@ -144,13 +163,17 @@ In interactive mode, ProTube runs non-blocking asynchronous update discovery in 
 
 ---
 
-## Known Security & Resource Limitations (`v0.1.6`)
+## Known Security & Resource Limitations (`v0.1.7` candidate; v0.1.6 engine preserved)
 
 - **Soft Storage Quotas:** Cross-process SQLite leases and ~400 ms directory polling bound active storage consumption and abort over-limit transfers, rather than enforcing OS kernel block quotas (`cgroups`/`setrlimit`); fast bursts may briefly overshoot before process termination completes.
 - **Windows vs. Linux Isolation:** On supported Linux hosts, `StrictOs` confines `yt-dlp` via `CLONE_NEWUSER | CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF proxy bridge, while `ffmpeg` runs airgapped. On Windows (`ProxyCompatibility`), Job Objects manage process trees alongside proxy flags/env vars, which is not equivalent to OS-enforced network namespace isolation.
 - **Subprocess String Paths:** Rust validates directories, reparse points, and symlinks before invoking `yt-dlp` and `ffmpeg`, while the external executables open path strings rather than inherited directory file descriptors.
 
 ---
+
+After a v0.1.7 update, the running process still uses its original version until restart. The terminal offers restart or exit; the local browser shows a persistent notice and blocks restart while downloads are active. LAN users cannot restart/uninstall/install the host. Windows application icons do not establish Authenticode signing or SmartScreen reputation.
+
+For gated Instagram posts: `protube` → **s / Settings** → **Instagram Auth** → choose an authorized browser source or **Import & Validate Netscape cookies.txt file** → **Check active Instagram session status** → retry. [Authentication guide](docs/INSTAGRAM_AUTHENTICATION.md). Stories, Highlights and profile-picture extraction remain planned, not supported.
 
 ## Documentation Hub
 

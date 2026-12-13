@@ -199,6 +199,8 @@ test("docs search, contents links, previous and next, contact and theme", async 
   await expect(
     page.getByRole("link", { name: /Contact the Developer/ }).first(),
   ).toHaveAttribute("href", "https://t.me/coder_chandan");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Switch to dark theme" }).click();
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await page.reload();
@@ -309,6 +311,8 @@ test("light theme, narrow desktop scaling and security headers", async ({
   expect(response?.headers()["content-security-policy"]).toContain(
     "script-src 'self'",
   );
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Switch to dark theme" }).click();
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await page.setViewportSize({ width: 320, height: 740 });
   await expect(page.locator("main h1")).toBeVisible();

@@ -38,10 +38,8 @@ npm --prefix "$ROOT_DIR/ui" run build
 echo "[2/3] Fetching Rust crates & building release binary..."
 cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
 
-echo "[3/3] Installing ProTube binary to ~/.local/bin/..."
-mkdir -p "$HOME/.local/bin"
-cp "$ROOT_DIR/target/release/protube" "$HOME/.local/bin/protube"
-chmod +x "$HOME/.local/bin/protube"
+echo "[3/3] Installing through the native lifecycle manager..."
+"$ROOT_DIR/target/release/protube" --install --install-method developer_source
 
 echo ""
 echo "Done! Installed: $HOME/.local/bin/protube"

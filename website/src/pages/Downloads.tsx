@@ -86,6 +86,14 @@ export default function Downloads({ state }: { state: ReleaseState }) {
   );
   return (
     <div className="container download-page">
+      <aside className="notice" style={{ marginBlock: "1.5rem" }}>
+        v0.1.7 lifecycle features are in release-candidate validation. Downloads
+        below remain the published stable release.{" "}
+        <Link to="/docs/lifecycle">
+          Preview installation, restart and removal
+        </Link>
+        .
+      </aside>
       <Meta
         title={selected ? "Download for " + selected.title : "Download ProTube"}
         description="Choose the verified ProTube installation path for Linux or Windows. Read requirements, setup steps, and macOS source-build limitations."

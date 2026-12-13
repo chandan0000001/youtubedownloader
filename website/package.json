@@ -1,7 +1,7 @@
 {
   "name": "protube-official-website",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.1.7",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "4.3.5",
+    "gsap": "3.15.0",
     "hls.js": "1.7.5",
     "lucide-react": "^0.577.0",
     "motion": "15.0.2",

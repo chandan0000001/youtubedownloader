@@ -378,6 +378,11 @@ jobs:
               if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
             }
             .\.circleci\scripts\test_windows_installers.ps1 -Candidate .\dist\protube-windows-x86_64.exe
+            cargo test --release -p protube --lib lifecycle -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw "Native Windows lifecycle unit tests failed" }
+            cargo test --release -p protube --test lifecycle_tests -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw "Native Windows lifecycle executable tests failed" }
+
       - save_cache:
           key: windows-release-cargo-v1-{{ checksum "Cargo.lock" }}
           paths:

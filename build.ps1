@@ -1,3 +1,4 @@
+param([switch]$StartMenu)
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -72,17 +73,9 @@ Write-Host "[2/3] Compiling ProTube release binary..."
 cargo build --release --locked --manifest-path "$RootDir\Cargo.toml"
 if ($LASTEXITCODE -ne 0) { throw "Rust build failed." }
 
-$BinDir = Join-Path $env:LOCALAPPDATA "ProTube\bin"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-Copy-Item "$RootDir\target\release\protube.exe" (Join-Path $BinDir "protube.exe") -Force
-
-$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not ($UserPath -split ";" | Where-Object { $_ -eq $BinDir })) {
-    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$BinDir", "User")
-    Write-Host "Added $BinDir to User PATH. Restart your terminal to use 'protube'."
-}
-
-Write-Host "Done! Installed to $BinDir\protube.exe" -ForegroundColor Green
-Write-Host "Run terminal mode:    protube"
-Write-Host "Run browser mode:     protube --port 5050"
-Write-Host "Run secure phone LAN: protube --port 5050 --lan"
+Write-Host "[3/3] Installing through the native lifecycle manager..."
+$InstallArguments = @("--install", "--install-method", "developer_source")
+if ($StartMenu) { $InstallArguments += "--start-menu" }
+& "$RootDir\target\release\protube.exe" @InstallArguments
+if ($LASTEXITCODE -ne 0) { throw "Native installation failed. Existing installation is preserved." }
+Write-Host "Run: protube or protube --port auto"

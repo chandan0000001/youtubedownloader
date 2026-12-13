@@ -90,6 +90,9 @@ pub async fn run_interactive(
 
     let mut pending_input = initial_input;
     loop {
+        if crate::lifecycle::restart_state()?.is_some() {
+            break;
+        }
         if pending_input.is_none() {
             maybe_prompt_pending_update(
                 &engine,
@@ -100,6 +103,9 @@ pub async fn run_interactive(
             .await?;
         }
 
+        if crate::lifecycle::restart_state()?.is_some() {
+            break;
+        }
         let raw = match pending_input.take() {
             Some(v) if !v.trim().is_empty() => v,
             _ => match prompt_media_url_with_update_watch(
@@ -138,6 +144,15 @@ pub async fn run_interactive(
                 break;
             }
             "u" | "update" => {
+                if engine
+                    .list_jobs()
+                    .await
+                    .iter()
+                    .any(|j| !j.status.is_terminal())
+                {
+                    println!("Finish active downloads before updating/restarting ProTube.");
+                    continue;
+                }
                 if let Err(err) = crate::updater::run_update_cli(false, false, false).await {
                     eprintln!("\x1b[31mUpdate error:\x1b[0m {err}\n");
                 }
@@ -727,6 +742,15 @@ async fn prompt_startup_update(
     theme: &ColorfulTheme,
     info: &crate::updater::UpdateCheckInfo,
 ) -> Result<()> {
+    if engine
+        .list_jobs()
+        .await
+        .iter()
+        .any(|j| !j.status.is_terminal())
+    {
+        println!("Update deferred until active downloads finish.");
+        return Ok(());
+    }
     println!();
     println!(
         "  {} {}",

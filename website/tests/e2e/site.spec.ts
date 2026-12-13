@@ -331,6 +331,28 @@ test("light theme, narrow desktop scaling and security headers", async ({
   });
 });
 
+test("mobile navigation opens as a full-width two-column menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open navigation" }).click();
+
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(nav).toBeVisible();
+  const bounds = await nav.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.width).toBeGreaterThan(300);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(360);
+  await expect(nav.getByRole("link", { name: "Documentation" })).toBeVisible();
+
+  const documentation = await nav
+    .getByRole("link", { name: "Documentation" })
+    .boundingBox();
+  expect(documentation?.width).toBeGreaterThan(100);
+});
+
 test("documentation OS filters remain linked to their visible contents", async ({
   page,
 }) => {

@@ -221,3 +221,7 @@ published by production #54 and reused by tag promotion #56. The website remains
 independent of Cargo and the embedded application UI; synchronizing its release
 snapshot does not rebuild application binaries. The separate documentation/site
 commit uses `[skip ci]`, and existing website/docs path routing remains intact.
+
+## v0.1.7 candidate lifecycle and motion
+
+Light is the default; saved dark preferences remain. Lazy GSAP animates the introduction and viewport section reveals, with route cleanup and reduced-motion support. `/docs/lifecycle` and `/docs/instagram` explain candidate behavior; published download fallback remains v0.1.6 until release approval. Browser plugin not available: visual testing uses Playwright. Remotion guidance informs editable DOM structure; its video renderer is not added to the static site.

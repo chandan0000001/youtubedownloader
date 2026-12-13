@@ -257,3 +257,9 @@ export function subscribeJobEvents(
   };
   return () => es.close();
 }
+
+export function restartApplication(signal?:AbortSignal): Promise<{ok:boolean}> {
+  return httpJson("/api/lifecycle/restart",{method:"POST",signal});
+}
+
+export function getLifecycleStatus(signal?:AbortSignal): Promise<{version:string;restart_required:boolean;installed_version?:string|null}> {return httpJson("/api/lifecycle/status",{signal});}

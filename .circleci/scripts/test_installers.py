@@ -102,14 +102,36 @@ class InstallerTests(unittest.TestCase):
             bindir.mkdir(parents=True)
             for name in ["protube", "ffmpeg", "ffprobe", "yt-dlp", "deno", "gallery-dl", "python", "cargo", "rustc", "node", "npm", "git", "cmake"]:
                 (bindir / name).write_text("fixture")
+            executable = bindir / "protube"
+            executable.write_text("#!/bin/sh\ncase \"$1\" in --build-info) echo 'ProTube v0.1.6 (fixture)'; echo 'Repository: https://github.com/chandan0000001/youtubedownloader' ;; --help) echo 'legacy help' ;; esac\n")
+            executable.chmod(0o700)
             data = home / "Downloads/media"
             data.parent.mkdir()
             data.write_text("preserve")
             config = home / ".config/protube/history"
             config.parent.mkdir(parents=True)
             config.write_text("preserve")
+            # The legacy remover requires real terminal consent; use a disposable PTY.
+            import pty, os, select, time
             for _ in range(2):
-                i.run(["bash", str(ROOT / "uninstall.sh")], env={**i.os.environ, "HOME": str(home)})
+                pid, fd = pty.fork()
+                if pid == 0:
+                    os.execvpe("bash", ["bash", str(ROOT / "uninstall.sh")], {**i.os.environ,"HOME":str(home)})
+                deadline=time.monotonic()+10
+                status=None
+                while time.monotonic()<deadline:
+                    ready,_,_=select.select([fd],[],[],0.1)
+                    if ready:
+                        try:
+                            output=os.read(fd,4096)
+                            if b"[y/N]" in output: os.write(fd,b"y\n")
+                        except OSError: pass
+                    waited,status=os.waitpid(pid,os.WNOHANG)
+                    if waited: break
+                else:
+                    os.kill(pid,9);os.waitpid(pid,0);self.fail("Legacy uninstall confirmation exceeded 10 seconds")
+                os.close(fd)
+                self.assertEqual(os.waitstatus_to_exitcode(status),0)
             self.assertFalse((bindir / "protube").exists())
             self.assertTrue(all((bindir / name).exists() for name in ["ffmpeg", "ffprobe", "yt-dlp", "deno", "gallery-dl", "python", "cargo", "rustc", "node", "npm", "git", "cmake"]))
             self.assertTrue(data.exists() and config.exists())

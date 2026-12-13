@@ -8,12 +8,13 @@ $OriginalLocal = $env:LOCALAPPDATA
 $OriginalPath = $env:Path
 try {
     $env:LOCALAPPDATA = $Scratch
-    . (Join-Path $Root "install.ps1") -Version v0.1.6 -Auto
+    $AppVersion = ((Get-Content (Join-Path $Root "Cargo.toml") | Select-String '^version = "([^"]+)"').Matches.Groups[1].Value)
+    . (Join-Path $Root "install.ps1") -Version "v$AppVersion" -Auto
     $Hash = (Get-FileHash $Candidate -Algorithm SHA256).Hash.ToLowerInvariant()
     $Size = (Get-Item $Candidate).Length
     $Commit = (& git -C $Root rev-parse HEAD).Trim()
-    $script:Manifest = @{schema_version=1; version="0.1.6"; commit_sha=$Commit; assets=@{"protube-windows-x86_64.exe"=@{sha256=$Hash;size_bytes=$Size}}}
-    function Invoke-RestMethod { return @{tag_name="v0.1.6";draft=$false;prerelease=$false;assets=@(
+    $script:Manifest = @{schema_version=1; version=$AppVersion; commit_sha=$Commit; assets=@{"protube-windows-x86_64.exe"=@{sha256=$Hash;size_bytes=$Size}}}
+    function Invoke-RestMethod { return @{tag_name="v$AppVersion";draft=$false;prerelease=$false;assets=@(
         @{name="protube-windows-x86_64.exe";browser_download_url="https://fixture/binary"},
         @{name="SHA256SUMS.txt";browser_download_url="https://fixture/sums"},
         @{name="release-manifest.json";browser_download_url="https://fixture/manifest"}
@@ -27,6 +28,9 @@ try {
     # Mock persistent PATH writes while preserving installation filesystem behavior.
     function Refresh-SessionPath {}
     $Body = (Get-Command Invoke-ProTubeInstall).ScriptBlock.ToString()
+    # Exercise legacy-script fallback here; native v0.1.7 ownership paths are
+    # independently tested by Rust against disposable filesystem/registry layouts.
+    $Body = $Body.Replace('$LifecycleHelp -match "--install-info"', '$false')
     $Body = $Body.Replace('[Environment]::GetEnvironmentVariable("Path", "User")', '(Read-FixturePath)')
     $Body = $Body.Replace('[Environment]::SetEnvironmentVariable("Path", (($UserPath.TrimEnd(";") + ";" + $BinDir).TrimStart(";")), "User")', '$script:FixturePath = $BinDir')
     function Read-FixturePath { return "" }
@@ -48,13 +52,23 @@ try {
     }
     Set-Content (Join-Path $Scratch "history.fixture") "preserve"
     $Uninstall = Get-Content (Join-Path $Root "uninstall.ps1") -Raw
+    $Uninstall = $Uninstall.Replace('$SupportsLifecycle = $HelpText -match "--uninstall"', '$SupportsLifecycle = $false')
+    # Keep standalone-script exit from ending this fixture before its final assertions.
+    $Uninstall = $Uninstall.Replace('exit 0', 'return')
+    function Read-Host { return "y" }
     $Uninstall = $Uninstall.Replace('[Environment]::GetEnvironmentVariable("Path", "User")', '(Read-FixturePath)')
     $Uninstall = $Uninstall.Replace('[Environment]::SetEnvironmentVariable("Path", $Clean, "User")', '$script:FixturePath = $Clean')
     & ([ScriptBlock]::Create($Uninstall))
     & ([ScriptBlock]::Create($Uninstall))
     if (Test-Path $Target) { throw "Uninstall retained executable" }
     if (@(Get-ChildItem $Shared).Count -ne 13 -or -not (Test-Path (Join-Path $Scratch "history.fixture"))) { throw "Shared dependency or data was removed" }
-    Write-Host "Native Windows fixture install, repeat, invalid checksum, failed upgrade and uninstall preservation passed."
+    $VersionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($Candidate)
+    if ($VersionInfo.ProductVersion -ne $AppVersion -or $VersionInfo.ProductName -ne "ProTube" -or $VersionInfo.CompanyName -ne "chandan0000001") { throw "Windows VERSIONINFO mismatch" }
+    Add-Type -AssemblyName System.Drawing
+    $ApplicationIcon = [Drawing.Icon]::ExtractAssociatedIcon($Candidate)
+    if ($null -eq $ApplicationIcon) { throw "Executable icon missing" }
+    $ApplicationIcon.Dispose()
+    Write-Host "Native Windows resource and fixture install, repeat, invalid checksum, failed upgrade and uninstall preservation passed."
 } finally {
     $env:LOCALAPPDATA = $OriginalLocal
     $env:Path = $OriginalPath

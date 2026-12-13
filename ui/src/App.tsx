@@ -1,3 +1,4 @@
+import { restartAndReconnect } from "./utils/restart";
 import { displayPath } from "./utils/format";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -26,6 +27,8 @@ import {
 } from "lucide-react";
 import {
   applyUpdate,
+  restartApplication,
+  getLifecycleStatus,
   cancelJob,
   checkForUpdate,
   clearHistory,
@@ -103,6 +106,8 @@ export default function App() {
   });
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateSuccessMsg, setUpdateSuccessMsg] = useState("");
+  const [restartRequired,setRestartRequired]=useState(false);
+  const [restarting,setRestarting]=useState(false);
   const [updateErrMsg, setUpdateErrMsg] = useState("");
   const [showManualUpdate, setShowManualUpdate] = useState(false);
 
@@ -391,6 +396,7 @@ export default function App() {
     : "";
   const showUpdateBanner =
     Boolean(updateInfo?.update_available) &&
+    !restartRequired && !health?.restart_required &&
     !updateInfo?.skipped &&
     (!updateIdentity || dismissedUpdateKey !== updateIdentity);
 
@@ -415,6 +421,7 @@ export default function App() {
     try {
       const res = await applyUpdate();
       setUpdateSuccessMsg(res.message);
+      if(res.restart_required)setRestartRequired(true);
     } catch (err) {
       setUpdateErrMsg(
         err instanceof Error ? err.message : "Could not apply update."
@@ -423,6 +430,24 @@ export default function App() {
       setUpdateBusy(false);
     }
   };
+
+  const handleRestart = async () => {
+    if (!window.confirm("Restart ProTube now? Active downloads must finish first.")) return;
+    setRestarting(true);
+    try {
+      await restartAndReconnect({previousVersion:health?.version||"",expectedVersion:health?.installed_version||updateInfo?.available_version,request:restartApplication,probe:getLifecycleStatus});
+      window.location.reload();
+    }catch(err){setUpdateErrMsg(err instanceof Error?err.message:"Restart failed. The installed update is preserved.");}
+    finally{setRestarting(false);}
+  };
+
+  useEffect(()=>{
+    if(health?.lan_mode || pairingLocked || updateBusy || restarting)return;
+    let stopped=false;
+    const poll=()=>getLifecycleStatus(AbortSignal.timeout(2000)).then(s=>{if(!stopped){setRestartRequired(s.restart_required);setHealth(previous=>previous?{...previous,restart_required:s.restart_required,installed_version:s.installed_version}:previous);}}).catch(()=>{});
+    void poll();const timer=window.setInterval(poll,5000);
+    return ()=>{stopped=true;window.clearInterval(timer);};
+  },[health?.lan_mode,pairingLocked,updateBusy,restarting]);
 
   const hasListParam = query.includes("list=");
   const activePort =
@@ -514,6 +539,13 @@ export default function App() {
           </div>
         )}
 
+        {(restartRequired || health?.restart_required) && (
+          <div role="status" className="rounded-xl border border-emerald-500/40 p-4 space-y-2 text-sm">
+            <p>Update installed. Restart required. This process is still running v{health?.version}. Installed: v{health?.installed_version || updateInfo?.available_version || "new version"}.</p>
+            {!health?.lan_mode && <button type="button" onClick={handleRestart} disabled={restarting} className="rounded-lg bg-emerald-700 px-3 py-2 disabled:opacity-50">{restarting?"Reconnecting…":"Restart ProTube"}</button>}
+            {updateErrMsg && <p role="alert">{updateErrMsg}</p>}
+          </div>
+        )}
         {/* Update notification banner */}
         {showUpdateBanner && updateInfo && (
           <div className="rounded-xl border border-lilac-500/35 bg-zinc-950/95 px-4 py-3.5 text-xs text-zinc-200 space-y-2.5">

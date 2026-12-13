@@ -64,6 +64,8 @@ struct HealthResp {
     git_sha: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
+    restart_required: bool,
+    installed_version: Option<String>,
     dependencies: Vec<protube_core::dependencies::Dependency>,
     ytdlp_ok: bool,
     ffmpeg_ok: bool,
@@ -107,6 +109,8 @@ pub fn build_app_router(state: WebState) -> Router {
         .route("/update", get(api_check_update))
         .route("/update/skip", post(api_skip_update))
         .route("/update/apply", post(api_apply_update))
+        .route("/lifecycle/restart", post(api_request_restart))
+        .route("/lifecycle/status", get(api_lifecycle_status))
         .route("/auth/status", get(api_auth_status))
         .route("/auth/pair", post(api_auth_pair))
         .route("/auth/logout", post(api_auth_logout))
@@ -190,6 +194,7 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
         Some(bound.actual_port),
     )?;
 
+    crate::updater::cleanup_stale_updater_leftovers();
     serve_bound_until(engine, opts, bound, auth, tls_material, lan_ip, None).await
 }
 
@@ -210,6 +215,25 @@ pub async fn serve_bound_until(
         .map(|p| p.to_string())
         .unwrap_or_else(|| opts.port.to_string());
     let listener = bound.listener;
+    let mut restart_args = vec!["--port".into(), actual_port.to_string(), "--no-open".into()];
+    if opts.lan_mode {
+        restart_args.push("--lan".into());
+    }
+    if opts.allow_insecure_http {
+        restart_args.push("--allow-insecure-http".into());
+    }
+    if opts.allow_remote_settings {
+        restart_args.push("--allow-remote-settings".into());
+    }
+    for (flag, path) in [
+        ("--tls-cert", opts.tls_cert.as_ref()),
+        ("--tls-key", opts.tls_key.as_ref()),
+    ] {
+        if let Some(p) = path {
+            restart_args.extend([flag.into(), p.to_string_lossy().to_string()]);
+        }
+    }
+    crate::lifecycle::set_restart_arguments(restart_args);
 
     let state = WebState {
         engine: engine.clone(),
@@ -219,8 +243,6 @@ pub async fn serve_bound_until(
     };
 
     let app = build_app_router(state);
-
-    crate::updater::cleanup_stale_updater_leftovers();
 
     let scheme = if tls_enabled { "https" } else { "http" };
     let local_url = format!("{scheme}://127.0.0.1:{actual_port}");
@@ -299,8 +321,15 @@ pub async fn serve_bound_until(
         (None, None)
     };
 
+    let mut restart_tick = tokio::time::interval(std::time::Duration::from_millis(150));
     loop {
         tokio::select! {
+            _ = restart_tick.tick() => {
+                if crate::lifecycle::restart_requested() {
+                    shutdown_engine.trigger_shutdown();
+                    break;
+                }
+            }
             _ = tokio::signal::ctrl_c() => {
                 println!("\nShutting down ProTube cleanly...");
                 shutdown_engine.trigger_shutdown();
@@ -436,12 +465,15 @@ async fn api_health(State(state): State<WebState>) -> Json<HealthResp> {
     let dependencies = protube_core::dependencies::check().await;
     let ytdlp_ok = dependencies.iter().any(|d| d.name == "yt-dlp" && d.ready);
     let ffmpeg_ok = dependencies.iter().any(|d| d.name == "ffmpeg" && d.ready);
+    let restart = crate::lifecycle::restart_state().ok().flatten();
     Json(HealthResp {
         ok: true,
         app: "ProTube",
         version: crate::updater::CURRENT_VERSION,
         git_sha: crate::updater::current_git_sha(),
         port: state.auth.bound_port(),
+        restart_required: restart.is_some(),
+        installed_version: restart.map(|s| s.installed_version),
         dependencies,
         ytdlp_ok,
         ffmpeg_ok,
@@ -561,7 +593,7 @@ async fn api_apply_update(
         );
     };
 
-    let exe_path = match std::env::current_exe() {
+    let exe_path = match crate::lifecycle::executable() {
         Ok(p) => p,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
@@ -571,8 +603,14 @@ async fn api_apply_update(
         sums_url,
         crate::updater::release_asset_name(),
         &exe_path,
-        info.expected_sha256.as_deref(),
-        info.expected_size_bytes,
+        crate::updater::ReleaseVerification {
+            sha256: info.expected_sha256.as_deref(),
+            size_bytes: info.expected_size_bytes,
+            identity: info
+                .available_version
+                .as_deref()
+                .zip(info.remote_sha.as_deref()),
+        },
         false,
     )
     .await
@@ -581,6 +619,7 @@ async fn api_apply_update(
             let _ = state.engine.store.set_skipped_update_id(None);
             Json(serde_json::json!({
                 "ok": true,
+                "restart_required": true,
                 "version": info.available_version,
                 "remote_sha": info.remote_sha,
                 "message": "ProTube updated and SHA-256 verified! Restart ProTube to use the new version."
@@ -591,6 +630,58 @@ async fn api_apply_update(
             StatusCode::BAD_GATEWAY,
             format!("Update failed (previous binary preserved): {e}"),
         ),
+    }
+}
+
+async fn api_lifecycle_status(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer)): Extension<PeerAddr>,
+) -> Response {
+    if state.lan_mode || !peer.ip().to_canonical().is_loopback() {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Lifecycle status is restricted to local host access",
+        );
+    }
+    match crate::lifecycle::restart_state(){Ok(pending)=>Json(serde_json::json!({"version":crate::updater::CURRENT_VERSION,"restart_required":pending.is_some(),"installed_version":pending.map(|p|p.installed_version)})).into_response(),Err(e)=>err_resp(StatusCode::INTERNAL_SERVER_ERROR,e.to_string())}
+}
+fn lifecycle_enqueue_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+async fn api_request_restart(
+    State(state): State<WebState>,
+    Extension(PeerAddr(peer)): Extension<PeerAddr>,
+) -> Response {
+    let _gate = lifecycle_enqueue_gate().lock().await;
+    if state.lan_mode || !peer.ip().to_canonical().is_loopback() {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Restart is restricted to local host access",
+        );
+    }
+    if state
+        .engine
+        .list_jobs()
+        .await
+        .iter()
+        .any(|j| !j.status.is_terminal())
+    {
+        return err_resp(
+            StatusCode::CONFLICT,
+            "Downloads are active. Wait for completion before restarting",
+        );
+    }
+    match crate::lifecycle::restart_state() {
+        Ok(Some(_)) => {
+            crate::lifecycle::request_restart();
+            Json(serde_json::json!({"ok":true,"message":"Restart requested; browser will reconnect"})).into_response()
+        }
+        Ok(None) => err_resp(
+            StatusCode::CONFLICT,
+            "No verified update is awaiting restart",
+        ),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -772,6 +863,14 @@ async fn api_enqueue_job(
     Extension(PeerAddr(peer_addr)): Extension<PeerAddr>,
     Json(req): Json<DownloadRequest>,
 ) -> Response {
+    let _gate = lifecycle_enqueue_gate().lock().await;
+    if crate::lifecycle::restart_requested() {
+        return err_resp(
+            StatusCode::CONFLICT,
+            "ProTube is restarting; retry after reconnecting",
+        );
+    }
+
     let peer_loopback = peer_addr.ip().to_canonical().is_loopback();
     if !peer_loopback && !state.auth.check_job_submission_rate(peer_addr.ip()) {
         return err_resp(

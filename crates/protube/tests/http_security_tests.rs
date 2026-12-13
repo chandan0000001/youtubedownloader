@@ -514,6 +514,25 @@ async fn test_dependencies_api_blocks_remote_setup_and_serves_local_report() {
     setup_remote.extensions_mut().insert(remote_peer);
     let setup_resp = app.clone().oneshot(setup_remote).await.unwrap();
     assert_eq!(setup_resp.status(), StatusCode::FORBIDDEN);
+    for (method, path) in [
+        ("POST", "/api/lifecycle/restart"),
+        ("GET", "/api/lifecycle/status"),
+    ] {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "192.168.1.10:5050")
+            .header(header::ORIGIN, "https://192.168.1.10:5050")
+            .header(header::COOKIE, &cookie)
+            .header("X-ProTube-Csrf", csrf)
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(remote_peer);
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
 
     // Authenticated LAN recheck works read-only without executing setup installers
     let mut recheck_remote = Request::builder()

@@ -7,13 +7,13 @@
   "theme_color": "#111113",
   "icons": [
     {
-      "src": "/icons/protube-192-ae5ace5590.png",
+      "src": "/icons/protube-192-5dced83b8a.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/protube-512-ae5ace5590.png",
+      "src": "/icons/protube-512-5dced83b8a.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"

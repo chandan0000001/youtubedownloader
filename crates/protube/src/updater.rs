@@ -259,28 +259,8 @@ fn format_cache_age(age_secs: u64) -> String {
 }
 
 pub fn cleanup_stale_updater_leftovers() {
-    let Ok(exe_path) = std::env::current_exe() else {
-        return;
-    };
-    let Some(parent) = exe_path.parent() else {
-        return;
-    };
-    let Some(stem) = exe_path.file_stem().and_then(|s| s.to_str()) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let is_temp_update = name_str.starts_with(".protube_update_") && name_str.ends_with(".tmp");
-        let is_old_backup = name_str.starts_with(&format!("{stem}.bak."))
-            || name_str.starts_with(&format!("{stem}.exe.old"));
-        if is_temp_update || is_old_backup {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    // Filename prefixes alone cannot prove ownership and can include active siblings.
+    let _ = crate::lifecycle::cleanup_recorded_artifacts();
 }
 
 pub fn sha_matches(local: &str, remote: &str) -> bool {
@@ -1041,8 +1021,60 @@ pub async fn check_for_update_with_options(
     Ok(info)
 }
 
-pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool) -> Result<()> {
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum UpdateOutcome {
+    NoUpdateAvailable,
+    UpdateSkipped,
+    UpdatedRestartRequired {
+        previous_version: String,
+        installed_version: String,
+    },
+    UpdateStagedAwaitingRestart,
+    UpdateFailed {
+        message: String,
+    },
+    RestartFailed {
+        message: String,
+    },
+}
+
+fn prompt_restart(state: &crate::lifecycle::RestartState) -> Result<()> {
+    use std::io::IsTerminal;
+    println!("\nProTube successfully updated.\n\nPrevious version : v{}\nInstalled version: v{}\n\nRestart required to activate the new version.",state.previous_version,state.installed_version);
+    if std::io::stdin().is_terminal() {
+        let choice = dialoguer::Select::new()
+            .with_prompt("Activate the verified update")
+            .items(&["Restart ProTube now", "Exit and restart manually"])
+            .default(0)
+            .interact()?;
+        if choice == 0 {
+            crate::lifecycle::request_restart();
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_update_cli(
+    source_mode: bool,
+    init_git: bool,
+    check_only: bool,
+) -> Result<UpdateOutcome> {
     cleanup_stale_updater_leftovers();
+    if let Some(state) = crate::lifecycle::restart_state()? {
+        if check_only {
+            println!(
+                "Running v{}; installed v{}; restart required.",
+                CURRENT_VERSION, state.installed_version
+            );
+        } else {
+            prompt_restart(&state)?;
+        }
+        return Ok(UpdateOutcome::UpdatedRestartRequired {
+            previous_version: state.previous_version,
+            installed_version: state.installed_version,
+        });
+    }
 
     println!(
         "\nChecking for ProTube updates (current v{} @ {})...",
@@ -1058,12 +1090,12 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
     if info.offline {
         println!("Offline: could not reach GitHub Releases.");
         print_manual_update_instructions();
-        return Ok(());
+        return Ok(UpdateOutcome::UpdateSkipped);
     }
     if info.rate_limited {
         println!("GitHub API rate limit reached; try again shortly or update manually.");
         print_manual_update_instructions();
-        return Ok(());
+        return Ok(UpdateOutcome::UpdateSkipped);
     }
 
     if let Some(ref av) = info.available_version {
@@ -1079,7 +1111,7 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
 
     if !info.update_available && !source_mode && !init_git {
         println!("ProTube is already up to date.\n");
-        return Ok(());
+        return Ok(UpdateOutcome::NoUpdateAvailable);
     }
 
     if check_only {
@@ -1092,26 +1124,41 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
             }
             println!("\nRun `protube update` to install, or `protube update --manual` for source fallback.\n");
         }
-        return Ok(());
+        return Ok(UpdateOutcome::UpdateSkipped);
     }
 
     if init_git || source_mode {
-        run_manual_source_update(true, false).await?;
+        if !run_manual_source_update(true, false).await? {
+            return Ok(UpdateOutcome::UpdateSkipped);
+        }
         if let Some(ref st) = store {
             let _ = st.set_skipped_update_id(None);
         }
-        return Ok(());
+        let state = crate::lifecycle::restart_state()?
+            .context("Updated source build awaits a manual restart")?;
+        prompt_restart(&state)?;
+        return Ok(UpdateOutcome::UpdatedRestartRequired {
+            previous_version: state.previous_version,
+            installed_version: state.installed_version,
+        });
     }
 
     if let (Some(bin_url), Some(sums_url)) = (&info.binary_url, &info.sha256sums_url) {
-        let exe_path = std::env::current_exe().context("Cannot determine executable path")?;
+        let exe_path =
+            crate::lifecycle::executable().context("Cannot determine executable path")?;
         match update_from_prebuilt_release(
             bin_url,
             sums_url,
             release_asset_name(),
             &exe_path,
-            info.expected_sha256.as_deref(),
-            info.expected_size_bytes,
+            ReleaseVerification {
+                sha256: info.expected_sha256.as_deref(),
+                size_bytes: info.expected_size_bytes,
+                identity: info
+                    .available_version
+                    .as_deref()
+                    .zip(info.remote_sha.as_deref()),
+            },
             false,
         )
         .await
@@ -1121,14 +1168,14 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
                     let _ = st.set_skipped_update_id(None);
                     let _ = st.set_skipped_setup_fingerprint(None);
                 }
-                println!(
-                    "\nProTube binary updated to v{} ({})! Restart protube to use the new version.",
-                    info.available_version.as_deref().unwrap_or(CURRENT_VERSION),
-                    info.remote_sha.as_deref().unwrap_or("latest")
-                );
+                let state = crate::lifecycle::restart_state()?
+                    .context("Verified update installed; run protube manually to activate it")?;
                 inspect_post_update_dependencies(&exe_path).await;
-                println!();
-                return Ok(());
+                prompt_restart(&state)?;
+                return Ok(UpdateOutcome::UpdatedRestartRequired {
+                    previous_version: state.previous_version,
+                    installed_version: state.installed_version,
+                });
             }
             Err(e) => {
                 println!("\nPrebuilt binary update failed ({e}).");
@@ -1144,7 +1191,7 @@ pub async fn run_update_cli(source_mode: bool, init_git: bool, check_only: bool)
         release_asset_name()
     );
     print_manual_update_instructions();
-    Ok(())
+    Ok(UpdateOutcome::UpdateSkipped)
 }
 
 pub fn parse_missing_deps_from_doctor_json(raw: &str) -> Vec<String> {
@@ -1207,21 +1254,33 @@ pub fn print_manual_update_instructions() {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ReleaseVerification<'a> {
+    pub sha256: Option<&'a str>,
+    pub size_bytes: Option<u64>,
+    pub identity: Option<(&'a str, &'a str)>,
+}
+
 pub async fn update_from_prebuilt_release(
     binary_url: &str,
     sums_url: &str,
     asset_name: &str,
     target_exe: &Path,
-    expected_manifest_sha: Option<&str>,
-    expected_size_bytes: Option<u64>,
+    verification: ReleaseVerification<'_>,
     allow_http_loopback: bool,
 ) -> Result<()> {
+    let expected_manifest_sha = verification.sha256;
+    let expected_size_bytes = verification.size_bytes;
+    let expected_identity = verification.identity;
     if !is_allowed_update_url(binary_url, allow_http_loopback)
         || !is_allowed_update_url(sums_url, allow_http_loopback)
     {
         bail!("Refusing non-HTTPS update URL");
     }
 
+    crate::lifecycle::validate_update_target(target_exe)?;
+    let _operation = crate::lifecycle::operation_guard_for(target_exe)?;
+    crate::lifecycle::ensure_plain_path(target_exe)?;
     let client = updater_client(180)?;
     let sums_text = client
         .get(sums_url)
@@ -1242,7 +1301,10 @@ pub async fn update_from_prebuilt_release(
     let parent = target_exe
         .parent()
         .context("Target executable has no parent directory")?;
-    let staged = parent.join(format!(".protube_update_{}.tmp", std::process::id()));
+    let staged = parent.join(format!(
+        ".protube_update_{:016x}.tmp",
+        rand::random::<u64>()
+    ));
 
     let resp = client.get(binary_url).send().await?.error_for_status()?;
     let total_len = resp.content_length().or(expected_size_bytes).unwrap_or(0);
@@ -1262,11 +1324,16 @@ pub async fn update_from_prebuilt_release(
         bar
     };
 
+    let mut stage_owned = false;
     let dl_result: Result<(String, u64)> = async {
         use tokio::io::AsyncWriteExt;
-        let mut file = tokio::fs::File::create(&staged)
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)
             .await
             .with_context(|| format!("Create staged binary {:?}", staged))?;
+        stage_owned = true;
         let mut stream = resp.bytes_stream();
         let mut hasher = Sha256::new();
         let mut written: u64 = 0;
@@ -1292,7 +1359,9 @@ pub async fn update_from_prebuilt_release(
     let (actual_sha, actual_size) = match dl_result {
         Ok(res) => res,
         Err(e) => {
-            let _ = std::fs::remove_file(&staged);
+            if stage_owned {
+                let _ = std::fs::remove_file(&staged);
+            }
             return Err(e);
         }
     };
@@ -1312,7 +1381,29 @@ pub async fn update_from_prebuilt_release(
     }
     println!("SHA-256 verified ({actual_sha}).");
 
-    install_staged_binary_with_rollback(&staged, target_exe, true)
+    if let Some((version, commit)) = expected_identity {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let identity = crate::lifecycle::inspect_binary(&staged).await;
+        if !identity.as_ref().is_ok_and(|i| {
+            i.version == version && (i.commit.starts_with(commit) || commit.starts_with(&i.commit))
+        }) {
+            let _ = std::fs::remove_file(&staged);
+            bail!("Downloaded executable build identity disagrees with release metadata")
+        }
+    }
+    let publication = if expected_identity.is_some() {
+        crate::lifecycle::commit_verified_update(&staged, target_exe).await
+    } else {
+        install_staged_binary_with_rollback(&staged, target_exe, true)
+    };
+    if publication.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    publication
 }
 
 pub fn install_staged_binary_with_rollback(
@@ -1320,61 +1411,15 @@ pub fn install_staged_binary_with_rollback(
     target_exe: &Path,
     run_smoke_check: bool,
 ) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o755))
-            .context("Set executable permissions on staged binary")?;
-    }
-
-    let backup = if cfg!(windows) {
-        target_exe.with_extension(format!("exe.old.{}", std::process::id()))
-    } else {
-        target_exe.with_extension(format!("bak.{}", std::process::id()))
-    };
-
-    let had_existing = target_exe.exists();
-    if had_existing {
-        let _ = std::fs::remove_file(&backup);
-        std::fs::rename(target_exe, &backup).with_context(|| {
-            format!(
-                "Back up existing executable {:?} before replacement",
-                target_exe
-            )
-        })?;
-    }
-
-    if let Err(e) = std::fs::rename(staged, target_exe) {
-        if had_existing && backup.exists() {
-            let _ = std::fs::rename(&backup, target_exe);
-        }
-        let _ = std::fs::remove_file(staged);
-        return Err(e).context("Move staged binary into destination (rolled back previous binary)");
-    }
-
+    let mut transaction = crate::lifecycle::BinaryReplacement::begin(staged, target_exe)?;
     if run_smoke_check {
-        let ok = std::process::Command::new(target_exe)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            let _ = std::fs::remove_file(target_exe);
-            if had_existing && backup.exists() {
-                let _ = std::fs::rename(&backup, target_exe);
-            }
-            bail!(
-                "New binary failed `--version` smoke verification; rolled back to previous binary"
-            );
+        if let Err(e) = transaction.verify_version() {
+            transaction.rollback()?;
+            return Err(e);
         }
     }
-
-    if had_existing && backup.exists() {
-        // On Windows a running binary renamed to `.old` stays locked until exit and is swept next startup.
-        let _ = std::fs::remove_file(&backup);
-    }
-    Ok(())
+    let layout = crate::lifecycle::Layout::for_user().ok();
+    transaction.commit(layout.as_ref())
 }
 
 pub fn is_official_origin_url(raw: &str) -> bool {
@@ -1385,8 +1430,12 @@ pub fn is_official_origin_url(raw: &str) -> bool {
 }
 
 pub fn validate_checkout_safe_for_replacement(checkout_dir: &Path) -> Result<()> {
-    if !checkout_dir.join(".git").exists() {
+    if !checkout_dir.exists() {
         return Ok(());
+    }
+    crate::lifecycle::ensure_plain_path(checkout_dir)?;
+    if !checkout_dir.join(".git").is_dir() {
+        bail!("Refusing to replace an unverified source directory")
     }
     let origin_out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
@@ -1465,8 +1514,8 @@ async fn check_tool_available(bin: &str) -> bool {
 pub async fn run_manual_source_update(
     interactive: bool,
     auto_confirm_for_test: bool,
-) -> Result<()> {
-    let managed_src = protube_core::paths::protube_data_dir().join("src");
+) -> Result<bool> {
+    let managed_src = crate::lifecycle::Layout::for_user()?.data.join("src");
     let cwd = std::env::current_dir()?;
 
     if let Some(dev_repo) = find_git_repo_dir(&cwd) {
@@ -1480,7 +1529,7 @@ pub async fn run_manual_source_update(
             } else {
                 println!("  ./build.sh\n");
             }
-            return Ok(());
+            return Ok(false);
         }
     }
 
@@ -1491,7 +1540,7 @@ pub async fn run_manual_source_update(
     {
         println!("\nSource rebuild requires `git`, `cargo` (Rust), and `npm` (Node.js) in PATH.");
         print_manual_update_instructions();
-        return Ok(());
+        return Ok(false);
     }
 
     println!("\nManual Source Reinstall Plan:");
@@ -1519,7 +1568,7 @@ pub async fn run_manual_source_update(
         if !ok {
             println!("Manual source update cancelled.\n");
             print_manual_update_instructions();
-            return Ok(());
+            return Ok(false);
         }
     }
 
@@ -1527,8 +1576,12 @@ pub async fn run_manual_source_update(
         .parent()
         .context("Invalid ProTube data directory")?;
     std::fs::create_dir_all(parent)?;
-    let staging_src = parent.join(format!("src-staging-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging_src);
+    let current_exe = crate::lifecycle::executable()?;
+    crate::lifecycle::validate_update_target(&current_exe)?;
+    let _operation = crate::lifecycle::operation_guard_for(&current_exe)?;
+    crate::lifecycle::ensure_plain_path(parent)?;
+    let staging_src = parent.join(format!("src-staging-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&staging_src)?;
 
     let result: Result<()> = async {
         println!("Cloning fresh copy from {REPO_HTTPS_URL}...");
@@ -1572,19 +1625,24 @@ pub async fn run_manual_source_update(
             bail!("Build completed but {:?} was not found", built_bin);
         }
 
-        let current_exe = std::env::current_exe()?;
+        let identity = crate::lifecycle::inspect_binary(&built_bin).await?;
+        if parse_semver(&identity.version) < parse_semver(CURRENT_VERSION) {
+            bail!("Source build would downgrade the running application")
+        }
+        let current_exe = crate::lifecycle::executable()?;
         let staged_copy = current_exe
             .parent()
             .context("Executable has no parent directory")?
             .join(format!(".protube_update_src_{}.tmp", std::process::id()));
         std::fs::copy(&built_bin, &staged_copy)?;
-        install_staged_binary_with_rollback(&staged_copy, &current_exe, true)?;
+        let transaction = crate::lifecycle::BinaryReplacement::begin(&staged_copy, &current_exe)?;
+        transaction.verify_version()?;
 
         // Only replace old managed checkout after new binary is built, verified, and installed
-        let backup_src = parent.join(format!("src-old-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&backup_src);
+        let backup_src = parent.join(format!("src-old-{:016x}", rand::random::<u64>()));
         let had_old_src = managed_src.exists();
         if had_old_src {
+            validate_checkout_safe_for_replacement(&managed_src)?;
             std::fs::rename(&managed_src, &backup_src)?;
         }
         if let Err(e) = std::fs::rename(&staging_src, &managed_src) {
@@ -1594,8 +1652,12 @@ pub async fn run_manual_source_update(
             return Err(e.into());
         }
         if had_old_src && backup_src.exists() {
-            let _ = std::fs::remove_dir_all(&backup_src);
+            println!(
+                "Previous source cache retained for manual inspection: {}",
+                backup_src.display()
+            );
         }
+        crate::lifecycle::finish_update_publication(transaction, &current_exe).await?;
         Ok(())
     }
     .await;
@@ -1608,21 +1670,33 @@ pub async fn run_manual_source_update(
     println!(
         "\nProTube source & binary updated safely! Restart protube to launch the new build.\n"
     );
-    Ok(())
+    Ok(true)
 }
 
 async fn run_cmd_inherit(bin: &str, args: &[&str], dir: &Path) -> Result<()> {
-    let status = tokio::process::Command::new(bin)
+    let mut command = tokio::process::Command::new(bin);
+    command
         .args(args)
         .current_dir(dir)
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .await
-        .with_context(|| format!("Failed to execute `{bin}`"))?;
+        .stderr(Stdio::inherit());
+    protube_core::process::configure_isolated_command(&mut command);
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("Failed to execute {bin}"))?;
+    #[cfg(windows)]
+    let _job = protube_core::process::WindowsJobGuard::attach_child(&child);
+    let pid = child.id();
+    let status = match tokio::time::timeout(Duration::from_secs(1800), child.wait()).await {
+        Ok(result) => result?,
+        Err(_) => {
+            protube_core::process::terminate_process_tree(&mut child).await;
+            bail!("{bin} (PID {pid:?}) exceeded the 30-minute source-build command limit")
+        }
+    };
     if !status.success() {
-        bail!("Command `{bin} {}` exited with {}", args.join(" "), status);
-    }
+        bail!("Command {bin} exited with {status}")
+    };
     Ok(())
 }
 
@@ -1898,8 +1972,10 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *protube-window
             &format!("{base}/dl/sums"),
             asset,
             &target_exe,
-            Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-            None,
+            ReleaseVerification {
+                sha256: Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+                ..ReleaseVerification::default()
+            },
             true,
         )
         .await;

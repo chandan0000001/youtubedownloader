@@ -1,3 +1,5 @@
+import { useRef } from "react";
+import { useProductMotion } from "../hooks/useProductMotion";
 import { ShowcaseVideo } from "../components/ShowcaseVideo";
 import { Link } from "react-router-dom";
 import {
@@ -20,8 +22,10 @@ import { External } from "../App";
 import { REPO } from "../config";
 import type { Release } from "../release";
 export default function Home({ release }: { release: Release }) {
+  const motionRoot = useRef<HTMLDivElement>(null);
+  useProductMotion(motionRoot);
   return (
-    <>
+    <div ref={motionRoot}>
       <Meta
         title="Your media. Your machine. Your control."
         description="Discover ProTube, a Rust-powered media downloader with terminal and browser interfaces, intelligent storage management, and straightforward setup."
@@ -288,6 +292,6 @@ export default function Home({ release }: { release: Release }) {
           </p>
         </div>
       </section>
-    </>
+    </div>
   );
 }

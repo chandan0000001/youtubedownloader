@@ -1,10 +1,11 @@
 param(
     [string]$Version = "latest",
     [switch]$Auto,
+    [switch]$StartMenu,
     [switch]$FromSource
 )
 $ErrorActionPreference = "Stop"
-if ($FromSource) { & (Join-Path $PSScriptRoot "build.ps1"); exit $LASTEXITCODE }
+if ($FromSource) { & (Join-Path $PSScriptRoot "build.ps1") -StartMenu:$StartMenu; exit $LASTEXITCODE }
 Set-StrictMode -Version Latest
 function Refresh-SessionPath {
     # Retain process-specific paths and add persistent package-manager updates.
@@ -41,6 +42,10 @@ $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/chandan0000001/y
 if ($Release.draft -or $Release.prerelease) { throw "Refusing a draft or prerelease." }
 $Stage = Join-Path ([IO.Path]::GetTempPath()) ("protube-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $Stage | Out-Null
+$OwnerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$PrivateAcl = New-Object Security.AccessControl.DirectorySecurity
+$PrivateAcl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;$OwnerSid)")
+Set-Acl -LiteralPath $Stage -AclObject $PrivateAcl
 $Pending = $null
 $Backup = $null
 try {
@@ -63,6 +68,15 @@ try {
     }
     $Build = & $Binary --build-info
     if ($LASTEXITCODE -ne 0 -or ($Build -join " ") -notlike "*v$($Manifest.version)*" -or ($Build -join " ") -notlike "*$($Manifest.commit_sha.Substring(0,12))*") { throw "Executable identity mismatch." }
+    $LifecycleHelp = (& $Binary --help | Out-String)
+    if ($LifecycleHelp -match "--install-info") {
+        $InstallArgs = @("--install", "--install-method", "power_shell_script")
+        if ($Auto) { $InstallArgs += "--auto" }
+        if ($StartMenu) { $InstallArgs += "--start-menu" }
+        & $Binary @InstallArgs
+        if ($LASTEXITCODE -ne 0) { throw "Native lifecycle installation failed. Previous installation is preserved." }
+        return
+    }
     $InitialMissing = @(Get-Requirements $Binary)
     if ($InitialMissing.Count -gt 0) {
         $HelpOut = (& $Binary --help | Out-String)

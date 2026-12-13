@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7] - Unreleased
+
+- Centralize per-user application installation, manifest-based ownership, legacy migration and safe confirmed uninstall/purge in a native Rust lifecycle module; keep shell/PowerShell compatibility entry points.
+- Register Windows Installed Apps with safe uninstall quoting and embed the shared RGB icon plus Product/File VERSIONINFO, without disabling SmartScreen or requiring signing services.
+- Add explicit installed-versus-running update outcomes, verified restart handoff and persistent local browser restart notices with active-job and remote-LAN protection.
+- Preserve the v0.1.6 downloader and all shared dependencies/media; document portable/source behavior, Instagram authentication and deferred features; synchronize standalone website lifecycle guides.
+
 All notable changes to ProTube are documented in this file.
 
 ## [0.1.6] - 2026-12-12

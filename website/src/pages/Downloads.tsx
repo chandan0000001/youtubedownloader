@@ -87,10 +87,10 @@ export default function Downloads({ state }: { state: ReleaseState }) {
   return (
     <div className="container download-page">
       <aside className="notice" style={{ marginBlock: "1.5rem" }}>
-        v0.1.7 lifecycle features are in release-candidate validation. Downloads
-        below remain the published stable release.{" "}
+        v0.1.7 is available with native installation, Windows Installed Apps
+        registration and safe removal.{" "}
         <Link to="/docs/lifecycle">
-          Preview installation, restart and removal
+          Installation, restart and removal
         </Link>
         .
       </aside>
@@ -134,7 +134,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
           {status === "loading"
             ? "Checking GitHub…"
             : status === "fallback"
-              ? "Verified v0.1.6 snapshot · GitHub unavailable"
+              ? "Verified v0.1.7 snapshot · GitHub unavailable"
               : status === "cached"
                 ? "Cached GitHub release · up to 1 hour old"
                 : "Published on GitHub"}
@@ -280,7 +280,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                 <Command
                   code={sourceBuild}
                   expected="A compiled executable is copied to ~/.local/bin."
-                  explanation="Builds the Rust application and the embedded browser UI from the v0.1.6 checkout. The script's automatic system-package bootstrap primarily covers Arch. Install macOS prerequisites manually."
+                  explanation="Builds the Rust application and the embedded browser UI from the v0.1.7 checkout. The script's automatic system-package bootstrap primarily covers Arch. Install macOS prerequisites manually."
                 />
                 <p>
                   The setup assistant includes a Homebrew adapter. Repository
@@ -345,7 +345,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                         <summary>Manual package example for {distro}</summary>
                         <p>
                           This is the full missing-dependency example from the
-                          v0.1.6 adapter. Use{" "}
+                          v0.1.7 adapter. Use{" "}
                           <code>protube setup --manual</code> for the plan
                           specific to your installed tools.
                         </p>
@@ -399,7 +399,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                     installation.
                   </h2>
                   <p>
-                    These instructions are verified against the v0.1.6 scripts.
+                    These instructions are verified against the v0.1.7 scripts.
                     The assistant stages the binary, verifies SHA-256 and
                     manifest identity, then checks requirements before replacing
                     the application.
@@ -407,7 +407,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                   <Command
                     code={platform === "linux" ? installLinux : installWindows}
                     shell={platform === "linux" ? "bash" : "PowerShell"}
-                    explanation="Downloads the installer from the v0.1.6 source tag, lets you inspect it, then selects the matching v0.1.6 release."
+                    explanation="Downloads the installer from the v0.1.7 source tag, lets you inspect it, then selects the matching v0.1.7 release."
                     expected="The verified executable installs into your user-local application directory."
                   />
                   <p className="small-note">
@@ -437,9 +437,9 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                   <p>
                     For consent at installation time, use{" "}
                     {platform === "linux" ? (
-                      <code>bash install.sh --auto --version v0.1.6</code>
+                      <code>bash install.sh --auto --version v0.1.7</code>
                     ) : (
-                      <code>.\install.ps1 -Auto -Version v0.1.6</code>
+                      <code>.\install.ps1 -Auto -Version v0.1.7</code>
                     )}
                     . Deno alone does not establish local EJS availability.
                   </p>

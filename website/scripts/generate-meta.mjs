@@ -15,6 +15,8 @@ const paths = [
   "/docs/configuration",
   "/docs/troubleshooting",
   "/docs/uninstall",
+  "/docs/lifecycle",
+  "/docs/instagram",
   "/changelog",
   "/security",
   "/privacy",

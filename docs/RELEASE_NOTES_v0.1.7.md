@@ -1,6 +1,6 @@
 # ProTube v0.1.7 — unified application lifecycle
 
-**Release candidate. Not published.** Final Linux/Windows artifact validation and owner production approval are required. Published v0.1.6 releases/tags are unchanged.
+**Published December 13, 2026.** [Permanent v0.1.7 release](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.7) · [rolling latest](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest). Full validation [#63](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/63) passed on `5cca2c3cfbb7dffe43a1d31801089bbfd6a4bdfd202291395c795a6e09ead29b`. Production [#64](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/64) built merge commit `070319108fdd030b400bbdfa19105ad7d74e17f8be6a7916797e91906156e594`; the permanent release reuses those verified binaries. Historical v0.1.6 releases/tags remain unchanged.
 
 - Add native `--install`, `--install-info`, `--uninstall`, `--uninstall --dry-run`, and explicit `--uninstall --purge`, dispatched before downloader/database initialization.
 - Centralize managed locations, bounded identity checks, untrusted manifest validation, operation/runtime locking, staging, rollback, legacy migration and narrow ownership-based removal. Retain backward-compatible script entry points.
@@ -11,4 +11,6 @@
 
 The v0.1.6 engine, sandbox, storage reservations, adaptive watchdog, media extraction, dynamic ports, per-instance sessions, RGB terminal appearance and CI release/tag-promotion architecture remain in place. Stories, Highlights and profile-picture extraction remain deferred.
 
-Verification results are reported from the exact candidate, not inherited from earlier pipelines. Native interactive Windows 11 icon/Installed Apps/terminal-handoff QA and native macOS QA require appropriate hosts. Windows helper cleanup can be deferred on filesystems that do not support deleting its running image; exact residual-file guidance is provided. No publisher signature or universal OS compatibility is claimed.
+Permanent tag promotion [#66](https://app.circleci.com/pipelines/github/chandan0000001/youtubedownloader/66) reverified and reused production #64 artifacts without recompilation. Independently downloaded rolling/permanent binaries and checksum files match byte for byte. The published v0.1.6 Linux executable discovers v0.1.7 with the correct production commit and release notes.
+
+Linux and Windows release builds, installer fixtures, native lifecycle regression tests and artifact verification passed on the exact production commit. Native interactive Windows 11 icon/Installed Apps/terminal-handoff QA and native macOS QA require appropriate hosts. Windows helper cleanup can be deferred on filesystems that do not support deleting its running image; exact residual-file guidance is provided. No publisher signature or universal OS compatibility is claimed.

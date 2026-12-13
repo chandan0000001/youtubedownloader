@@ -7,7 +7,7 @@ const flows: Record<
   download: [
     [
       "$ protube",
-      "ProTube v0.1.6  /  Download studio",
+      "ProTube v0.1.7  /  Download studio",
       "YouTube · Music · Instagram · X",
       "",
       "› Paste a supported media URL  (or --port 5173 / --port auto)",
@@ -101,7 +101,7 @@ const flows: Record<
   update: [
     [
       "$ protube",
-      "ProTube v0.1.6",
+      "ProTube v0.1.7",
       "",
       "Background release discovery is asynchronous.",
       "Settings, history and prompts stay responsive.",

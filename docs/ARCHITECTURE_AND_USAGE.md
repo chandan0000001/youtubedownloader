@@ -1,6 +1,6 @@
 # ProTube Architecture, Security & Usage Guide
 
-**Published Version:** `v0.1.6` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
+**Published Version:** `v0.1.7` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
 
 ---
 
@@ -166,14 +166,14 @@ sequenceDiagram
 
 ---
 
-## 6. Documented Security & Resource Limitations (`v0.1.6`)
+## 6. Documented Security & Resource Limitations (`v0.1.7`)
 
 - **Temporary Storage Quotas (`cleanup.rs`, `storage_coord.rs`, `queue.rs`):** Capacity enforcement uses cross-process SQLite leases, host disk-reserve checks (`statvfs` / `GetDiskFreeSpaceExW`), and ~400 ms staging-directory polling to cancel over-budget downloads, rather than OS kernel block quotas (`cgroups` / `setrlimit`). Fast subprocess bursts can overshoot temporarily between scans before termination completes.
 - **Subprocess Network Isolation (`sandbox.rs`, `net_guard.rs`, `ytdlp.rs`):** Strong OS network namespace isolation (`StrictOs`) applies to Linux hosts with unprivileged user namespaces and Landlock ABI. On Windows (`ProxyCompatibility`) or when running under `BestEffort` compatibility fallback or `PROTUBE_DISABLE_YTDLP_PROXY=1`, external subprocesses are not kernel-confined to the proxy and can bypass application proxy variables.
 - **Filesystem TOCTOU (`path_guard.rs`):** Ancestor chains, targets, symlinks, and Windows reparse points are checked in Rust prior to tool execution, but external tools (`yt-dlp`, `ffmpeg`) open string paths rather than inherited directory file descriptors.
 
 
-## 7. Native application lifecycle (v0.1.7 candidate)
+## 7. Native application lifecycle (v0.1.7)
 
 `crates/protube/src/lifecycle/` is separate from media processing. CLI lifecycle dispatch precedes `ProTubeEngine::init`. A fixed per-user layout derives deletion authority independently of the untrusted JSON manifest; manifest path/scope/version/hash/integration validation cannot authorize arbitrary targets. Source/portable/custom/package locations remain distinct. Install scripts verify release payloads and hand v0.1.7 registration/rollback to the native executable; source builds use the same path.
 
@@ -185,4 +185,4 @@ The updater captures the launch executable path before Unix rename, verifies a d
 
 The standalone website remains independently built; website/docs-only changes retain the skip route. Lifecycle/resources/build-script changes select Windows validation. Full validate-only keeps publishing disabled; the existing rolling/versioned release and verified tag-artifact reuse architecture is unchanged. Future Authenticode signing belongs before checksum/manifest generation and requires separate owner-managed credentials; none are added to CI.
 
-See [installation and removal](INSTALLATION.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), and [candidate release notes](RELEASE_NOTES_v0.1.7.md). Historical release notes are preserved unchanged.
+See [installation and removal](INSTALLATION.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), and [release notes](RELEASE_NOTES_v0.1.7.md). Historical release notes are preserved unchanged.

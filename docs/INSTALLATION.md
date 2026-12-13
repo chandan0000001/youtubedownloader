@@ -1,6 +1,6 @@
 # ProTube installation, application lifecycle and removal
 
-The published stable release remains [v0.1.6](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.6). This branch implements **v0.1.7, a release candidate**. New lifecycle flags require a v0.1.7 executable; they cannot be added to an old executable by downloading a newer script. No v0.1.7 release is published until final validation and owner approval.
+The published stable release is [v0.1.7](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.7). Native lifecycle flags require a v0.1.7 executable; downloading a newer script does not add these flags to an older executable. Existing v0.1.6 installations can update without losing settings, history or downloaded media.
 
 ## Supported platforms
 
@@ -22,30 +22,12 @@ Binary users need no Rust, Cargo, Node.js, npm, CMake or compiler toolchain. The
 Linux x86_64, as your normal user:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.sh -o install.sh
-less install.sh
-bash install.sh --version v0.1.6
-```
-
-Windows x86_64, in Windows Terminal or PowerShell as your normal user:
-
-```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.6/install.ps1 -OutFile install.ps1
-Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.6
-```
-
-Respect your organization's script policy. Do not disable system-wide execution policies, Defender, SmartScreen or Mark of the Web. The installer refreshes session PATH after WinGet updates persistent user/machine PATH. A new terminal may still be needed after application installation.
-
-### v0.1.7 script workflow after publication
-
-The following version-pinned URLs become usable **after the approved v0.1.7 tag exists**. Until then use a validated candidate artifact or the published stable instructions above.
-
-```bash
 curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.sh -o install.sh
 less install.sh
 bash install.sh --version v0.1.7
 ```
+
+Windows x86_64, in Windows Terminal or PowerShell as your normal user:
 
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.ps1 -OutFile install.ps1
@@ -53,11 +35,15 @@ Get-Content .\install.ps1
 .\install.ps1 -Version v0.1.7
 ```
 
+Respect your organization's script policy. Do not disable system-wide execution policies, Defender, SmartScreen or Mark of the Web. The installer refreshes session PATH after WinGet updates persistent user/machine PATH. A new terminal may still be needed after application installation.
+
+### Verified native installation handoff
+
 Both scripts select the correct published platform asset, verify SHA-256/checksum/manifest/build identity, then delegate installation to the staged executable's native lifecycle manager. Legacy script logic is retained only for releases without lifecycle flags. Missing-only automatic dependency setup is selected with `bash install.sh --auto` or `.\install.ps1 -Auto`.
 
 ## Direct executable installation (v0.1.7+)
 
-Download the matching executable, `SHA256SUMS.txt` and `release-manifest.json` from the **same approved release or validated candidate artifact set**. Check integrity before executing. Keep the metadata beside the downloaded Windows executable. The lifecycle manager checks published release integrity when it recognizes an official release filename; renamed/custom/source executables have local build-identity checks rather than an independent publisher signature.
+Download the matching executable, `SHA256SUMS.txt` and `release-manifest.json` from the **same published v0.1.7 release**. Check integrity before executing. Keep the metadata beside the downloaded Windows executable. The lifecycle manager checks published release integrity when it recognizes an official release filename; renamed/custom/source executables have local build-identity checks rather than an independent publisher signature.
 
 Linux:
 
@@ -150,19 +136,7 @@ Official requirements: [yt-dlp dependencies](https://github.com/yt-dlp/yt-dlp#de
 
 Build dependencies are Git, Rust/Cargo, Node.js/npm, CMake, and a native C/C++ toolchain. Windows uses MSVC/Visual Studio C++ Build Tools; Unix uses the host compiler. These are separate from runtime dependencies. Install source toolchains deliberately; normal binary users do not need them.
 
-From this candidate checkout:
-
-```bash
-git switch feature/unified-application-lifecycle
-bash build.sh
-```
-
-```powershell
-git switch feature/unified-application-lifecycle
-.\build.ps1
-```
-
-After publication, a version-pinned clone is:
+Use a version-pinned source checkout:
 
 ```bash
 git clone --branch v0.1.7 --depth 1 https://github.com/chandan0000001/youtubedownloader.git

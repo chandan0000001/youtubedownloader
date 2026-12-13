@@ -9,14 +9,14 @@ export type DocSection = {
 export type Doc = { title: string; intro: string; sections: DocSection[] };
 export const docs: Record<string, Doc> = {
   lifecycle: {
-    title: "Application lifecycle · v0.1.7 candidate",
+    title: "Application lifecycle · v0.1.7",
     intro:
-      "One native manager for installation, ownership, update registration and safe removal. These flags require v0.1.7; published v0.1.6 downloads do not support them.",
+      "One native manager for installation, ownership, update registration and safe removal. These flags require v0.1.7; older v0.1.6 executables do not support them until upgraded.",
     sections: [
       {
         title: "Release availability",
         text: [
-          "v0.1.7 is a development candidate awaiting full Linux/Windows artifact validation and owner release approval. The download portal continues to serve the verified published stable release. Do not assume the candidate version tag or its scripts are already published.",
+          "v0.1.7 is the published stable release. Linux and Windows release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
         ],
       },
       {
@@ -24,7 +24,7 @@ export const docs: Record<string, Doc> = {
         shell: "PowerShell",
         code: ".\\protube-windows-x86_64.exe --install\nprotube --install-info\nprotube --doctor",
         text: [
-          "For a verified v0.1.7 candidate or approved release, keep its executable, SHA256SUMS.txt and release-manifest.json together. Install as your normal user. The managed destination is %LOCALAPPDATA%\\ProTube\\bin\\protube.exe, with a dedicated user PATH entry and one HKCU Windows Installed Apps registration.",
+          "For the verified published v0.1.7 release, keep its executable, SHA256SUMS.txt and release-manifest.json together. Install as your normal user. The managed destination is %LOCALAPPDATA%\\ProTube\\bin\\protube.exe, with a dedicated user PATH entry and one HKCU Windows Installed Apps registration.",
           "Windows Settings → Apps → Installed apps → ProTube → Uninstall invokes the same native remover. A portable executable is not registered unless installation is explicitly selected. An optional native Start Menu shortcut is selected with --install --start-menu.",
         ],
       },
@@ -130,7 +130,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Install on Linux",
         text: [
-          "Download from the v0.1.6 tag, inspect the script, and run it without elevating the entire installer.",
+          "Download from the v0.1.7 tag, inspect the script, and run it without elevating the entire installer.",
         ],
         code: installLinux,
         expected: "The verified binary is installed at ~/.local/bin/protube.",
@@ -175,7 +175,7 @@ export const docs: Record<string, Doc> = {
         text: [
           "From the tagged checkout, use PowerShell with Rust/MSVC, Node.js/npm, CMake, Git and Visual Studio C++ Build Tools available. This is separate from end-user binary installation.",
         ],
-        code: "git clone --branch v0.1.6 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
+        code: "git clone --branch v0.1.7 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
         shell: "PowerShell",
       },
     ],
@@ -383,7 +383,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "A release request fails",
         text: [
-          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.6 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
+          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.7 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
         ],
       },
       {
@@ -404,7 +404,7 @@ export const docs: Record<string, Doc> = {
         title: "Native v0.1.7 removal",
         code: "protube --uninstall --dry-run\nprotube --uninstall\nprotube --uninstall --purge",
         text: [
-          "These lifecycle flags require v0.1.7, currently a release candidate. The native guide explains ownership validation, explicit purge scope, Windows Installed Apps removal, active-instance protection and portable/source behavior. Existing v0.1.6 users should use the legacy commands below until upgraded.",
+          "These lifecycle flags are available in published v0.1.7. The native guide explains ownership validation, explicit purge scope, Windows Installed Apps removal, active-instance protection and portable/source behavior. Existing v0.1.6 users should use the legacy commands below until upgraded.",
           "Uninstalling ProTube never uninstalls shared dependencies. Settings/history/cookies and media remain by default; purge never removes downloaded media or arbitrary supplied cookies.",
         ],
       },
@@ -447,7 +447,7 @@ Get-Content .\\uninstall.ps1
   },
 };
 
-// Practical details derived from the v0.1.6 implementation and source guides.
+// Practical details derived from the v0.1.7 implementation and source guides.
 docs.installation.sections.push(
   {
     title: "What setup modes actually do",

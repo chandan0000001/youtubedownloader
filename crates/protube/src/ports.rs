@@ -548,23 +548,39 @@ mod tests {
 
         // Concurrent attempts to bind the exact same fixed port: at most one wins, others get Err
         drop(bound_b);
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target_port = probe.local_addr().unwrap().port();
-        drop(probe);
+        for attempt in 0..8 {
+            let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target_port = probe.local_addr().unwrap().port();
+            drop(probe);
 
-        let (r1, r2) = tokio::join!(
-            resolve_and_bind_listener(loop_ip, PortSpec::Fixed(target_port), false),
-            resolve_and_bind_listener(loop_ip, PortSpec::Fixed(target_port), false),
-        );
-        let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
-        assert_eq!(ok_count, 1, "exactly one concurrent binder must succeed");
+            let (r1, r2) = tokio::join!(
+                resolve_and_bind_listener(loop_ip, PortSpec::Fixed(target_port), false),
+                resolve_and_bind_listener(loop_ip, PortSpec::Fixed(target_port), false),
+            );
+            // A released probe is not a reservation: another test/process may
+            // claim it before either contender binds. Retry only that conflict.
+            let both_conflicted = [&r1, &r2].iter().all(|r| {
+                r.as_ref()
+                    .err()
+                    .is_some_and(|e| e.downcast_ref::<PortConflictError>().is_some())
+            });
+            if both_conflicted && attempt < 7 {
+                continue;
+            }
+            let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+            assert_eq!(
+                ok_count, 1,
+                "exactly one concurrent binder must succeed: {r1:?}; {r2:?}"
+            );
 
-        // Releasing listener frees the port for subsequent bind
-        drop(r1);
-        drop(r2);
-        let rebound = resolve_and_bind_listener(loop_ip, PortSpec::Fixed(target_port), false)
-            .await
-            .unwrap();
-        assert_eq!(rebound.actual_port, target_port);
+            // Releasing listener frees the port for subsequent bind
+            drop(r1);
+            drop(r2);
+            let rebound = resolve_and_bind_listener(loop_ip, PortSpec::Fixed(target_port), false)
+                .await
+                .unwrap();
+            assert_eq!(rebound.actual_port, target_port);
+            break;
+        }
     }
 }

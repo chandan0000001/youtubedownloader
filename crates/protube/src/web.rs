@@ -194,6 +194,7 @@ pub async fn run_server(engine: ProTubeEngine, opts: ServerOptions) -> anyhow::R
         Some(bound.actual_port),
     )?;
 
+    crate::updater::cleanup_stale_updater_leftovers();
     serve_bound_until(engine, opts, bound, auth, tls_material, lan_ip, None).await
 }
 
@@ -242,8 +243,6 @@ pub async fn serve_bound_until(
     };
 
     let app = build_app_router(state);
-
-    crate::updater::cleanup_stale_updater_leftovers();
 
     let scheme = if tls_enabled { "https" } else { "http" };
     let local_url = format!("{scheme}://127.0.0.1:{actual_port}");
@@ -325,7 +324,12 @@ pub async fn serve_bound_until(
     let mut restart_tick = tokio::time::interval(std::time::Duration::from_millis(150));
     loop {
         tokio::select! {
-            _=restart_tick.tick(), if crate::lifecycle::restart_requested()=>{shutdown_engine.trigger_shutdown();break;}
+            _ = restart_tick.tick() => {
+                if crate::lifecycle::restart_requested() {
+                    shutdown_engine.trigger_shutdown();
+                    break;
+                }
+            }
             _ = tokio::signal::ctrl_c() => {
                 println!("\nShutting down ProTube cleanly...");
                 shutdown_engine.trigger_shutdown();

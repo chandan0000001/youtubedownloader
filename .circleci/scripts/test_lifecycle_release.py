@@ -9,7 +9,7 @@ from check_markdown_links import check_file
 ROOT=Path(__file__).resolve().parents[2]
 class LifecycleReleaseTests(unittest.TestCase):
     def test_lifecycle_and_branding_changes_require_windows_validation(self):
-        for file in ['crates/protube/src/lifecycle/mod.rs','crates/protube/src/lifecycle/windows.rs','crates/protube/resources/protube.ico','crates/protube/build.rs','crates/protube/tests/lifecycle_tests.rs','Cargo.toml','Cargo.lock','crates/protube/Cargo.toml']:
+        for file in ['crates/protube/src/lifecycle/mod.rs','crates/protube/src/lifecycle/windows.rs','crates/protube/resources/protube.ico','crates/protube/build.rs','crates/protube/tests/lifecycle_tests.rs','crates/protube/tests/restart_server_tests.rs','Cargo.toml','Cargo.lock','crates/protube/Cargo.toml']:
             flags,_=route_pipeline.compute_routing('feature/unified-application-lifecycle','','abc',False,False,[file])
             self.assertTrue(flags['run_windows_compat'],file)
     def test_docs_and_website_stay_outside_application_build(self):

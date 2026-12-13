@@ -290,16 +290,18 @@ impl Layout {
                 )
             }
         }
-        let size = fs::metadata(source)?.len();
-        if protube_core::estimator::inspect_volume(&self.executable).available_bytes
-            < size.saturating_mul(3).saturating_add(1024 * 1024)
-        {
-            bail!("Insufficient storage for staging and rollback")
-        }
         let parent = self
             .executable
             .parent()
             .context("Invalid managed location")?;
+        let size = fs::metadata(source)?.len();
+        let required = size.saturating_mul(3).saturating_add(1024 * 1024);
+        // GetDiskFreeSpaceExW requires a directory, including on repeated installs
+        // where the destination executable already exists.
+        let available = protube_core::estimator::inspect_volume(parent).available_bytes;
+        if available < required {
+            bail!("Insufficient storage for staging and rollback: need {required} bytes, available {available} bytes at {}", display(parent))
+        }
         fs::create_dir_all(parent)?;
         ensure_plain_path(parent)?;
         let stage = parent.join(format!(".protube-install-{}.tmp", nonce()));

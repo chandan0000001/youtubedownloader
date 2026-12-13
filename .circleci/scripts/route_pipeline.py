@@ -90,6 +90,7 @@ WINDOWS_SENSITIVE_PATHS = {
     "crates/protube/src/updater.rs",
     "crates/protube/src/tls.rs",
     "crates/protube/src/web.rs",
+    "crates/protube/tests/restart_server_tests.rs",
 }
 
 

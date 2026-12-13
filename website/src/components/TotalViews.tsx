@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Eye } from "lucide-react";
-import { Link } from "react-router-dom";
 export function TotalViews() {
   const [total, setTotal] = useState<number | null>(null);
   useEffect(() => {
@@ -32,9 +31,9 @@ export function TotalViews() {
     };
   }, []);
   return (
-    <Link
-      to="/privacy"
+    <span
       className="total-views"
+      role="status"
       title={
         total === null
           ? "The recorded total is temporarily unavailable. No count is invented."
@@ -42,13 +41,13 @@ export function TotalViews() {
       }
       aria-label={
         total === null
-          ? "Total website views unavailable. Read our privacy policy."
-          : `Total website views: ${total.toLocaleString("en-US")}. Read our privacy policy.`
+          ? "Total website views unavailable. No count is invented."
+          : `Total website views: ${total.toLocaleString("en-US")}. Repeat views count; this is not a count of people.`
       }
     >
       <Eye size={15} />
       <span>Total views</span>
       <strong>{total === null ? "—" : total.toLocaleString("en-US")}</strong>
-    </Link>
+    </span>
   );
 }

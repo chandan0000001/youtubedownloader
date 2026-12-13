@@ -16,11 +16,8 @@ test("top badge shows real aggregate views and survives reload without a client-
   await page.reload();
   await expect(badge).toContainText("12,345");
   expect(reads).toBe(2);
-  await badge.click();
-  await expect(page).toHaveURL(/\/privacy$/);
-  await expect(page.locator("#website-views")).toContainText(
-    "not unique people",
-  );
+  await expect(badge).not.toHaveAttribute("href");
+  await expect(badge).toHaveAttribute("aria-label", /not a count of people/);
 });
 test("unavailable, invalid and genuine-zero totals are distinguished", async ({
   page,

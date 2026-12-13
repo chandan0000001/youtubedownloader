@@ -518,16 +518,18 @@ export default function Info({
           <section id="browser-storage">
             <h2>Browser storage</h2>
             <p>
-              Local storage holds the theme preference and public release
-              metadata with a one-hour cache lifetime. No user identifier is
-              created. Browser-provided operating-system information is used
-              locally to suggest a download platform. This local platform
-              suggestion is not sent as a custom analytics event. Vercel may
-              independently derive browser and device information from analytics
-              requests.
+              The theme follows a 7 AM–4 PM light schedule and is dark the rest
+              of the day using GMT+5:30; a manual toggle lasts until the next
+              scheduled switch. The schedule is calculated locally and is not
+              saved. Local storage holds public release metadata with a one-hour
+              cache lifetime. No user identifier is created. Browser-provided
+              operating-system information is used locally to suggest a download
+              platform. This local platform suggestion is not sent as a custom
+              analytics event. Vercel may independently derive browser and
+              device information from analytics requests.
             </p>
             <p>
-              Clear this site’s browser storage to remove preferences and cached
+              Clear this site’s browser storage to remove cached release
               metadata. Denying local storage does not prevent use of the
               website.
             </p>

@@ -17,6 +17,10 @@ import { REPO, TELEGRAM } from "./config";
 import Home from "./pages/Home";
 import { WebsiteAnalytics } from "./components/WebsiteAnalytics";
 import { NavigationMarker } from "./components/NavigationMarker";
+import {
+  isIndiaDaytime,
+  millisecondsUntilIndiaThemeChange,
+} from "./theme-schedule";
 const Walkthrough = lazy(() => import("./pages/Walkthrough"));
 const Downloads = lazy(() => import("./pages/Downloads"));
 const Docs = lazy(() => import("./pages/Docs"));
@@ -139,20 +143,16 @@ function Layout() {
   const firstRoute = useRef(true);
   const state = useRelease();
   const [menu, setMenu] = useState(false);
-  const [light, setLight] = useState(() => {
-    try {
-      return localStorage.getItem("protube-theme") !== "dark";
-    } catch {
-      return true;
-    }
-  });
+  const [light, setLight] = useState(() => isIndiaDaytime());
   useEffect(() => {
     document.documentElement.dataset.theme = light ? "light" : "dark";
-    try {
-      localStorage.setItem("protube-theme", light ? "light" : "dark");
-    } catch {
-      /* Optional preference. */
-    }
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", light ? "#f5f4f0" : "#111113");
+    const timer = window.setTimeout(() => {
+      setLight(isIndiaDaytime());
+    }, millisecondsUntilIndiaThemeChange() + 25);
+    return () => window.clearTimeout(timer);
   }, [light]);
   useEffect(() => {
     setMenu(false);
@@ -196,6 +196,7 @@ function Layout() {
             </External>
             <button
               className="icon-button"
+              title="Automatic theme: light 7 AM–4 PM, dark otherwise (GMT+5:30). Manual changes last until the next scheduled switch."
               onClick={() => setLight(!light)}
               aria-label={
                 light ? "Switch to dark theme" : "Switch to light theme"

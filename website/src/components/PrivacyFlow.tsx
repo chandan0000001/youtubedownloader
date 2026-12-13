@@ -15,6 +15,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { PrivacyReaction } from "./PrivacyReaction";
+import { PrivacyThreatScene } from "./PrivacyThreatScene";
 import { Link } from "react-router-dom";
 
 const explanations = [
@@ -206,7 +207,7 @@ export function PrivacyFlow() {
             </div>
           ))}
         </div>
-        <PrivacyReaction kind="risk" active={stage === 2} />
+        <PrivacyThreatScene active={stage === 2} />
         <div className="privacy-scenario risk-scenario">
           <TriangleAlert size={16} />
           <span>Watch for fake download buttons and redirects</span>

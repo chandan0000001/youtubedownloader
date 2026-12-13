@@ -174,6 +174,7 @@ test("release fallback, refresh, cached metadata and rejected malicious metadata
 test("docs search, contents links, previous and next, contact and theme", async ({
   page,
 }) => {
+  await page.clock.install({ time: new Date("2026-01-01T06:00:00Z") });
   await page.goto("/docs");
   await page
     .getByRole("textbox", { name: "Search documentation" })
@@ -204,6 +205,16 @@ test("docs search, contents links, previous and next, contact and theme", async 
   await page.getByRole("button", { name: "Switch to light theme" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
+test("theme follows the GMT+5:30 day schedule and switches at 7 AM", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-01-01T01:29:00Z") });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.clock.fastForward(61_000);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
 test("terminal simulation and reduced motion remain user controlled", async ({

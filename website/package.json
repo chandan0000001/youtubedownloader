@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "lint": "eslint .",
-    "test": "node tests/release.test.ts && node tests/meta.test.mjs && node tests/website-push.test.mjs && node tests/views.test.mjs && node tests/analytics.test.ts",
+    "test": "node tests/release.test.ts && node tests/meta.test.mjs && node tests/website-push.test.mjs && node tests/views.test.mjs && node tests/analytics.test.ts && node tests/theme-schedule.test.ts",
     "test:e2e": "playwright test",
     "format": "prettier --write src tests scripts *.ts *.js *.json index.html *.md",
     "format:check": "prettier --check src tests scripts *.ts *.js *.json index.html *.md",

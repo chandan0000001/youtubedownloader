@@ -121,6 +121,12 @@ test("privacy comparison explains real boundaries without absolute security clai
     "Media platforms still receive requests",
   );
   await expect(comparison.locator(".privacy-route-node")).toHaveCount(6);
+  await expect(
+    comparison.getByRole("img", { name: /third-party download path/ }),
+  ).toBeVisible();
+  await expect(comparison.locator(".privacy-threat-scene")).toContainText(
+    "A file comes back through a service you must trust.",
+  );
   await comparison
     .getByRole("link", { name: "See how protection works" })
     .click();

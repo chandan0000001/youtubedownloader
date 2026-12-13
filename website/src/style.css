@@ -7170,3 +7170,174 @@ h3 {
     word-break: keep-all;
   }
 }
+
+.privacy-threat-scene {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: center;
+  min-width: 0;
+  padding: 13px;
+  margin-block: 22px;
+  border: 1px solid #94664e;
+  border-radius: 11px;
+  background:
+    radial-gradient(ellipse at 50% 45%, rgb(169 99 63 / 15%), transparent 72%),
+    #211d1c;
+  color: #f2e6dc;
+  box-shadow: inset 0 1px rgb(255 255 255 / 5%);
+}
+.threat-scene-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  color: #eab994;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.threat-scene-label > span:last-child {
+  color: #d3c2b7;
+  font-size: 8px;
+  font-weight: 550;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.threat-scene-route {
+  display: grid;
+  grid-template-columns: 39px minmax(8px, 1fr) 48px minmax(8px, 1fr) 34px;
+  align-items: center;
+  gap: 3px;
+  margin-block: 18px;
+}
+.threat-scene-node,
+.threat-scene-file {
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+}
+.threat-scene-node > svg,
+.threat-scene-file > svg {
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+  border: 1px solid #866a83;
+  border-radius: 10px;
+  background: #39303f;
+  color: #e1d2ed;
+}
+.threat-scene-node.remote > svg {
+  border-color: #a97e60;
+  background: #493128;
+  color: #ffcca2;
+}
+.threat-scene-node small {
+  color: #e2d9d4;
+  font-size: 8px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.threat-scene-file > svg {
+  width: 32px;
+  height: 32px;
+  border-color: #c78354;
+  background: #5a3827;
+  color: #ffd2a9;
+}
+.threat-scene-link {
+  position: relative;
+  height: 2px;
+  background: #765e5c;
+}
+.threat-scene-link.return {
+  background: #a16d4c;
+}
+.threat-scene-link i {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #caa4dc;
+  box-shadow: 0 0 10px #caa4dc;
+  opacity: 0;
+}
+.threat-scene-link.return i {
+  background: #ffad72;
+  box-shadow: 0 0 10px #ffad72;
+}
+.threat-scene-link i {
+  animation: threat-packet 1.6s ease-in-out infinite;
+}
+.threat-scene-link.return i {
+  animation-delay: 0.8s;
+}
+.privacy-threat-scene[data-active="false"] .threat-scene-link i {
+  animation-play-state: paused;
+}
+.privacy-threat-scene > strong {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: #ffe0c6;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1.5;
+}
+.privacy-threat-scene > strong svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: #f1a46f;
+}
+.privacy-threat-scene > p {
+  margin-top: 5px;
+  color: #d1c3bb;
+  font-size: 9px;
+  line-height: 1.5;
+}
+@keyframes threat-packet {
+  0% {
+    left: 0;
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.65);
+  }
+  18%,
+  75% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+@media (max-width: 650px) {
+  .privacy-threat-scene {
+    grid-column: 1;
+    grid-row: 3;
+    margin: 0 0 23px;
+  }
+  .threat-scene-route {
+    grid-template-columns: 52px minmax(16px, 1fr) 64px minmax(16px, 1fr) 42px;
+    max-width: 360px;
+    margin-inline: auto;
+  }
+  .threat-scene-node > svg {
+    width: 40px;
+    height: 40px;
+  }
+  .threat-scene-file > svg {
+    width: 38px;
+    height: 38px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .threat-scene-link i {
+    animation: none;
+    left: 50%;
+    opacity: 0.85;
+  }
+}

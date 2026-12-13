@@ -53,6 +53,8 @@ try {
     Set-Content (Join-Path $Scratch "history.fixture") "preserve"
     $Uninstall = Get-Content (Join-Path $Root "uninstall.ps1") -Raw
     $Uninstall = $Uninstall.Replace('$SupportsLifecycle = $HelpText -match "--uninstall"', '$SupportsLifecycle = $false')
+    # Keep standalone-script exit from ending this fixture before its final assertions.
+    $Uninstall = $Uninstall.Replace('exit 0', 'return')
     function Read-Host { return "y" }
     $Uninstall = $Uninstall.Replace('[Environment]::GetEnvironmentVariable("Path", "User")', '(Read-FixturePath)')
     $Uninstall = $Uninstall.Replace('[Environment]::SetEnvironmentVariable("Path", $Clean, "User")', '$script:FixturePath = $Clean')

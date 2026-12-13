@@ -45,6 +45,8 @@ No reset, clean, destructive checkout, forced push, production merge or tag muta
 - Direct native installation now reports conflicting PATH commands while preserving them.
 - Same-version rebuild browser reconnection requires the restart marker to clear; an unchanged version string alone cannot falsely indicate activation.
 - Automatic pipeline #57 on the first pushed candidate found Windows E0106 in `RegistrationSnapshot`: winreg 0.56 requires `RegValue<'static>` for the owned buffers returned by `enum_values`. The narrow correction matches the dependency's actual iterator type; native Windows validation must pass before release. Linux checks cannot establish that Windows compilation passed.
+- Pipeline #58 passed Windows compilation, then its real COM shortcut round-trip test rejected the application's own link. The comparison omitted Windows separator normalization (`bin/protube.exe` versus Shell's `bin\protube.exe`). Normalize equivalent separators alongside existing presentation/case normalization; extend the native test to ensure a different executable remains rejected and its link preserved. This is not permission to delete an unrelated shortcut.
+- The Windows compatibility job collects all workspace target failures with `--no-fail-fast` while retaining a failing exit code. The PowerShell fixture confines the legacy uninstaller's already-absent exit to its invoked block so repeated-uninstall and final resource assertions all execute.
 
 ## Validation boundaries
 

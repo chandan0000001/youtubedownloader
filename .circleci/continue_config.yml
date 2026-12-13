@@ -237,7 +237,7 @@ jobs:
             $env:Path = "C:\cargo\bin;C:\Program Files\NASM;C:\Program Files\CMake\bin;C:\Program Files\nodejs;$machinePath;$userPath"
             cargo check --workspace --all-targets
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --workspace
+            cargo test --workspace --no-fail-fast
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - save_cache:
           key: windows-compat-cargo-v1-{{ checksum "Cargo.lock" }}

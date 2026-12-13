@@ -63,9 +63,12 @@ fn assert_target(layout: &Layout, path: &Path) -> Result<()> {
     }
     let end = target.iter().position(|c| *c == 0).unwrap_or(target.len());
     let path = String::from_utf16(&target[..end])?;
-    if !protube_core::paths::display_path(&path).eq_ignore_ascii_case(&display(&layout.executable))
-    {
-        bail!("Existing ProTube shortcut points to an unrelated target; preserved")
+    // Windows Shell normalizes '/' to '\\' when saving a link. Compare equivalent
+    // Windows spelling only; do not resolve a different executable or ignore '..'.
+    let actual = protube_core::paths::display_path(&path).replace('/', "\\");
+    let expected = display(&layout.executable).replace('/', "\\");
+    if !actual.eq_ignore_ascii_case(&expected) {
+        bail!("Existing ProTube shortcut points to an unrelated target; preserved (expected {expected}, found {actual})")
     };
     Ok(())
 }
@@ -157,6 +160,12 @@ mod tests {
         let before = snapshot(&l).unwrap();
         create(&l).unwrap();
         assert_target(&l, &shortcut_path(&l).unwrap()).unwrap();
+        let other = Layout {
+            executable: h.join("bin/unrelated.exe"),
+            ..l.clone()
+        };
+        assert!(assert_target(&other, &shortcut_path(&l).unwrap()).is_err());
+        assert!(shortcut_path(&l).unwrap().exists());
         restore(&l, before).unwrap();
         assert!(!shortcut_path(&l).unwrap().exists());
     }

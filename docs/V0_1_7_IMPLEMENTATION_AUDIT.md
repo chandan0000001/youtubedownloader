@@ -81,3 +81,50 @@ Using the exact candidate artifact on a disposable Windows 11 VM, inspect `--ver
 ## Full validation gate
 
 Trigger branch `feature/unified-application-lifecycle` at the reported remote candidate commit, with `validation_only=true`, `validate_windows=false`, `force_release=false`. Expected jobs: setup-pipeline, ci-tests, build-linux, build-windows, verify-artifacts. No publish-release job may execute. Do not merge main or publish v0.1.7 without a successful full validation and explicit production approval.
+
+## Pipeline #61 Windows release follow-up
+
+Pipeline #60 passed compatibility on `8770d496a84583dcf8d8f7408800976d27b22b71cf877848a7439afd14976315`. Full validation #61 then failed job `build-windows #216`; Linux build #217 and tests #218 passed, and artifact verification #219 did not execute. Production remained v0.1.6.
+
+The complete #216 step logs were retrieved. The release compilation and embedded-commit check **passed**, followed by the PowerShell install/repeat/invalid-checksum/failed-upgrade/uninstall-preservation fixtures and actual VERSIONINFO/icon extraction. The failing command was the next command in **Verify Windows installer fixtures**:
+
+```powershell
+cargo test --release -p protube --lib lifecycle -- --test-threads=1
+```
+
+It selected GNU Windows support libraries and failed before any Rust test body ran:
+
+```text
+error: error calling dlltool 'dlltool.exe': program not found
+error: could not compile `getrandom` (lib) due to 1 previous error
+error: could not compile `windows-sys` (lib) due to 1 previous error
+Native Windows lifecycle unit tests failed
+Exited with code exit status 1
+```
+
+Cargo compilation failed, then the existing PowerShell exit-code guard threw and exited 1. This was not an icon, registry or application lifecycle test assertion failure. The exact pre-fix Cargo executable pathname was not logged; the GNU target is evidenced by the downloaded `windows_x86_64_gnu` libraries and `dlltool.exe` diagnostic.
+
+The successful compatibility Rust step and release-build Rust step explicitly prepended `C:\cargo\bin`. The subsequent fixture/test step started a fresh PowerShell process and omitted that selection. CircleCI does not preserve step-local `$env:Path` assignments across processes; `CARGO_HOME` and `RUSTUP_HOME` alone do not select the `cargo` command on PATH. The unguarded bare Cargo command consequently selected a GNU context instead of the provisioned MSVC context.
+
+The correction dot-sources `.circleci/scripts/windows_rust_context.ps1` in every Windows Rust step, explicitly selects `stable-x86_64-pc-windows-msvc`, verifies Cargo/Rustc/Rustup command paths and `rustc -vV` host, and asserts that installer fixtures preserve that context. Provisioning also selects the exact MSVC stable toolchain. No GNU binutils installation, application-code change, disabled test, skipped resource assertion or artifact-verification bypass is involved.
+
+Regression coverage consists of three Python routing/cross-step contract tests and a separate native Windows compatibility step. The native step rejects a PATH-shadowed Cargo command and GNU selector, restores the real context, runs the actual installer/resource fixtures, rechecks context, and compiles/links/runs an offline, dependency-free **release-mode** Rust test asserting Windows x86_64 MSVC. Its Cargo child has a 120-second deadline. This tests the fresh-step and fixture-to-release-test boundary without building a second full application release in compatibility CI. Full application release-profile lifecycle tests remain mandatory in `build-windows`.
+
+### Measured CI duration
+
+| Pipeline #60 step | Windows #213 | Linux #214 |
+| --- | --- | --- |
+| Toolchain/system provisioning | 85.961 s | 40.616 s combined system/Rust steps |
+| Embedded UI build | 33.656 s | 7.921 s |
+| Cargo cache restore | 51.599 s, fallback 1.7 GiB after exact-key miss | 52.091 s, exact-key 2.2 GiB |
+| Rust check compilation | 42.18 s within Rust step | Clippy step 8.072 s |
+| Test compilation | 99 s within Rust step | 36.37 s within test step |
+| Lifecycle executable tests | 73.75 s | 319.87 s |
+| Whole Rust step | 243.590 s | 376.434 s |
+| Cargo cache save | 315.579 s, 2.1 GiB archive uploaded | 0.100 s, existing key |
+
+Windows cache archiving/upload alone consumed about 43% of its 12m18s job, dominating the 12m25s pipeline critical path. The Linux executable lifecycle fixtures repeatedly copy, hash and launch the real debug executable; that suite consumed about 85% of its Rust test step. All completed, rather than hanging. Debug test compilation after `cargo check` produces executable object code in addition to check metadata, so it is not simply a duplicate release build. No standalone website build ran; the required embedded `ui/` build ran once per platform.
+
+In #216 the release cache exact key missed and a 307-MiB fallback was restored in 14.753 seconds. Release compilation reported 151 seconds inside a 236.884-second build/identity/packaging step; that leaves about 86 seconds for the remaining commands collectively, including the existing PowerShell embedded-SHA byte scan. Logs do not separately time each of those commands or Windows resource compilation, so no precise resource/scanner duration is claimed. The failed post-fixture step lasted 20.841 seconds and began unnecessary GNU dependency compilation because of the context drift.
+
+Cache layout, dynamic routing architecture, parallel packaging, serialized publication and tag artifact reuse remain unchanged. The only added native work is the targeted fresh-step regression. Windows desktop self-uninstall/appearance and final release-asset verification remain separate from this context regression and must not be reported as passed merely because compatibility is green.

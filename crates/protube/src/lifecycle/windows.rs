@@ -21,7 +21,8 @@ fn registration_paths(layout: &Layout) -> Result<(String, String)> {
     Ok((format!(r"{base}\Uninstall"), format!(r"{base}\Environment")))
 }
 pub(super) struct RegistrationSnapshot {
-    values: Option<Vec<(String, winreg::RegValue)>>,
+    // enum_values yields owned RegValue<'static> buffers, independent of the key.
+    values: Option<Vec<(String, winreg::RegValue<'static>)>>,
     path_had_bin: bool,
     shortcut: Option<super::windows_shortcut::ShortcutBackup>,
 }

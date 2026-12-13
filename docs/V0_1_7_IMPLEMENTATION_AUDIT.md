@@ -44,6 +44,7 @@ No reset, clean, destructive checkout, forced push, production merge or tag muta
 - Installation-info output is one JSON document rather than an info document followed by an unrelated dry-run outcome.
 - Direct native installation now reports conflicting PATH commands while preserving them.
 - Same-version rebuild browser reconnection requires the restart marker to clear; an unchanged version string alone cannot falsely indicate activation.
+- Automatic pipeline #57 on the first pushed candidate found Windows E0106 in `RegistrationSnapshot`: winreg 0.56 requires `RegValue<'static>` for the owned buffers returned by `enum_values`. The narrow correction matches the dependency's actual iterator type; native Windows validation must pass before release. Linux checks cannot establish that Windows compilation passed.
 
 ## Validation boundaries
 

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import type Hls from "hls.js";
 import { showcaseMedia } from "../showcase-media";
 
-export function ShowcaseVideo() {
+export function ShowcaseVideo({ full = false }: { full?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
-  const [animateLoader, setAnimateLoader] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -26,7 +26,6 @@ export function ShowcaseVideo() {
     let stopped = false;
     let ready = false;
     let loading = false;
-    let frameAvailable = false;
     let initialization: Promise<void> | undefined;
     let hls: Hls | undefined;
     const allowed = () =>
@@ -48,12 +47,17 @@ export function ShowcaseVideo() {
       stopped = true;
       pause();
       setFailed(true);
-      setAnimateLoader(false);
+      setFrameReady(false);
     };
     const startPosition = () =>
       Number.isFinite(video.duration)
-        ? Math.min(showcaseMedia.startAt, Math.max(0, video.duration - 1))
-        : showcaseMedia.startAt;
+        ? Math.min(
+            full ? 0 : showcaseMedia.startAt,
+            Math.max(0, video.duration - 1),
+          )
+        : full
+          ? 0
+          : showcaseMedia.startAt;
     const onMetadata = () => {
       if (video.currentTime < startPosition())
         video.currentTime = startPosition();
@@ -77,15 +81,25 @@ export function ShowcaseVideo() {
       }
       hls = new HlsEngine({
         autoStartLoad: false,
-        startPosition: showcaseMedia.startAt,
+        startPosition: full ? 0 : showcaseMedia.startAt,
         enableWorker: true,
         capLevelToPlayerSize: true,
         maxBufferLength: 4,
         maxMaxBufferLength: 4,
         maxBufferSize: 16 * 1024 * 1024,
-        backBufferLength: 6,
+        backBufferLength: full ? 6 : 24,
       });
       hls.on(HlsEngine.Events.MANIFEST_PARSED, () => {
+        // Start near 480p, then leave adaptation free to improve quality.
+        if (hls) {
+          const levels = hls.levels
+            .map((level, index) => ({ height: level.height, index }))
+            .filter((level) => level.height > 0);
+          levels.sort(
+            (a, b) => Math.abs(a.height - 480) - Math.abs(b.height - 480),
+          );
+          hls.startLevel = levels[0]?.index ?? 0;
+        }
         ready = true;
         loading = false;
         syncPlayback();
@@ -98,7 +112,6 @@ export function ShowcaseVideo() {
       hls.loadSource(showcaseMedia.stream);
     };
     const syncPlayback = () => {
-      setAnimateLoader(shouldPlay() && !frameAvailable);
       if (!shouldPrepare()) {
         pause();
         return;
@@ -150,7 +163,7 @@ export function ShowcaseVideo() {
             stopped = true;
             pause();
             setBlocked(true);
-            setAnimateLoader(false);
+            setFrameReady(false);
           } else fail();
         });
     };
@@ -158,23 +171,21 @@ export function ShowcaseVideo() {
       // loadeddata guarantees the first decoded frame, not merely a manifest.
       if (
         disposed ||
+        video.paused ||
         video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
         video.currentTime < startPosition()
       )
         return;
-      frameAvailable = true;
       setFrameReady(true);
-      setAnimateLoader(false);
     };
-    const onBuffering = () => {
+    const onPreviewTime = () => {
       if (
-        !shouldPlay() ||
-        video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
-      )
-        return;
-      frameAvailable = false;
-      setFrameReady(false);
-      setAnimateLoader(true);
+        !full &&
+        shouldPlay() &&
+        video.currentTime >= startPosition() + showcaseMedia.previewSeconds
+      ) {
+        video.currentTime = startPosition();
+      }
     };
     const onEnded = () => {
       if (!shouldPlay()) return;
@@ -201,7 +212,10 @@ export function ShowcaseVideo() {
               nearby = entry.isIntersecting;
               syncPlayback();
             },
-            { rootMargin: "600px 0px", threshold: 0 },
+            {
+              rootMargin: `${Math.max(1000, window.innerHeight + 400)}px 0px`,
+              threshold: 0,
+            },
           );
     const onFirstScroll = () => {
       scrolled = true;
@@ -218,8 +232,8 @@ export function ShowcaseVideo() {
     video.addEventListener("loadeddata", onFrameAvailable);
     video.addEventListener("seeked", onFrameAvailable);
     video.addEventListener("ended", onEnded);
+    video.addEventListener("timeupdate", onPreviewTime);
     video.addEventListener("playing", onFrameAvailable);
-    video.addEventListener("waiting", onBuffering);
     document.addEventListener("visibilitychange", syncPlayback);
     reducedMotion.addEventListener("change", syncPlayback);
     connection?.addEventListener?.("change", syncPlayback);
@@ -233,8 +247,8 @@ export function ShowcaseVideo() {
       video.removeEventListener("loadeddata", onFrameAvailable);
       video.removeEventListener("seeked", onFrameAvailable);
       video.removeEventListener("ended", onEnded);
+      video.removeEventListener("timeupdate", onPreviewTime);
       video.removeEventListener("playing", onFrameAvailable);
-      video.removeEventListener("waiting", onBuffering);
       document.removeEventListener("visibilitychange", syncPlayback);
       reducedMotion.removeEventListener("change", syncPlayback);
       connection?.removeEventListener?.("change", syncPlayback);
@@ -243,7 +257,7 @@ export function ShowcaseVideo() {
       video.removeAttribute("src");
       video.load();
     };
-  }, []);
+  }, [full]);
 
   return (
     <section
@@ -252,11 +266,16 @@ export function ShowcaseVideo() {
     >
       <div className="section-heading">
         <div>
-          <h2 id="showcase-heading">See ProTube in motion.</h2>
+          <h2 id="showcase-heading">
+            {full
+              ? "Watch the full recording."
+              : "A quick look. Then make it yours."}
+          </h2>
         </div>
         <p>
-          Paste a supported link, choose video or audio, and save it locally.
-          See the terminal and browser workflow in this silent demonstration.
+          {full
+            ? "The original recorded demonstration. Interface details may differ from the current release."
+            : "From a supported link to a file on your machine. See the terminal, browser studio and download workflow in action."}
         </p>
       </div>
       <div className="showcase-player" data-ready={frameReady}>
@@ -276,13 +295,9 @@ export function ShowcaseVideo() {
         />
         <div className="showcase-loading" aria-hidden="true">
           <img
-            src={
-              animateLoader
-                ? showcaseMedia.loadingGif
-                : showcaseMedia.loadingStill
-            }
-            width="480"
-            height="480"
+            src={showcaseMedia.loadingStill}
+            width="1280"
+            height="720"
             alt=""
             loading="lazy"
             decoding="async"
@@ -290,6 +305,14 @@ export function ShowcaseVideo() {
           />
         </div>
       </div>
+      {!full && (
+        <div className="showcase-caption">
+          <span>Recorded demonstration · earlier interface</span>
+          <Link className="text-link" to="/showcase">
+            Watch the full walkthrough →
+          </Link>
+        </div>
+      )}
       <p className="sr-only" id="showcase-playback-help">
         {failed
           ? "The preview could not load. The poster remains available."

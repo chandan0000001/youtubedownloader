@@ -211,7 +211,10 @@ test("terminal simulation and reduced motion remain user controlled", async ({
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  await page.getByRole("button", { name: "Audio", exact: true }).click();
+  await page
+    .locator(".terminal")
+    .getByRole("button", { name: "Audio", exact: true })
+    .click();
   await expect(page.locator(".terminal-output")).toContainText("MP3");
   await expect(
     page.getByRole("button", { name: "Play simulation" }),

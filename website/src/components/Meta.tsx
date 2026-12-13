@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useContext } from "react";
+import { SeoContext } from "../seo-context";
 export function Meta({
   title,
   description,
@@ -8,15 +9,21 @@ export function Meta({
   description: string;
   noindex?: boolean;
 }) {
+  const collect = useContext(SeoContext);
+  collect?.({ title, description, noindex });
   useEffect(() => {
     document.title = title + " — ProTube";
     for (const selector of [
       'meta[name="description"]',
       'meta[property="og:description"]',
+      'meta[name="twitter:description"]',
     ])
       document.querySelector(selector)?.setAttribute("content", description);
     document
       .querySelector('meta[property="og:title"]')
+      ?.setAttribute("content", document.title);
+    document
+      .querySelector('meta[name="twitter:title"]')
       ?.setAttribute("content", document.title);
     const origin = import.meta.env.VITE_SITE_URL;
     document
@@ -35,6 +42,9 @@ export function Meta({
         document.head.append(link);
       }
       link.href = new URL(location.pathname, origin).href;
+      document
+        .querySelector('meta[property="og:url"]')
+        ?.setAttribute("content", link.href);
     }
   }, [title, description, noindex]);
   return null;

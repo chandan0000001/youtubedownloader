@@ -40,11 +40,11 @@ test("unconfigured previews remain noindex and do not invent a deployment domain
     );
     assert.equal(existsSync(join(dir, "dist/sitemap.xml")), false);
   }));
-test("approved-origin builds produce 20 sitemap entries and absolute social image", () =>
+test("approved-origin builds produce 21 sitemap entries and absolute social image", () =>
   fixture((dir) => {
     generate(dir, "https://protube.example");
     const sitemap = readFileSync(join(dir, "dist/sitemap.xml"), "utf8");
-    assert.equal((sitemap.match(/<url>/g) || []).length, 20);
+    assert.equal((sitemap.match(/<url>/g) || []).length, 21);
     assert.match(sitemap, /https:\/\/protube.example\/docs\/lifecycle/);
     assert.match(sitemap, /https:\/\/protube.example\/docs\/instagram/);
     assert.match(sitemap, /https:\/\/protube.example\/download\/windows/);
@@ -65,4 +65,66 @@ test("rejects insecure, credentialed and subpath deployment origins", () => {
     "not a URL",
   ])
     fixture((dir) => assert.throws(() => generate(dir, origin)));
+});
+
+test("discovery files are honest Markdown and conformant ARD JSON, not SPA HTML", async () => {
+  const { ConformanceTester } =
+    await import("../node_modules/lighthouse/third-party/ard/ard.js");
+  const llms = readFileSync(
+    new URL("../public/llms.txt", import.meta.url),
+    "utf8",
+  );
+  assert.match(llms, /^# ProTube\n/);
+  assert.match(llms, /^> /m);
+  assert.match(llms, /\[[^\]]+\]\([^)]+\)/);
+  assert.doesNotMatch(llms, /<!doctype html>/i);
+  const source = readFileSync(
+    new URL("../public/.well-known/ard.json", import.meta.url),
+    "utf8",
+  );
+  const manifest = JSON.parse(source);
+  assert.deepEqual(manifest.entries, []);
+  const tester = new ConformanceTester();
+  assert.equal(
+    tester.validate_manifest(
+      source,
+      "https://protubex.vercel.app/.well-known/ard.json",
+    ),
+    true,
+  );
+  assert.deepEqual(tester.errors, []);
+  assert.deepEqual(tester.warnings, []);
+  const config = JSON.parse(
+    readFileSync(new URL("../vercel.json", import.meta.url), "utf8"),
+  );
+  const rewrite = new RegExp("^" + config.rewrites.at(-1).source + "$");
+  for (const path of [
+    "/llms.txt",
+    "/.well-known/ard.json",
+    "/docs/installation.md",
+  ])
+    assert.equal(rewrite.test(path), false);
+  assert.equal(rewrite.test("/docs/installation"), true);
+  assert.ok(
+    config.rewrites.some(
+      (rule) =>
+        rule.source === "/download/windows" &&
+        rule.destination === "/download/windows/index.html",
+    ),
+  );
+});
+test("only production deployments automatically use the approved public domain", async () => {
+  const { resolveSiteOrigin } = await import("../scripts/site-config.mjs");
+  assert.equal(resolveSiteOrigin({}), undefined);
+  assert.equal(
+    resolveSiteOrigin({ VERCEL_ENV: "production" }),
+    "https://protubex.vercel.app",
+  );
+  assert.equal(
+    resolveSiteOrigin({
+      VERCEL_ENV: "preview",
+      VITE_SITE_URL: "https://protubex.vercel.app",
+    }),
+    undefined,
+  );
 });

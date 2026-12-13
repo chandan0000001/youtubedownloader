@@ -1,7 +1,87 @@
 {
   "rewrites": [
     {
-      "source": "/((?!assets/|media/|fonts/|images/|icons/|favicon.ico|site.webmanifest|social-card.png|robots.txt|sitemap.xml).*)",
+      "source": "/download",
+      "destination": "/download/index.html"
+    },
+    {
+      "source": "/showcase",
+      "destination": "/showcase/index.html"
+    },
+    {
+      "source": "/download/linux",
+      "destination": "/download/linux/index.html"
+    },
+    {
+      "source": "/download/windows",
+      "destination": "/download/windows/index.html"
+    },
+    {
+      "source": "/download/macos",
+      "destination": "/download/macos/index.html"
+    },
+    {
+      "source": "/docs",
+      "destination": "/docs/index.html"
+    },
+    {
+      "source": "/docs/installation",
+      "destination": "/docs/installation/index.html"
+    },
+    {
+      "source": "/docs/cli",
+      "destination": "/docs/cli/index.html"
+    },
+    {
+      "source": "/docs/browser",
+      "destination": "/docs/browser/index.html"
+    },
+    {
+      "source": "/docs/lan",
+      "destination": "/docs/lan/index.html"
+    },
+    {
+      "source": "/docs/configuration",
+      "destination": "/docs/configuration/index.html"
+    },
+    {
+      "source": "/docs/troubleshooting",
+      "destination": "/docs/troubleshooting/index.html"
+    },
+    {
+      "source": "/docs/uninstall",
+      "destination": "/docs/uninstall/index.html"
+    },
+    {
+      "source": "/docs/lifecycle",
+      "destination": "/docs/lifecycle/index.html"
+    },
+    {
+      "source": "/docs/instagram",
+      "destination": "/docs/instagram/index.html"
+    },
+    {
+      "source": "/changelog",
+      "destination": "/changelog/index.html"
+    },
+    {
+      "source": "/security",
+      "destination": "/security/index.html"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/privacy/index.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms/index.html"
+    },
+    {
+      "source": "/contact",
+      "destination": "/contact/index.html"
+    },
+    {
+      "source": "/((?!\\.well-known/|llms\\.txt|.*\\.md$|assets/|media/|fonts/|images/|icons/|favicon.ico|site.webmanifest|social-card.png|robots.txt|sitemap.xml).*)",
       "destination": "/index.html"
     }
   ],
@@ -37,6 +117,41 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/llms.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/.well-known/ard.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/ard+json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/docs/:page.md",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/markdown; charset=utf-8"
         }
       ]
     }

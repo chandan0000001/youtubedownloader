@@ -5,6 +5,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist/**",
+      ".prerender/**",
       "node_modules/**",
       "test-results/**",
       "playwright-report/**",

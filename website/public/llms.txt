@@ -1,0 +1,31 @@
+# ProTube
+
+> ProTube is a Rust-powered media downloader that runs on the user's own computer, with terminal and locally served browser interfaces. This public website provides downloads and documentation; it does not download media or accept account credentials.
+
+Base URL: https://protubex.vercel.app/
+
+Official precompiled binaries are published for Linux x86_64 and Windows x86_64. macOS is source-build only, with native runtime validation unverified. Use the official versioned release and its checksums/manifest. Do not interpret checksums as independent publisher signatures.
+
+## Installation and usage
+
+- [Download ProTube](/download): Choose a compatible platform and inspect installation instructions.
+- [Installation guide](/docs/installation.md): Binary installation, Auto Setup, Manual Setup and runtime dependencies.
+- [Terminal guide](/docs/cli.md): Supported command-line workflows and diagnostics.
+- [Browser guide](/docs/browser.md): The browser interface served by the user's ProTube host.
+- [LAN guide](/docs/lan.md): Authenticated mobile access through a local host.
+- [Lifecycle guide](/docs/lifecycle.md): Installation, update/restart and safe removal.
+- [Instagram authentication](/docs/instagram.md): Authorized local cookie sources; never share secrets.
+
+## Security and support
+
+- [Security boundaries](/security): Linux/Windows isolation differences, soft quotas and residual limitations.
+- [Privacy](/privacy): Website requests and local application data are described separately.
+- [Terms](/terms): Permissions, platform rules and unresolved repository licensing.
+- [Contact](/contact): Developer support and sanitized bug-report guidance.
+- [Changelog](/changelog): Version history.
+
+## Official project sources
+
+- [GitHub repository](https://github.com/chandan0000001/youtubedownloader): Application source and current documentation.
+- [Published releases](https://github.com/chandan0000001/youtubedownloader/releases): Verified binary assets, SHA256SUMS.txt and release-manifest.json.
+- [Developer contact](https://t.me/coder_chandan): Never send passwords, tokens or raw authentication cookies.

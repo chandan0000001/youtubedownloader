@@ -1,9 +1,11 @@
 import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveSiteOrigin } from "./site-config.mjs";
 import { pathToFileURL } from "node:url";
-const paths = [
+export const paths = [
   "/",
   "/download",
+  "/showcase",
   "/download/linux",
   "/download/windows",
   "/download/macos",
@@ -61,4 +63,4 @@ export function generateMetadata(configured, output = "dist") {
   return "Deployment metadata generated for the configured HTTPS origin.";
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  console.log(generateMetadata(process.env.VITE_SITE_URL));
+  console.log(generateMetadata(resolveSiteOrigin()));

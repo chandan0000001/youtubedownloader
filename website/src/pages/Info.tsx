@@ -1,5 +1,18 @@
 import { useLocation, Link } from "react-router-dom";
-import { ArrowRight, Bug, Github, Send, ShieldCheck } from "lucide-react";
+import { useRef } from "react";
+import {
+  ArrowRight,
+  Bug,
+  Github,
+  Send,
+  ShieldCheck,
+  FileText,
+  MessageCircle,
+  LockKeyhole,
+  GitBranch,
+} from "lucide-react";
+import { usePageMotion } from "../hooks/usePageMotion";
+import { MotionIllustration } from "../components/MotionIllustration";
 import { Meta } from "../components/Meta";
 import { Command } from "../components/Command";
 import { SupportProject } from "../components/SupportProject";
@@ -87,6 +100,44 @@ export default function Info({
 }) {
   const path = useLocation().pathname;
   const name = path.slice(1);
+  const root = useRef<HTMLDivElement>(null);
+  usePageMotion(root, name);
+  const articleSections: Record<string, string[]> = {
+    security: [
+      "Linux subprocess isolation",
+      "Windows process controls",
+      "Validated destinations and file placement",
+      "Storage management",
+      "LAN authentication",
+      "Release verification",
+      "Report a concern privately",
+    ],
+    privacy: [
+      "This website",
+      "GitHub and external requests",
+      "Video preview delivery",
+      "Optional project support",
+      "Browser storage",
+      "The local application",
+      "Retention and contact",
+    ],
+    terms: [
+      "Use of ProTube",
+      "Permissions and platform rules",
+      "Third-party services",
+      "License and distribution",
+      "Availability and support",
+    ],
+  };
+  const ArtIcon =
+    (
+      {
+        changelog: GitBranch,
+        privacy: LockKeyhole,
+        terms: FileText,
+        contact: MessageCircle,
+      } as Record<string, typeof ShieldCheck>
+    )[name] || ShieldCheck;
   const titles: Record<string, string> = {
     changelog: "Every release, in the open.",
     security: "Understand the boundaries.",
@@ -103,6 +154,9 @@ export default function Info({
           noindex
         />
         <h1 tabIndex={-1}>This path ends here.</h1>
+        <div className="error-coordinate" aria-hidden="true">
+          404<span>Route not found</span>
+        </div>
         <p>Your next download doesn’t have to.</p>
         <Link className="button primary" to="/">
           Back to ProTube <ArrowRight size={17} />
@@ -110,55 +164,147 @@ export default function Info({
       </div>
     );
   return (
-    <div className="container info-page">
+    <div className={"container info-page info-" + name} ref={root}>
       <Meta
         title={name[0].toUpperCase() + name.slice(1)}
         description={titles[name]}
       />
-      <div className="page-intro">
-        <h1 tabIndex={-1}>{titles[name]}</h1>
+      <div className="info-hero">
+        <div className="page-intro" data-page-title>
+          <h1 tabIndex={-1}>{titles[name]}</h1>
+          <p>
+            {
+              (
+                {
+                  changelog:
+                    "The changes, the context and the release files. Follow ProTube as it evolves.",
+                  security:
+                    "A look inside the boundaries between a media link, external tools and your machine.",
+                  privacy:
+                    "Understand what stays on your computer, what your browser requests and who handles it.",
+                  terms:
+                    "Clear expectations for using a locally operated media tool responsibly.",
+                  contact:
+                    "Built in the open. Improved together. Reach the person behind ProTube.",
+                } as Record<string, string>
+              )[name]
+            }
+          </p>
+        </div>
+        <div className={"info-art info-art-" + name} data-page-art>
+          {name === "security" ? (
+            <MotionIllustration
+              kind="security"
+              platform="Host-specific isolation"
+            />
+          ) : (
+            <>
+              <ArtIcon size={68} strokeWidth={1.2} />
+              <div>
+                <strong>
+                  {
+                    (
+                      {
+                        changelog: "Every change has a history.",
+                        privacy: "Your machine is the starting point.",
+                        terms: "Your media. Your responsibility.",
+                        contact: "Hello, I’m Chandan.",
+                      } as Record<string, string>
+                    )[name]
+                  }
+                </strong>
+                <span>
+                  {
+                    (
+                      {
+                        changelog: "Release notes · verified GitHub assets",
+                        privacy: "Website and local app explained separately",
+                        terms: "Permissions · platform rules · licensing",
+                        contact: "Developer of ProTube · @coder_chandan",
+                      } as Record<string, string>
+                    )[name]
+                  }
+                </span>
+              </div>
+            </>
+          )}
+        </div>
       </div>
+      {articleSections[name] && (
+        <nav className="article-index" aria-label="Article sections">
+          <strong>In this guide</strong>
+          {articleSections[name].map((title) => (
+            <a
+              key={title}
+              href={"#" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
+            >
+              {title}
+              <ArrowRight size={13} />
+            </a>
+          ))}
+          <Link to="/contact">
+            Need a hand? <Send size={14} />
+          </Link>
+        </nav>
+      )}
       {name === "changelog" && (
         <>
           <p className="article-intro">
             Version history from the repository changelog. Release files are
             published on GitHub.
           </p>
-          {changes.map(([version, title, entries]) => (
-            <section className="changelog-entry" key={version}>
-              <div>
-                <span className="version-tag">v{version}</span>
-                <p>
-                  {version.startsWith("0.1.7")
-                    ? "December 13, 2026"
-                    : version === "0.1.0"
-                      ? "December 9, 2026"
-                      : ["0.1.1", "0.1.2"].includes(version)
-                        ? "December 10, 2026"
-                        : version === "0.1.6"
-                          ? "December 12, 2026"
-                          : "December 11, 2026"}
-                </p>
-                {version === "0.1.7" && (
-                  <span className="tiny-label">CURRENT GUIDE BASELINE</span>
-                )}
-              </div>
-              <div>
-                <h2>{title}</h2>
-                <ul>
-                  {entries.map((t) => (
-                    <li key={t}>{t}</li>
-                  ))}
-                </ul>
-                <External
-                  href={REPO + "/releases/tag/v" + version}
-                  className="text-link"
+          <div className="release-history">
+            <nav className="release-index" aria-label="Release versions">
+              <strong>Release archive</strong>
+              {changes.map(([version]) => (
+                <a key={version} href={"#release-" + version}>
+                  v{version}
+                  <ArrowRight size={14} />
+                </a>
+              ))}
+            </nav>
+            <div className="release-timeline">
+              {changes.map(([version, title, entries]) => (
+                <section
+                  className="changelog-entry"
+                  key={version}
+                  id={"release-" + version}
                 >
-                  Release on GitHub ↗
-                </External>
-              </div>
-            </section>
-          ))}
+                  <div>
+                    <span className="version-tag">v{version}</span>
+                    <p>
+                      {version.startsWith("0.1.7")
+                        ? "December 13, 2026"
+                        : version === "0.1.0"
+                          ? "December 9, 2026"
+                          : ["0.1.1", "0.1.2"].includes(version)
+                            ? "December 10, 2026"
+                            : version === "0.1.6"
+                              ? "December 12, 2026"
+                              : "December 11, 2026"}
+                    </p>
+                    {version === "0.1.7" && (
+                      <span className="tiny-label">CURRENT GUIDE BASELINE</span>
+                    )}
+                  </div>
+                  <div>
+                    <h2>{title}</h2>
+                    <ul>
+                      {entries.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                    <External
+                      href={REPO + "/releases/tag/v" + version}
+                      className="text-link"
+                    >
+                      Release on GitHub ↗
+                    </External>
+                  </div>
+                </section>
+              ))}
+            </div>
+          </div>
           {release && (
             <External href={release.html_url} className="button secondary">
               View published {release.version} assets <Github size={17} />
@@ -181,7 +327,7 @@ export default function Info({
               limits before trusting a host or enabling LAN access.
             </p>
           </div>
-          <section>
+          <section id="linux-subprocess-isolation">
             <h2>Linux subprocess isolation</h2>
             <p>
               On supported Linux hosts, StrictOs uses unprivileged user and
@@ -191,7 +337,7 @@ export default function Info({
               capabilities and policy.
             </p>
           </section>
-          <section>
+          <section id="windows-process-controls">
             <h2>Windows process controls</h2>
             <p>
               Windows Job Objects manage process trees, cancellation and
@@ -201,7 +347,7 @@ export default function Info({
               configuration remain a limitation.
             </p>
           </section>
-          <section>
+          <section id="validated-destinations-and-file-placement">
             <h2>Validated destinations and file placement</h2>
             <p>
               URL guards reject restricted protocols, private destinations,
@@ -217,7 +363,7 @@ export default function Info({
               executable.
             </p>
           </section>
-          <section>
+          <section id="storage-management">
             <h2>Storage management</h2>
             <p>
               SQLite leases and reservations coordinate independent instances.
@@ -226,7 +372,7 @@ export default function Info({
               threshold between observation and termination.
             </p>
           </section>
-          <section>
+          <section id="lan-authentication">
             <h2>LAN authentication</h2>
             <p>
               LAN mode defaults to HTTPS, short-lived one-time pairing codes,
@@ -235,7 +381,7 @@ export default function Info({
               invoke dependency installation.
             </p>
           </section>
-          <section>
+          <section id="release-verification">
             <h2>Release verification</h2>
             <p>
               Installers and the updater compare binary SHA-256, manifest size
@@ -245,7 +391,7 @@ export default function Info({
               independent publisher signature.
             </p>
           </section>
-          <section>
+          <section id="report-a-concern-privately">
             <h2>Report a concern privately</h2>
             <p>
               Contact the maintainer before posting sensitive reproduction
@@ -270,7 +416,7 @@ export default function Info({
               and applicable retention practices must be confirmed by the owner.
             </p>
           </div>
-          <section>
+          <section id="this-website">
             <h2>This website</h2>
             <p>
               This is a static product and documentation website. It has no
@@ -285,7 +431,7 @@ export default function Info({
               chosen provider and deployment configuration.
             </p>
           </section>
-          <section>
+          <section id="github-and-external-requests">
             <h2>GitHub and external requests</h2>
             <p>
               The browser makes a bounded request to GitHub’s public release
@@ -295,7 +441,7 @@ export default function Info({
               respective services.
             </p>
           </section>
-          <section>
+          <section id="video-preview-delivery">
             <h2>Video preview delivery</h2>
             <p>
               The homepage showcase streams from Mux when it enters view. Mux
@@ -316,7 +462,7 @@ export default function Info({
               .
             </p>
           </section>
-          <section>
+          <section id="optional-project-support">
             <h2>Optional project support</h2>
             <p>
               The contact page displays a self-hosted UPI QR code and public
@@ -326,7 +472,7 @@ export default function Info({
               This website has no payment backend or wallet connection.
             </p>
           </section>
-          <section>
+          <section id="browser-storage">
             <h2>Browser storage</h2>
             <p>
               Local storage holds the theme preference and public release
@@ -341,7 +487,7 @@ export default function Info({
               website.
             </p>
           </section>
-          <section>
+          <section id="the-local-application">
             <h2>The local application</h2>
             <p>
               The locally installed ProTube application stores settings,
@@ -358,7 +504,7 @@ export default function Info({
               directories before choosing separate manual deletion.
             </p>
           </section>
-          <section>
+          <section id="retention-and-contact">
             <h2>Retention and contact</h2>
             <p>
               Theme preferences remain until changed or cleared. Release cache
@@ -383,7 +529,7 @@ export default function Info({
               require confirmation.
             </p>
           </div>
-          <section>
+          <section id="use-of-protube">
             <h2>Use of ProTube</h2>
             <p>
               ProTube is a locally operated media downloading tool. You control
@@ -391,7 +537,7 @@ export default function Info({
               provides installation information and links to releases.
             </p>
           </section>
-          <section>
+          <section id="permissions-and-platform-rules">
             <h2>Permissions and platform rules</h2>
             <p>
               You are responsible for obtaining permission to download and use
@@ -400,7 +546,7 @@ export default function Info({
               authorized to obtain.
             </p>
           </section>
-          <section>
+          <section id="third-party-services">
             <h2>Third-party services</h2>
             <p>
               ProTube is not affiliated with YouTube, Instagram, X or their
@@ -409,7 +555,7 @@ export default function Info({
               compatibility.
             </p>
           </section>
-          <section>
+          <section id="license-and-distribution">
             <h2>License and distribution</h2>
             <p>
               No repository-wide software license file was identified in the
@@ -419,7 +565,7 @@ export default function Info({
               software. Third-party components retain their own licenses.
             </p>
           </section>
-          <section>
+          <section id="availability-and-support">
             <h2>Availability and support</h2>
             <p>
               Review release notes, platform limitations and integrity files

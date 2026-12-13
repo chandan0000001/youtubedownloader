@@ -14,11 +14,13 @@ import { Command } from "../components/Command";
 import { Meta } from "../components/Meta";
 import { Requirements } from "../components/Requirements";
 import { IntegrityGuide } from "../components/IntegrityGuide";
+import { MotionIllustration } from "../components/MotionIllustration";
+import { usePageMotion } from "../hooks/usePageMotion";
 import { External } from "../App";
 import type { ReleaseState } from "../App";
 import { installLinux, installWindows, sourceBuild } from "../config";
 import { suggestedOS } from "../release";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 const ReleaseNotes = lazy(() => import("../components/ReleaseNotes"));
 
 const manualPlans: Record<string, string> = {
@@ -58,6 +60,8 @@ const platforms = [
 ];
 export default function Downloads({ state }: { state: ReleaseState }) {
   const { platform } = useParams();
+  const root = useRef<HTMLDivElement>(null);
+  usePageMotion(root, platform || "download");
   const [distro, setDistro] = useState("Arch");
   const [notesOpen, setNotesOpen] = useState(false);
   const suggestion = suggestedOS(navigator.userAgent);
@@ -85,38 +89,56 @@ export default function Downloads({ state }: { state: ReleaseState }) {
         : "protube-linux-x86_64"),
   );
   return (
-    <div className="container download-page">
-      <aside className="notice" style={{ marginBlock: "1.5rem" }}>
-        v0.1.7 is available with native installation, Windows Installed Apps
-        registration and safe removal.{" "}
-        <Link to="/docs/lifecycle">
-          Installation, restart and removal
-        </Link>
-        .
-      </aside>
+    <div
+      className={"container download-page download-" + (platform || "overview")}
+      ref={root}
+    >
       <Meta
         title={selected ? "Download for " + selected.title : "Download ProTube"}
         description="Choose the verified ProTube installation path for Linux or Windows. Read requirements, setup steps, and macOS source-build limitations."
       />
-      <div className="page-intro">
-        <h1 tabIndex={-1}>
-          {selected ? (
-            <>
-              ProTube for <span className="rgb-text">{selected.title}.</span>
-            </>
+      <div className="download-hero">
+        <div className="page-intro" data-page-title>
+          <h1 tabIndex={-1}>
+            {selected ? (
+              <>
+                ProTube for{" "}
+                <span className="page-accent">{selected.title}.</span>
+              </>
+            ) : (
+              <>
+                Your machine.
+                <br />
+                <span className="page-accent">Your ProTube.</span>
+              </>
+            )}
+          </h1>
+          <p>
+            {selected
+              ? "An installation path that fits your system, with the details in plain sight."
+              : "Choose a platform to get started. The installation assistant handles verification and helps you set up the tools you need."}
+          </p>
+          <Link
+            className="text-link download-lifecycle-link"
+            to="/docs/lifecycle"
+          >
+            Install once. Stay in control. <ArrowRight size={17} />
+          </Link>
+        </div>
+        <div className="distribution-art" data-page-art>
+          {platform === "macos" ? (
+            <div className="source-art">
+              <Apple size={65} />
+              <strong>Build it your way.</strong>
+              <span>macOS · source only · native QA pending</span>
+              <code>bash build.sh</code>
+            </div>
           ) : (
-            <>
-              Your machine.
-              <br />
-              <span className="rgb-text">Your ProTube.</span>
-            </>
+            <MotionIllustration
+              platform={selected?.title || "Linux + Windows"}
+            />
           )}
-        </h1>
-        <p>
-          {selected
-            ? "An installation path that fits your system, with the details in plain sight."
-            : "Choose a platform to get started. The installation assistant handles verification and helps you set up the tools you need."}
-        </p>
+        </div>
       </div>
       <div className="release-status" role="status">
         <span className="status-dot" />
@@ -153,6 +175,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
             {platforms.map(({ id, title, subtitle, Icon, detail, link }) => (
               <article
                 key={id}
+                data-platform={id}
                 className={
                   "platform-card " + (suggestion === id ? "suggested" : "")
                 }
@@ -166,6 +189,13 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                 <h2>{title}</h2>
                 <p>{subtitle}</p>
                 <span className="platform-detail">{detail}</span>
+                <p className="platform-method">
+                  {id === "linux"
+                    ? "Bash installer or direct binary"
+                    : id === "windows"
+                      ? "PowerShell or direct EXE installation"
+                      : "Tagged source + your local toolchain"}
+                </p>
                 <Link
                   className={
                     "button " + (suggestion === id ? "primary" : "secondary")

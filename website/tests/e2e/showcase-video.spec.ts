@@ -5,6 +5,10 @@ import { readFile } from "node:fs/promises";
 
 // Normal regressions use decoded HLS fixtures, without external services.
 // PROTUBE_LIVE_MUX=1 runs playback checks against the owner's upload.
+const fixtureManifest = await readFile(
+  new URL("../fixtures/hls/fixture.m3u8", import.meta.url),
+  "utf8",
+);
 const liveMux = process.env.PROTUBE_LIVE_MUX === "1";
 test.beforeEach(async ({ page }) => {
   if (!liveMux) {
@@ -13,14 +17,47 @@ test.beforeEach(async ({ page }) => {
       const name = url.pathname.endsWith(".bin")
         ? url.pathname.split("/").pop()!
         : "fixture.m3u8";
-      if (name !== "fixture.m3u8" && !/^segment0[0-7]\.bin$/.test(name)) {
+      if (
+        name !== "fixture.m3u8" &&
+        !/^segment(?:[01][0-9]|2[0-3])\.bin$/.test(name)
+      ) {
         await route.abort();
         return;
       }
       await route.fulfill({
-        body: await readFile(
-          new URL(`../fixtures/hls/${name}`, import.meta.url),
-        ),
+        body:
+          name === "fixture.m3u8"
+            ? (() => {
+                // A bounded 48-second playlist exercises the 20-second preview
+                // window; discontinuities correctly reset repeated fixture PTS.
+                // Unique request names distinguish late playlist entries from
+                // actual requests for the opening, despite reusing fixture bytes.
+                const split = fixtureManifest.indexOf("#EXTINF");
+                const header = fixtureManifest.slice(0, split);
+                const entries = fixtureManifest
+                  .slice(split)
+                  .replace("#EXT-X-ENDLIST", "")
+                  .trim();
+                return (
+                  header +
+                  [0, 1, 2]
+                    .map((cycle) =>
+                      entries.replace(
+                        /segment0([0-7])\.bin/g,
+                        (_, index) =>
+                          `segment${String(cycle * 8 + Number(index)).padStart(2, "0")}.bin`,
+                      ),
+                    )
+                    .join("\n#EXT-X-DISCONTINUITY\n") +
+                  "\n#EXT-X-ENDLIST\n"
+                );
+              })()
+            : await readFile(
+                new URL(
+                  `../fixtures/hls/segment${String(Number(name.match(/\d+/)?.[0]) % 8).padStart(2, "0")}.bin`,
+                  import.meta.url,
+                ),
+              ),
         contentType: name.endsWith("m3u8")
           ? "application/vnd.apple.mpegurl"
           : "video/mp2t",
@@ -254,7 +291,7 @@ test("showcase prepares a small buffer nearby without playing or loading on init
   const video = page.locator(".showcase-player video");
   await expect(video).not.toHaveAttribute("src");
   await page.evaluate(() => {
-    const video = document.querySelector("video")!;
+    const video = document.querySelector(".showcase-player video")!;
     const distance = video.getBoundingClientRect().top - innerHeight;
     window.scrollTo(0, Math.max(1, scrollY + distance - 30));
   });
@@ -293,7 +330,7 @@ test("showcase prepares a small buffer nearby without playing or loading on init
     );
 });
 
-test("lazy loading keeps the supplied animation visible until a decoded video frame arrives", async ({
+test("lazy loading keeps a real poster visible until playback begins", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -323,7 +360,7 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
     await video.scrollIntoViewIfNeeded();
     await expect(player).toHaveAttribute("data-ready", "false");
     await expect(loader).toBeVisible();
-    await expect(image).toHaveAttribute("src", showcaseMedia.loadingGif);
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
     await expect
       .poll(() =>
         image.evaluate(
@@ -334,12 +371,12 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
       .toBeTruthy();
     expect(
       await image.evaluate((element: HTMLImageElement) => element.currentSrc),
-    ).toContain(showcaseMedia.loadingGif);
+    ).toContain(showcaseMedia.loadingStill);
     const before = await player.boundingBox();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
     await video.scrollIntoViewIfNeeded();
-    await expect(image).toHaveAttribute("src", showcaseMedia.loadingGif);
+    await expect(image).toHaveAttribute("src", showcaseMedia.loadingStill);
     await page.addStyleTag({
       content: "header, .skip-link { visibility: hidden !important; }",
     });
@@ -370,7 +407,7 @@ test("lazy loading keeps the supplied animation visible until a decoded video fr
   }
 });
 
-test("preview loops back to the terminal demo instead of replaying the opening", async ({
+test("preview loops back to its highlight instead of replaying the opening", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -382,7 +419,7 @@ test("preview loops back to the terminal demo instead of replaying the opening",
       () =>
         video.evaluate(
           (element: HTMLVideoElement) =>
-            !element.paused && element.currentTime >= 11,
+            !element.paused && element.currentTime >= 18,
         ),
       { timeout: 15000 },
     )
@@ -397,10 +434,60 @@ test("preview loops back to the terminal demo instead of replaying the opening",
         video.evaluate(
           (element: HTMLVideoElement) =>
             !element.paused &&
-            element.currentTime >= 11 &&
-            element.currentTime < 13,
+            element.currentTime >= 18 &&
+            element.currentTime < 20,
         ),
       { timeout: 10000 },
+    )
+    .toBeTruthy();
+});
+
+test("homepage highlight loops at twenty seconds and full recording remains separate", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const video = page.locator(".showcase-player video");
+  await video.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      video.evaluate(
+        (el: HTMLVideoElement) => !el.paused && el.currentTime >= 18,
+      ),
+    )
+    .toBeTruthy();
+  await video.evaluate((el: HTMLVideoElement) => {
+    el.currentTime = 37.9;
+  });
+  await expect
+    .poll(() =>
+      video.evaluate(
+        (el: HTMLVideoElement) => el.currentTime >= 18 && el.currentTime < 20,
+      ),
+    )
+    .toBeTruthy();
+  await page
+    .getByRole("link", { name: "Watch the full walkthrough", exact: false })
+    .click();
+  await expect(page).toHaveURL(/\/showcase$/);
+  await page.locator(".showcase-player video").scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      page
+        .locator(".showcase-player video")
+        .evaluate((el: HTMLVideoElement) => !el.paused),
+    )
+    .toBeTruthy();
+  await page
+    .locator(".showcase-player video")
+    .evaluate((el: HTMLVideoElement) => {
+      el.currentTime = 37.9;
+    });
+  await expect
+    .poll(() =>
+      page
+        .locator(".showcase-player video")
+        .evaluate((el: HTMLVideoElement) => el.currentTime > 38.1),
     )
     .toBeTruthy();
 });

@@ -26,6 +26,7 @@ export const docLinks = [
 export const routePaths = [
   "/",
   "/download",
+  "/showcase",
   "/download/linux",
   "/download/windows",
   "/download/macos",

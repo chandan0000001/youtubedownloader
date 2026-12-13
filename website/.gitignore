@@ -11,3 +11,6 @@ test-results/
 qa/*.json
 qa/FILES_CREATED.txt
 qa/git-status.txt
+
+# Temporary standalone prerender bundle
+.prerender/

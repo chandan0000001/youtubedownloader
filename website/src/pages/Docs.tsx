@@ -1,6 +1,22 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, NavLink, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, BookOpen, Search } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Search,
+  ChevronDown,
+  TerminalSquare,
+  Monitor,
+  Wifi,
+  Settings,
+  LifeBuoy,
+  Trash2,
+  PackageCheck,
+  KeyRound,
+  Download,
+} from "lucide-react";
+import { usePageMotion } from "../hooks/usePageMotion";
 import { docs } from "../docs-content";
 import { docLinks, REPO } from "../config";
 import { Command } from "../components/Command";
@@ -9,7 +25,10 @@ import { Requirements } from "../components/Requirements";
 import { External } from "../App";
 export default function Docs() {
   const { section } = useParams();
+  const root = useRef<HTMLDivElement>(null);
+  usePageMotion(root, section || "docs");
   const [query, setQuery] = useState("");
+  const [browse, setBrowse] = useState(false);
   const [os, setOS] = useState("All platforms");
   const doc = section ? docs[section] : undefined;
   const results = Object.entries(docs).filter(([, d]) =>
@@ -48,7 +67,12 @@ export default function Docs() {
     );
   const index = docLinks.findIndex(([slug]) => slug === section);
   return (
-    <div className="container docs-layout">
+    <div
+      className={
+        "container docs-layout " + (doc ? "docs-guide" : "docs-overview")
+      }
+      ref={root}
+    >
       <Meta
         title={doc?.title || "Documentation"}
         description={
@@ -70,6 +94,16 @@ export default function Docs() {
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
+        {!query && (
+          <button
+            className="docs-browse"
+            aria-expanded={browse}
+            aria-controls="guide-navigation"
+            onClick={() => setBrowse(!browse)}
+          >
+            Browse guides <ChevronDown size={17} />
+          </button>
+        )}
         {query ? (
           <div className="search-results" role="status">
             <p>{results.length} matching guides</p>
@@ -86,15 +120,26 @@ export default function Docs() {
             {!results.length && <p>Try “LAN”, “PATH”, or “storage”.</p>}
           </div>
         ) : (
-          <nav aria-label="Documentation">
+          <nav
+            aria-label="Documentation"
+            id="guide-navigation"
+            className={browse ? "guide-nav expanded" : "guide-nav"}
+          >
             {docLinks.map(([slug, label]) => (
-              <NavLink to={"/docs/" + slug} key={slug}>
+              <NavLink
+                to={"/docs/" + slug}
+                key={slug}
+                onClick={() => setBrowse(false)}
+              >
                 {label}
               </NavLink>
             ))}
           </nav>
         )}
-        <External className="docs-source" href={REPO + "/tree/v0.1.7/docs"}>
+        <External
+          className={browse ? "docs-source expanded" : "docs-source"}
+          href={REPO + "/tree/v0.1.7/docs"}
+        >
           v0.1.7 source documentation ↗
         </External>
       </aside>
@@ -106,8 +151,18 @@ export default function Docs() {
               <span>/</span>
               {doc.title}
             </div>
-            <h1 tabIndex={-1}>{doc.title}</h1>
-            <p className="article-intro">{doc.intro}</p>
+            <div className="guide-heading" data-page-title>
+              <h1 tabIndex={-1}>{doc.title}</h1>
+              <p className="article-intro">{doc.intro}</p>
+              <div className="guide-meta">
+                <BookOpen size={15} />
+                <span>{doc.sections.length} topics</span>
+                <span>ProTube v0.1.7</span>
+                <Link to="/contact">
+                  Get help <ArrowRight size={13} />
+                </Link>
+              </div>
+            </div>
             {section === "installation" && (
               <div
                 className="segmented doc-os"
@@ -180,17 +235,53 @@ export default function Docs() {
           </>
         ) : (
           <>
-            <h1 tabIndex={-1}>
-              A little guidance.
-              <br />A lot of control.
-            </h1>
-            <p className="article-intro">
-              From your first installation to a host that feels like yours.
-              These guides follow the v0.1.7 application and scripts.
-            </p>
+            <div className="handbook-heading" data-page-title>
+              <h1 tabIndex={-1}>
+                A little guidance.
+                <br />A lot of control.
+              </h1>
+              <p className="article-intro">
+                From your first installation to a host that feels like yours.
+                These guides follow the v0.1.7 application and scripts.
+              </p>
+            </div>
+            <div className="handbook-start" data-page-art>
+              <span className="handbook-start-icon">
+                <PackageCheck size={32} />
+              </span>
+              <div>
+                <h2>Your first download starts here.</h2>
+                <p>
+                  Choose a platform, inspect the installer, then check your
+                  runtime tools.
+                </p>
+                <Link className="text-link" to="/docs/installation">
+                  Follow the installation guide <ArrowRight size={17} />
+                </Link>
+              </div>
+            </div>
             <div className="docs-card-list">
               {Object.entries(docs).map(([slug, d]) => (
                 <Link key={slug} to={"/docs/" + slug}>
+                  <span className={"guide-icon guide-icon-" + slug}>
+                    {(() => {
+                      const Icon =
+                        (
+                          {
+                            installation: Download,
+                            cli: TerminalSquare,
+                            browser: Monitor,
+                            lan: Wifi,
+                            configuration: Settings,
+                            troubleshooting: LifeBuoy,
+                            uninstall: Trash2,
+                            lifecycle: PackageCheck,
+                            instagram: KeyRound,
+                          } as Record<string, typeof BookOpen>
+                        )[slug] || BookOpen;
+                      return <Icon size={23} />;
+                    })()}
+                  </span>
                   <span>
                     <h2>{d.title}</h2>
                     <p>{d.intro}</p>

@@ -1,65 +1,74 @@
 import { useEffect, type RefObject } from "react";
 
-/** Progressive enhancement: content stays readable if motion or loading is unavailable. */
+/** Optional scoped motion, with a complete static fallback. */
 export function useProductMotion(root: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     let disposed = false;
     let cleanup: (() => void) | undefined;
     void import("gsap")
       .then(({ gsap }) => {
         if (disposed || !root.current) return;
         const container = root.current;
-        const context = gsap.context(() => {
-          gsap.from(".hero-copy > h1, .hero-copy > p", {
-            y: 22,
-            opacity: 0,
-            duration: 0.65,
-            stagger: 0.075,
-            ease: "power3.out",
-            clearProps: "all",
-          });
-          gsap.from(".hero-terminal", {
-            y: 32,
-              opacity: 0,
-            duration: 0.9,
-            delay: 0.15,
-            ease: "power3.out",
-            clearProps: "all",
-          });
-        }, container);
-        const observer = new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (!entry.isIntersecting) continue;
-              context.add(() =>
-                gsap.fromTo(
-                  entry.target,
-                  { y: 26, opacity: 0.45 },
-                  {
-                    y: 0,
-                    opacity: 1,
-                    duration: 0.65,
+        const media = gsap.matchMedia();
+        media.add("(prefers-reduced-motion: no-preference)", () => {
+          const context = gsap.context(() => {
+            const intro = gsap.timeline({
+              defaults: { ease: "power3.out", duration: 0.7 },
+            });
+            intro
+              .from(".home-intro-heading h1", {
+                y: 24,
+                opacity: 0,
+                clearProps: "all",
+              })
+              .from(
+                ".home-intro-heading h1 > span",
+                { clipPath: "inset(0 100% 0 0)", clearProps: "all" },
+                0.16,
+              )
+              .from(
+                ".local-workspace",
+                {
+                  y: 28,
+                  rotation: 0,
+                  opacity: 0,
+                  transformOrigin: "50% 100%",
+                  clearProps: "all",
+                },
+                0.12,
+              );
+          }, container);
+          const observer = new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                context.add(() => {
+                  gsap.from(entry.target.querySelectorAll(".lifecycle-row"), {
+                    x: 20,
+                    opacity: 0,
+                    stagger: 0.08,
+                    duration: 0.55,
                     ease: "power3.out",
                     clearProps: "all",
-                  },
-                ),
-              );
-              observer.unobserve(entry.target);
-            }
-          },
-          { threshold: 0.12 },
-        );
-        container
-          .querySelectorAll(".section-heading, .workflow-step, .feature-row")
-          .forEach((el) => observer.observe(el));
-        cleanup = () => {
-          observer.disconnect();
-          context.revert();
-        };
+                  });
+                });
+                observer.unobserve(entry.target);
+              }
+            },
+            { threshold: 0.15 },
+          );
+          container
+            .querySelectorAll(".lifecycle-ledger")
+            .forEach((element) => observer.observe(element));
+          return () => {
+            observer.disconnect();
+            context.revert();
+          };
+        });
+        cleanup = () => media.revert();
       })
       .catch(() => {
-        /* Motion is optional; the product page remains fully usable. */
+        /* The product page remains usable without GSAP. */
       });
     return () => {
       disposed = true;

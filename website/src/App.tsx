@@ -10,11 +10,13 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { LazyMotion, domAnimation, m, useReducedMotion } from "motion/react";
+import { LazyMotion, domAnimation, m } from "motion/react";
 import { fallback, fetchRelease, parseRelease } from "./release";
 import type { Release } from "./release";
 import { REPO, TELEGRAM } from "./config";
 import Home from "./pages/Home";
+import { NavigationMarker } from "./components/NavigationMarker";
+const Walkthrough = lazy(() => import("./pages/Walkthrough"));
 const Downloads = lazy(() => import("./pages/Downloads"));
 const Docs = lazy(() => import("./pages/Docs"));
 const Info = lazy(() => import("./pages/Info"));
@@ -133,7 +135,6 @@ export class ErrorBoundary extends Component<
 }
 function Layout() {
   const location = useLocation();
-  const reduced = useReducedMotion();
   const firstRoute = useRef(true);
   const state = useRelease();
   const [menu, setMenu] = useState(false);
@@ -179,6 +180,7 @@ function Layout() {
             <NavLink to="/docs">Documentation</NavLink>
             <NavLink to="/changelog">Changelog</NavLink>
             <NavLink to="/security">Security</NavLink>
+            <NavigationMarker route={location.pathname} />
           </nav>
           <div className="nav-actions">
             <External
@@ -215,7 +217,7 @@ function Layout() {
           id="main"
           tabIndex={-1}
           key={location.pathname}
-          initial={reduced ? false : { opacity: 0, y: 5 }}
+          initial={false}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.2 }}
         >
@@ -228,6 +230,7 @@ function Layout() {
           >
             <Routes>
               <Route path="/" element={<Home release={state.release} />} />
+              <Route path="/showcase" element={<Walkthrough />} />
               <Route path="/download" element={<Downloads state={state} />} />
               <Route
                 path="/download/:platform"
@@ -249,7 +252,7 @@ function Layout() {
           </Suspense>
         </m.main>
       </LazyMotion>
-      <footer className="site-footer container">
+      <footer className="site-footer container site-footer-redesign">
         <div className="footer-top">
           <Link to="/" aria-label="ProTube home">
             <Brand />
@@ -262,6 +265,38 @@ function Layout() {
           <Link className="text-link" to="/download">
             Find your download <ArrowUpRight size={16} />
           </Link>
+        </div>
+        <div className="footer-resources">
+          <div>
+            <strong>Get ProTube</strong>
+            <Link to="/download/linux">Linux</Link>
+            <Link to="/download/windows">Windows</Link>
+            <Link to="/download/macos">macOS source guide</Link>
+          </div>
+          <div>
+            <strong>Make it yours</strong>
+            <Link to="/docs/installation">Installation & setup</Link>
+            <Link to="/docs/cli">Terminal workflows</Link>
+            <Link to="/docs/browser">Browser studio</Link>
+            <Link to="/docs/lan">Mobile & LAN</Link>
+          </div>
+          <div>
+            <strong>Stay in control</strong>
+            <Link to="/docs/lifecycle">Install, update & remove</Link>
+            <Link to="/docs/instagram">Instagram authentication</Link>
+            <Link to="/security">Security boundaries</Link>
+            <Link to="/changelog">Release history</Link>
+          </div>
+          <div>
+            <strong>Build together</strong>
+            <External href={REPO}>
+              Explore the source <ArrowUpRight size={12} />
+            </External>
+            <External href={REPO + "/issues"}>
+              Report an issue <ArrowUpRight size={12} />
+            </External>
+            <Link to="/contact">Contact & support</Link>
+          </div>
         </div>
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} ProTube contributors</span>

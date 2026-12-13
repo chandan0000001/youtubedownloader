@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, TerminalSquare } from "lucide-react";
 export function Command({
   code,
   shell = "bash",
@@ -27,7 +27,10 @@ export function Command({
   return (
     <div className="command">
       <div className="command-bar">
-        <span>{shell}</span>
+        <span className="command-shell">
+          <TerminalSquare size={15} />
+          {shell}
+        </span>
         <button
           type="button"
           onClick={copy}

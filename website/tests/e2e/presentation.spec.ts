@@ -115,17 +115,26 @@ test("privacy comparison explains real boundaries without absolute security clai
   });
   await comparison.scrollIntoViewIfNeeded();
   await expect(comparison).toHaveAttribute("data-stage", "2");
-  await expect(comparison).toContainText("Practices vary by provider");
-  await expect(comparison).toContainText("no downloader is risk-free");
+  await expect(comparison).toContainText("not how every site behaves");
+  await expect(comparison).toContainText("No downloader is risk-free");
   await expect(comparison).toContainText(
-    "Media platforms still receive requests",
+    "Platform requests and external tools remain separate trust boundaries",
   );
   await expect(comparison.locator(".privacy-route-node")).toHaveCount(6);
   await expect(
     comparison.getByRole("img", { name: /third-party download path/ }),
   ).toBeVisible();
   await expect(comparison.locator(".privacy-threat-scene")).toContainText(
-    "A file comes back through a service you must trust.",
+    "unexpected_payload.exe",
+  );
+  await expect(comparison.locator(".privacy-threat-scene")).toContainText(
+    "Running untrusted code can compromise it",
+  );
+  await expect(comparison.locator(".local-download-scene")).toContainText(
+    "Download and processing on this host",
+  );
+  await expect(comparison.locator(".local-download-scene")).toContainText(
+    "~/Downloads/ProDownloader/",
   );
   await comparison
     .getByRole("link", { name: "See how protection works" })

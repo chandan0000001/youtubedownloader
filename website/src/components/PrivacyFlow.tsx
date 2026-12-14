@@ -7,21 +7,18 @@ import {
   ExternalLink,
   Globe,
   HardDrive,
-  Link2,
-  Monitor,
-  Server,
   ShieldCheck,
   TerminalSquare,
   TriangleAlert,
 } from "lucide-react";
-import { PrivacyReaction } from "./PrivacyReaction";
 import { PrivacyThreatScene } from "./PrivacyThreatScene";
+import { LocalDownloadScene } from "./LocalDownloadScene";
 import { Link } from "react-router-dom";
 
 const explanations = [
-  "A download website receives your link. ProTube requests media from your own computer.",
-  "With ProTube, downloads run on your host using local tools. Linux and Windows provide different security controls.",
-  "History and settings stay on your host. Media platforms still receive requests; release checks contact GitHub.",
+  "A third-party downloader receives your link and controls the file it returns. This is a possible risk, not a claim about every site.",
+  "ProTube runs its download workflow on your computer. Media platforms and external tools still receive their required requests.",
+  "ProTube publishes the finished file into your chosen folder. Review unfamiliar files before opening them.",
 ];
 
 export function PrivacyFlow() {
@@ -56,7 +53,7 @@ export function PrivacyFlow() {
               timeline.call(() => setStage(step), [], step * 0.9);
               timeline.fromTo(
                 element.querySelectorAll(
-                  `[data-privacy-step="${step}"] .privacy-node-icon`,
+                  `[data-privacy-step="${step}"] .privacy-node-icon, [data-privacy-step="${step}"] .threat-flow-icon`,
                 ),
                 { scale: 0.94 },
                 { scale: 1, duration: 0.4, ease: "power3.out" },
@@ -69,8 +66,42 @@ export function PrivacyFlow() {
               { scaleX: 1, duration: 1.8, ease: "none" },
               0,
             );
+            timeline.fromTo(
+              element.querySelectorAll('[data-packet="outbound"]'),
+              { xPercent: 0, opacity: 0 },
+              {
+                xPercent: 600,
+                opacity: 1,
+                duration: 0.65,
+                ease: "power1.inOut",
+              },
+              0.15,
+            );
+            timeline.fromTo(
+              element.querySelectorAll(".threat-scene-payload"),
+              { opacity: 0, y: 7, scale: 0.97 },
+              {
+                opacity: 1,
+                y: 0,
+                scale: 1,
+                duration: 0.32,
+                ease: "power2.out",
+              },
+              0.92,
+            );
+            timeline.fromTo(
+              element.querySelectorAll('[data-packet="return"]'),
+              { xPercent: 0, opacity: 0 },
+              {
+                xPercent: 600,
+                opacity: 1,
+                duration: 0.65,
+                ease: "power1.inOut",
+              },
+              1.15,
+            );
             const riskDevice = element.querySelector(
-              '.remote-lane [data-privacy-step="2"] .privacy-node-icon',
+              '.remote-lane [data-privacy-step="2"] .threat-flow-icon',
             );
             timeline.to(
               riskDevice,
@@ -88,17 +119,6 @@ export function PrivacyFlow() {
               1.9,
             );
             timeline.fromTo(
-              element.querySelectorAll(".privacy-glitch"),
-              { opacity: 0, x: -8 },
-              { opacity: 0.8, x: 5, duration: 0.18, stagger: 0.08 },
-              1.9,
-            );
-            timeline.to(
-              element.querySelectorAll(".privacy-glitch"),
-              { opacity: 0, x: 10, duration: 0.22 },
-              2.25,
-            );
-            timeline.fromTo(
               element.querySelectorAll(".privacy-confirm-ring"),
               { scale: 0.8, opacity: 0.8 },
               {
@@ -111,9 +131,21 @@ export function PrivacyFlow() {
               1.8,
             );
             timeline.fromTo(
-              element.querySelectorAll(".privacy-reaction-media"),
+              element.querySelectorAll(".local-terminal-file"),
               { scale: 0.97 },
               { scale: 1, duration: 0.45, ease: "power3.out" },
+              1.8,
+            );
+            timeline.fromTo(
+              element.querySelectorAll(".local-terminal-progress > span"),
+              { scaleX: 0.25 },
+              { scaleX: 1, duration: 0.9, ease: "power2.out" },
+              1.8,
+            );
+            timeline.fromTo(
+              element.querySelectorAll(".threat-device-alert"),
+              { opacity: 0.55, x: 0 },
+              { opacity: 1, x: 0, duration: 0.45, ease: "power2.out" },
               1.8,
             );
             timeline.to({}, { duration: 0.65 });
@@ -160,73 +192,33 @@ export function PrivacyFlow() {
       <div className="privacy-lane remote-lane">
         <div className="privacy-lane-heading">
           <span>
-            <Globe size={20} /> Using a download website
+            <Globe size={20} /> Using a third-party downloader
           </span>
-          <span>Your link goes to another service</span>
+          <span>Your link and download pass through its server</span>
         </div>
-        <div className="privacy-route">
-          <div className="privacy-route-track" aria-hidden="true">
-            <span className="privacy-route-fill" />
-          </div>
-          {[
-            { Icon: Link2, title: "Your browser", text: "Submit a media link" },
-            {
-              Icon: Server,
-              title: "Their server",
-              text: "They handle the download",
-            },
-            {
-              Icon: Monitor,
-              title: "Your device",
-              text: "Check what you receive",
-            },
-          ].map(({ Icon, title, text }, i) => (
-            <div
-              key={title}
-              className="privacy-route-node"
-              data-privacy-step={i}
-              data-active={stage >= i}
-            >
-              <span className="privacy-node-icon">
-                <Icon size={25} />
-                {i === 2 && (
-                  <>
-                    <span
-                      className="privacy-glitch glitch-top"
-                      aria-hidden="true"
-                    />
-                    <span
-                      className="privacy-glitch glitch-bottom"
-                      aria-hidden="true"
-                    />
-                  </>
-                )}
-              </span>
-              <strong>{title}</strong>
-              <span>{text}</span>
-            </div>
-          ))}
-        </div>
-        <PrivacyThreatScene active={stage === 2} />
+        <PrivacyThreatScene stage={stage} />
         <div className="privacy-scenario risk-scenario">
           <TriangleAlert size={16} />
-          <span>Watch for fake download buttons and redirects</span>
-          <span>Risk example—not a detected attack</span>
+          <span>
+            A service could return an altered file or bundle unwanted code.
+            Opening untrusted code can put your device at risk.
+          </span>
+          <span>Possible risk · not a detected attack</span>
         </div>
         <p className="privacy-trust-question">
           <ExternalLink size={15} />
           <span>
-            Check who runs the site and what it downloads. Practices vary by
-            provider.
+            The provider controls its server and the files it sends. Practices
+            vary; this illustration does not describe every service.
           </span>
         </p>
       </div>
       <div className="privacy-lane local-lane">
         <div className="privacy-lane-heading">
           <span>
-            <ShieldCheck size={21} /> Run ProTube yourself
+            <ShieldCheck size={21} /> Using ProTube on your machine
           </span>
-          <span>The app runs on your computer</span>
+          <span>Download processing runs on your host</span>
         </div>
         <div className="privacy-route">
           <div className="privacy-route-track" aria-hidden="true">
@@ -264,11 +256,11 @@ export function PrivacyFlow() {
             </div>
           ))}
         </div>
-        <PrivacyReaction kind="control" active={stage === 2} />
+        <LocalDownloadScene />
         <div className="privacy-scenario control-scenario">
           <ShieldCheck size={17} />
-          <span>Your files and history stay on your host.</span>
-          <span>No ProTube account needed</span>
+          <span>ProTube saves the completed media on your machine.</span>
+          <span>No hosted ProTube downloader in between</span>
         </div>
         <ul className="privacy-local-facts">
           <li>
@@ -278,7 +270,7 @@ export function PrivacyFlow() {
             <Check size={15} /> No ProTube account required
           </li>
           <li>
-            <ShieldCheck size={15} /> Linux & Windows security controls
+            <ShieldCheck size={15} /> Platform-specific protections
           </li>
         </ul>
       </div>
@@ -289,8 +281,8 @@ export function PrivacyFlow() {
       <div className="privacy-boundary">
         <p>
           Rust’s memory safety strengthens the application core. External tools
-          have separate boundaries. Linux and Windows protections differ; no
-          downloader is risk-free.
+          and media platforms remain separate trust boundaries; Linux and
+          Windows protections differ. No downloader is risk-free.
         </p>
         <Link to="/security">
           See how protection works <ArrowUpRight size={15} />

@@ -3935,7 +3935,7 @@ h1 {
   padding: 25px 0;
   border-bottom: 1px solid #ffffff30;
   display: grid;
-  grid-template-columns: 64px 1fr 18px;
+  grid-template-columns: 64px minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -3958,9 +3958,6 @@ h1 {
   line-height: 1.7;
   color: #ceded6;
   margin-top: 10px;
-}
-.lifecycle-row > svg {
-  color: #bdebdc;
 }
 .product-home .engineered .feature-grid {
   grid-template-columns: repeat(2, 1fr);
@@ -4236,7 +4233,7 @@ h1 {
     font-size: 10px;
   }
   .lifecycle-row {
-    grid-template-columns: 48px 1fr 14px;
+    grid-template-columns: 48px minmax(0, 1fr);
     gap: 10px;
     padding-block: 21px;
   }
@@ -6794,23 +6791,6 @@ h3 {
   border-color: #a66734;
   color: #72350d;
 }
-.privacy-glitch {
-  position: absolute;
-  width: 31px;
-  height: 3px;
-  background: #f6aa79;
-  opacity: 0;
-  pointer-events: none;
-}
-.glitch-top {
-  top: 15px;
-  left: 8px;
-}
-.glitch-bottom {
-  bottom: 13px;
-  right: 7px;
-  background: #d6c4eb;
-}
 .privacy-confirm-ring {
   position: absolute;
   inset: -3px;
@@ -6877,12 +6857,15 @@ h3 {
   }
 }
 
-/* Supplied reaction GIFs, encoded as small silent video loops. */
+/* Privacy comparison layout: remote trust path beside a local terminal demo. */
 .privacy-lane {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 225px;
+  grid-template-columns: minmax(0, 1fr) 270px;
   column-gap: 34px;
   padding: 28px 32px;
+}
+.privacy-lane.remote-lane {
+  grid-template-columns: minmax(0, 1fr);
 }
 .privacy-lane-heading,
 .privacy-scenario,
@@ -6910,60 +6893,11 @@ h3 {
   font-size: 13px;
   line-height: 1.65;
 }
-.privacy-reaction {
+.privacy-lane .local-download-scene {
   grid-column: 2;
   grid-row: 2;
-  min-width: 0;
-  margin-block: 22px;
-}
-.privacy-reaction-media {
-  width: 100%;
-  aspect-ratio: 1.35;
-  position: relative;
-  overflow: hidden;
-  border-radius: 11px;
-  background: #16191a;
-}
-.privacy-reaction-media img,
-.privacy-reaction-media video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 34%;
-  position: absolute;
-  inset: 0;
-}
-.privacy-reaction-media > span {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  border-radius: 5px;
-  padding: 5px 8px;
-  background: #58311e;
-  color: #fff0df;
-  font-size: 11px;
-  font-weight: 750;
-}
-.reaction-control .privacy-reaction-media > span {
-  background: #175431;
-  color: #e3fff0;
-}
-.privacy-reaction > strong {
-  display: block;
-  margin: 10px 0 5px;
-  font-size: 17px;
-  font-weight: 780;
-}
-.privacy-reaction > p {
-  font-size: 12px;
-  line-height: 1.65;
-}
-.privacy-reaction[data-active="true"] .privacy-reaction-media {
-  outline: 2px solid #dba071;
-  outline-offset: 3px;
-}
-.reaction-control[data-active="true"] .privacy-reaction-media {
-  outline-color: #52b77f;
+  align-self: center;
+  margin-block: 18px;
 }
 .privacy-scenario {
   font-size: 13px;
@@ -6987,11 +6921,137 @@ h3 {
 .privacy-boundary p {
   max-width: 78ch;
 }
+.local-download-scene {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #4d7568;
+  border-radius: 12px;
+  background: #101816;
+  color: #e0f5e9;
+  box-shadow: 0 12px 26px rgb(10 42 31 / 13%);
+}
+.local-terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 12px;
+  border-bottom: 1px solid #344840;
+  background: #1b2421;
+  color: #d6e7df;
+  font:
+    10px/1.2 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.local-terminal-bar > span:nth-child(2) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.local-terminal-bar > small {
+  margin-left: auto;
+  color: #b6c6be;
+  font-size: 8px;
+  white-space: nowrap;
+}
+.terminal-lights {
+  display: flex;
+  gap: 3px;
+}
+.terminal-lights i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d79589;
+}
+.terminal-lights i:nth-child(2) {
+  background: #e8cb8a;
+}
+.terminal-lights i:nth-child(3) {
+  background: #82c79e;
+}
+.local-terminal-body {
+  display: grid;
+  gap: 10px;
+  padding: 15px 14px 13px;
+  font:
+    10px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.local-terminal-body > p {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #b9e2cb;
+}
+.local-terminal-body > .local-terminal-command {
+  color: #f4e9c6;
+}
+.local-terminal-progress {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: #30423a;
+}
+.local-terminal-progress > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #72d8a5, #b0edcf);
+  transform-origin: left;
+}
+.local-terminal-file,
+.local-terminal-path {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.local-terminal-file {
+  color: #f1fff6;
+}
+.local-terminal-file > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-terminal-file > span {
+  margin-left: auto;
+  color: #a7e9c4;
+}
+.local-terminal-path {
+  color: #b4c9bf;
+  font-size: 9px;
+}
+.local-terminal-path code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-terminal-path svg:last-child {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.local-terminal-caption {
+  padding: 0 14px 13px;
+  color: #c5d6ce;
+  font-size: 10px;
+  line-height: 1.55;
+}
 @media (max-width: 1050px) {
   .privacy-lane {
-    grid-template-columns: minmax(0, 1fr) 180px;
+    grid-template-columns: minmax(0, 1fr) 230px;
     column-gap: 20px;
     padding-inline: 24px;
+  }
+  .privacy-lane.remote-lane {
+    grid-template-columns: minmax(0, 1fr);
   }
   .privacy-lane .privacy-route {
     gap: 12px;
@@ -7005,7 +7065,7 @@ h3 {
 }
 @media (max-width: 650px) {
   .privacy-lane {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     padding: 23px 18px;
   }
   .privacy-lane-heading > span:first-child {
@@ -7014,34 +7074,10 @@ h3 {
   .privacy-lane-heading > span:last-child {
     font-size: 12px;
   }
-  .privacy-reaction {
+  .privacy-lane .local-download-scene {
     grid-column: 1;
     grid-row: 3;
-    display: grid;
-    grid-template-columns: 118px 1fr;
-    gap: 5px 15px;
-    align-items: center;
-    margin: 0 0 23px;
-  }
-  .privacy-reaction-media {
-    grid-row: 1 / 3;
-    aspect-ratio: 1;
-  }
-  .privacy-reaction > strong {
-    align-self: end;
-    font-size: 16px;
-    margin: 0;
-  }
-  .privacy-reaction > p {
-    align-self: start;
-    font-size: 12px;
-    margin: 0;
-  }
-  .privacy-reaction-media > span {
-    font-size: 10px;
-    padding: 4px 6px;
-    left: 5px;
-    bottom: 5px;
+    margin: 0 0 22px;
   }
   .privacy-lane .privacy-route-node > strong {
     font-size: 13px;
@@ -7055,10 +7091,6 @@ h3 {
   }
 }
 @media (max-width: 360px) {
-  .privacy-reaction {
-    grid-template-columns: 94px 1fr;
-    gap: 5px 12px;
-  }
   .privacy-lane .privacy-route {
     gap: 7px;
   }
@@ -7070,16 +7102,12 @@ h3 {
   min-width: 0;
 }
 @media (max-width: 560px) {
-  .lifecycle-row {
-    grid-template-columns: 48px minmax(0, 1fr) 17px;
-  }
 }
 .motion-static-arrow {
   right: 0;
 }
 /* Faster comparisons retain clear, substantial type in both themes. */
 .privacy-route-node > span:last-child,
-.privacy-reaction > p,
 .privacy-trust-question,
 .privacy-local-facts li,
 .privacy-lane-heading > span:last-child,
@@ -7171,173 +7199,296 @@ h3 {
   }
 }
 
+/* The remote flow makes the trust boundary visible without implying an attack. */
 .privacy-threat-scene {
-  grid-column: 2;
+  grid-column: 1 / -1;
   grid-row: 2;
-  align-self: center;
   min-width: 0;
-  padding: 13px;
-  margin-block: 22px;
-  border: 1px solid #94664e;
-  border-radius: 11px;
+  margin: 4px 0 22px;
+  padding: 20px 22px;
+  border: 1px solid #815e50;
+  border-radius: 14px;
   background:
-    radial-gradient(ellipse at 50% 45%, rgb(169 99 63 / 15%), transparent 72%),
-    #211d1c;
-  color: #f2e6dc;
+    radial-gradient(ellipse at 50% 52%, rgb(155 80 48 / 16%), transparent 65%),
+    #211d1d;
+  color: #f3e9e3;
   box-shadow: inset 0 1px rgb(255 255 255 / 5%);
 }
 .threat-scene-label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 5px;
-  color: #eab994;
-  font-size: 8px;
+  gap: 10px;
+  margin-bottom: 22px;
+  color: #ffc09a;
+  font-size: 10px;
   font-weight: 750;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.075em;
   text-transform: uppercase;
 }
 .threat-scene-label > span:last-child {
-  color: #d3c2b7;
-  font-size: 8px;
+  color: #d7c7bf;
+  font-size: 10px;
   font-weight: 550;
   letter-spacing: 0;
   text-transform: none;
 }
-.threat-scene-route {
+.threat-flow {
   display: grid;
-  grid-template-columns: 39px minmax(8px, 1fr) 48px minmax(8px, 1fr) 34px;
+  grid-template-columns:
+    minmax(125px, 0.65fr) 42px minmax(300px, 1.35fr)
+    42px minmax(150px, 0.75fr);
   align-items: center;
-  gap: 3px;
-  margin-block: 18px;
+  gap: 12px;
 }
-.threat-scene-node,
-.threat-scene-file {
+.threat-flow-node {
+  align-items: center;
+  text-align: center;
   min-width: 0;
+  color: #f2e8e2;
+}
+.threat-flow-node .threat-flow-icon {
+  width: 58px;
+  height: 58px;
   display: grid;
-  justify-items: center;
-  gap: 5px;
+  place-items: center;
+  border-radius: 14px;
+  border: 1px solid #a7899a;
+  background: #493b4c;
+  color: #f1d9eb;
+  transition:
+    transform 220ms ease,
+    background 220ms ease;
 }
-.threat-scene-node > svg,
-.threat-scene-file > svg {
-  width: 34px;
-  height: 34px;
-  padding: 7px;
-  border: 1px solid #866a83;
-  border-radius: 10px;
-  background: #39303f;
-  color: #e1d2ed;
+.threat-flow-node[data-active="true"] .threat-flow-icon {
+  transform: translateY(-2px);
+  background: #704c70;
 }
-.threat-scene-node.remote > svg {
-  border-color: #a97e60;
-  background: #493128;
-  color: #ffcca2;
+.threat-flow-node > strong {
+  margin-top: 11px;
+  font-size: 15px;
+  font-weight: 760;
 }
-.threat-scene-node small {
-  color: #e2d9d4;
-  font-size: 8px;
-  font-weight: 650;
-  white-space: nowrap;
+.threat-flow-node > small {
+  margin-top: 4px;
+  color: #d5c8c1;
+  font-size: 11px;
+  line-height: 1.5;
 }
-.threat-scene-file > svg {
-  width: 32px;
-  height: 32px;
-  border-color: #c78354;
-  background: #5a3827;
-  color: #ffd2a9;
-}
-.threat-scene-link {
+.threat-flow-connector {
   position: relative;
-  height: 2px;
-  background: #765e5c;
+  display: grid;
+  place-items: center;
+  height: 24px;
+  color: #d49a78;
 }
-.threat-scene-link.return {
-  background: #a16d4c;
-}
-.threat-scene-link i {
+.threat-flow-connector::before {
+  content: "";
   position: absolute;
-  top: 50%;
   left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  background: #76584c;
+}
+.threat-flow-connector > svg {
+  position: relative;
+  z-index: 1;
+  margin-left: auto;
+  padding: 2px;
+  background: #282020;
+}
+.threat-flow-connector i {
+  position: absolute;
+  left: 0;
+  top: calc(50% - 3px);
+  z-index: 2;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #caa4dc;
-  box-shadow: 0 0 10px #caa4dc;
+  background: #ffd090;
+  box-shadow: 0 0 11px #ffad72;
   opacity: 0;
 }
-.threat-scene-link.return i {
-  background: #ffad72;
-  box-shadow: 0 0 10px #ffad72;
+.threat-server-card {
+  display: block;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #876a59;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #322927, #292322);
+  box-shadow: 0 9px 24px rgb(0 0 0 / 18%);
 }
-.threat-scene-link i {
-  animation: threat-packet 1.6s ease-in-out infinite;
-}
-.threat-scene-link.return i {
-  animation-delay: 0.8s;
-}
-.privacy-threat-scene[data-active="false"] .threat-scene-link i {
-  animation-play-state: paused;
-}
-.privacy-threat-scene > strong {
+.threat-server-heading {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  color: #ffe0c6;
-  font-size: 11px;
-  font-weight: 750;
-  line-height: 1.5;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid #54423c;
 }
-.privacy-threat-scene > strong svg {
+.threat-server-heading .threat-flow-icon {
+  width: 39px;
+  height: 39px;
+  display: grid;
+  place-items: center;
   flex: 0 0 auto;
-  margin-top: 1px;
-  color: #f1a46f;
+  border: 1px solid #a17b63;
+  border-radius: 9px;
+  background: #543b30;
+  color: #ffd0a5;
+}
+.threat-server-heading > span:last-child {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  text-align: left;
+}
+.threat-server-heading strong {
+  font-size: 13px;
+  font-weight: 750;
+}
+.threat-server-heading small {
+  color: #d4bfb2;
+  font-size: 10px;
+}
+.threat-server-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 9px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: #211f20;
+  color: #e7ddd7;
+  font:
+    10px/1.3 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.threat-server-file > svg {
+  flex: 0 0 auto;
+  color: #b9dfc9;
+}
+.threat-server-file > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.threat-server-file > small {
+  margin-left: auto;
+  color: #c6b9b0;
+  font-family: inherit;
+  font-size: 9px;
+  line-height: 1.3;
+  text-align: right;
+}
+.threat-scene-payload {
+  display: none;
+  border: 1px solid #a76f49;
+  background: #402e27;
+  color: #ffe1c8;
+}
+.threat-scene-payload > svg,
+.threat-scene-payload > small {
+  color: #ffc08f;
+}
+.privacy-threat-scene[data-stage="1"] .threat-scene-payload,
+.privacy-threat-scene[data-stage="2"] .threat-scene-payload {
+  display: flex;
+}
+.threat-flow-node.device .threat-flow-icon {
+  border-color: #b77d64;
+  background: #51352e;
+  color: #ffd7bb;
+}
+.threat-device-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 8px;
+  border-radius: 7px;
+  background: #4a3028;
+  color: #ffd5bb;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: left;
+}
+.threat-device-alert svg {
+  flex: 0 0 auto;
 }
 .privacy-threat-scene > p {
-  margin-top: 5px;
-  color: #d1c3bb;
-  font-size: 9px;
-  line-height: 1.5;
+  margin-top: 16px;
+  color: #d6c8c0;
+  font-size: 11px;
+  line-height: 1.65;
 }
-@keyframes threat-packet {
-  0% {
-    left: 0;
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.65);
-  }
-  18%,
-  75% {
-    opacity: 1;
-  }
-  100% {
-    left: 100%;
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(1);
+:root[data-theme="light"] .privacy-threat-scene {
+  border-color: #b89683;
+  background:
+    radial-gradient(ellipse at 50% 52%, rgb(181 100 61 / 12%), transparent 65%),
+    #211d1d;
+}
+@media (max-width: 1050px) {
+  .threat-flow {
+    grid-template-columns:
+      minmax(110px, 0.65fr) 28px minmax(270px, 1.35fr)
+      28px minmax(125px, 0.75fr);
+    gap: 8px;
   }
 }
 @media (max-width: 650px) {
   .privacy-threat-scene {
     grid-column: 1;
-    grid-row: 3;
-    margin: 0 0 23px;
+    grid-row: 2;
+    padding: 17px;
   }
-  .threat-scene-route {
-    grid-template-columns: 52px minmax(16px, 1fr) 64px minmax(16px, 1fr) 42px;
-    max-width: 360px;
-    margin-inline: auto;
+  .threat-scene-label {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 16px;
   }
-  .threat-scene-node > svg {
-    width: 40px;
-    height: 40px;
+  .threat-flow {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: stretch;
+    gap: 9px;
   }
-  .threat-scene-file > svg {
-    width: 38px;
-    height: 38px;
+  .threat-flow-node {
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 12px;
+    text-align: left;
+  }
+  .threat-flow-node .threat-flow-icon {
+    grid-row: 1 / 3;
+    width: 46px;
+    height: 46px;
+  }
+  .threat-flow-node > strong,
+  .threat-flow-node > small {
+    margin: 0;
+  }
+  .threat-server-card {
+    margin-inline: 0;
+  }
+  .threat-flow-connector {
+    width: 24px;
+    height: 24px;
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+  .threat-device-alert {
+    grid-column: 1 / -1;
+    margin-left: 58px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .threat-scene-link i {
-    animation: none;
-    left: 50%;
-    opacity: 0.85;
+  .threat-flow-node .threat-flow-icon {
+    transition: none;
   }
 }

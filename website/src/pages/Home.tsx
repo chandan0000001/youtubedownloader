@@ -283,7 +283,6 @@ export default function Home({ release }: { release: Release }) {
                   <code>{command}</code>
                   <p>{text}</p>
                 </div>
-                <ArrowUpRight size={17} />
               </div>
             ))}
           </div>

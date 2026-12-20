@@ -299,6 +299,19 @@ function Layout() {
               Report an issue <ArrowUpRight size={12} />
             </External>
             <Link to="/contact">Contact & support</Link>
+            <a
+              href="https://www.findalternate.com/protube?ref=badge"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="findalternate-badge"
+            >
+              <img
+                src="https://www.findalternate.com/api/badge?theme=dark"
+                alt="Featured on FindAlternate"
+                width={220}
+                height={54}
+              />
+            </a>
           </div>
         </div>
         <div className="footer-bottom">

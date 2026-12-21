@@ -3,10 +3,14 @@ export const TELEGRAM = "https://t.me/coder_chandan";
 export const STABLE = "v0.1.7";
 export const RAW =
   "https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7";
-export const installLinux = `curl -fL ${RAW}/install.sh -o install.sh
+export const installLinux = `curl -fL \\
+  ${RAW}/install.sh \\
+  -o install.sh
 less install.sh
 bash install.sh --version v0.1.7`;
-export const installWindows = `Invoke-WebRequest ${RAW}/install.ps1 -OutFile install.ps1
+export const installWindows = `Invoke-WebRequest \`
+  ${RAW}/install.ps1 \`
+  -OutFile install.ps1
 Get-Content .\\install.ps1
 .\\install.ps1 -Version v0.1.7`;
 export const sourceBuild = `git clone --branch v0.1.7 --depth 1 ${REPO}.git

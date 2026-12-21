@@ -6181,9 +6181,25 @@ h3 {
   color: var(--text);
 }
 .home-intro-action {
-  align-self: center;
+  align-self: start;
   min-width: 0;
 }
+.home-intro-visual {
+  position: relative;
+  margin: 22px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #171214;
+}
+.home-intro-visual video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 21/10;
+  object-fit: cover;
+  object-position: 40% 45%;
+}
+
 .home-intro-action > p:first-child {
   font-size: 21px;
   line-height: 1.4;
@@ -6226,6 +6242,152 @@ h3 {
 }
 .home-platforms a:hover {
   text-decoration: underline;
+}
+.home-install {
+  margin-top: 26px;
+  min-width: 0;
+}
+.home-install-label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.home-install-tabs {
+  margin: 10px 0 12px;
+}
+.home-install .command {
+  margin: 0;
+  background: #0d1b33;
+  border-color: #2b4c8c;
+  color: #ffffff;
+}
+.home-install .command-bar {
+  background: #13294f;
+  border-color: #2b4c8c;
+  color: #dbe7ff;
+}
+.home-install .command-shell > svg {
+  color: #7db3ff;
+}
+.home-install .command-bar button {
+  color: #ffffff;
+}
+.home-install .command-bar button:hover {
+  background: #1d3a6b;
+}
+.home-install .command pre {
+  padding: 18px 20px;
+  font-size: 11px;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2b4c8c transparent;
+  color: #ffffff;
+}
+.home-install .command pre::-webkit-scrollbar {
+  height: 6px;
+}
+.home-install .command pre::-webkit-scrollbar-thumb {
+  background: #2b4c8c;
+  border-radius: 3px;
+}
+.home-install .command pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+.home-install .command pre code {
+  color: #ffffff;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.home-install .command .expected {
+  background: #0a1730;
+  border-color: #2b4c8c;
+  color: #dbe7ff;
+}
+.home-install-note {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.home-install-note a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.home-proof {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.home-proof li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.home-proof svg {
+  color: #7db3ff;
+  flex: none;
+}
+.home-side-visual {
+  margin: 26px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #171214;
+}
+.home-side-visual video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/10;
+  object-fit: cover;
+  object-position: center 42%;
+}
+.route-visual {
+  margin: 28px 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #171214;
+}
+.route-visual video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/10;
+  object-fit: cover;
+  object-position: center 42%;
+}
+.route-visual--wide video {
+  aspect-ratio: 21/9;
+}
+.walkthrough-page .route-visual {
+  margin-bottom: 56px;
+}
+.error-page .route-visual {
+  max-width: 340px;
+  margin: 24px auto;
+}
+@media (max-width: 600px) {
+  .home-install .command pre,
+  .home-install .command pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 10.5px;
+  }
 }
 .local-workspace {
   grid-column: 1/-1;
@@ -6412,9 +6574,29 @@ h3 {
 }
 @media (max-width: 780px) {
   .home-introduction {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     padding-block: 38px 32px;
     gap: 26px;
+  }
+  .home-intro-heading {
+    display: contents;
+  }
+  .home-intro-heading > h1 {
+    order: 1;
+  }
+  .home-intro-heading > .home-meta {
+    order: 2;
+  }
+  .home-intro-action {
+    order: 3;
+  }
+  .home-intro-heading > .home-install {
+    order: 4;
+    margin-top: 0;
+  }
+  .local-workspace {
+    order: 5;
   }
   .home-intro-heading h1 {
     font-size: clamp(55px, 9vw, 76px);
@@ -6949,7 +7131,14 @@ h3 {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .local-terminal-bar > small {
+    display: none;
+  }
 }
 .local-terminal-bar > small {
   margin-left: auto;

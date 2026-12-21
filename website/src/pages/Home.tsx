@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useProductMotion } from "../hooks/useProductMotion";
 import { ShowcaseVideo } from "../components/ShowcaseVideo";
 import { PrivacyFlow } from "../components/PrivacyFlow";
@@ -23,11 +23,20 @@ import { Terminal } from "../components/Terminal";
 import { Command } from "../components/Command";
 import { Meta } from "../components/Meta";
 import { External } from "../App";
-import { REPO } from "../config";
+import { REPO, installLinux, installWindows, sourceBuild } from "../config";
+import { suggestedOS } from "../release";
 import type { Release } from "../release";
 export default function Home({ release }: { release: Release }) {
   const motionRoot = useRef<HTMLDivElement>(null);
   useProductMotion(motionRoot);
+  const [installOs, setInstallOs] = useState<"linux" | "windows" | "macos">(
+    "linux",
+  );
+  useEffect(() => {
+    const suggested = suggestedOS(navigator.userAgent);
+    if (suggested === "windows" || suggested === "macos")
+      setInstallOs(suggested);
+  }, []);
   return (
     <div ref={motionRoot} className="product-home">
       <Meta
@@ -48,13 +57,70 @@ export default function Home({ release }: { release: Release }) {
             </Link>
             <TotalViews />
           </div>
+          <div className="home-install">
+            <p className="home-install-label">
+              Install it yourself — paste in your terminal
+            </p>
+            <div
+              className="segmented home-install-tabs"
+              role="group"
+              aria-label="Install platform"
+            >
+              <button
+                aria-pressed={installOs === "linux"}
+                onClick={() => setInstallOs("linux")}
+              >
+                Linux
+              </button>
+              <button
+                aria-pressed={installOs === "windows"}
+                onClick={() => setInstallOs("windows")}
+              >
+                Windows
+              </button>
+              <button
+                aria-pressed={installOs === "macos"}
+                onClick={() => setInstallOs("macos")}
+              >
+                macOS
+              </button>
+            </div>
+            {installOs === "linux" && (
+              <Command
+                code={installLinux}
+                shell="bash"
+                expected="Verified protube installed to ~/.local/bin, then dependency setup prompts if tools are missing."
+              />
+            )}
+            {installOs === "windows" && (
+              <Command
+                code={installWindows}
+                shell="PowerShell"
+                expected="Verified protube.exe installed under %LOCALAPPDATA%\ProTube\bin, then dependency setup prompts if tools are missing."
+              />
+            )}
+            {installOs === "macos" && (
+              <>
+                <p className="home-install-note">
+                  No precompiled macOS binary is published yet — this builds
+                  from source with the Rust + Node toolchain. See the{" "}
+                  <Link to="/download/macos">macOS guide</Link> for details.
+                </p>
+                <Command
+                  code={sourceBuild}
+                  shell="bash / zsh"
+                  expected="A compiled protube copied to ~/.local/bin/protube."
+                />
+              </>
+            )}
+          </div>
         </div>
         <div className="home-intro-action">
           <p>Your privacy matters.</p>
           <p>
-            A little software that lives in your terminal. Bring video, audio
-            and playlists home—or open your local browser studio. Your files,
-            your settings, your machine.
+            Free and open-source — download YouTube, Shorts &amp; Music,
+            Instagram and X media, up to 4K, straight to your machine. Terminal
+            or browser studio, no account and no uploads: your files stay yours.
           </p>
           <div className="hero-actions">
             <Link className="button primary" to="/download">
@@ -68,6 +134,32 @@ export default function Home({ release }: { release: Release }) {
             Linux &amp; Windows x86_64 <span>·</span>{" "}
             <Link to="/download/macos">macOS source builds</Link>
           </p>
+          <ul className="home-proof">
+            <li>
+              <Check size={13} /> Free &amp; open source
+            </li>
+            <li>
+              <Check size={13} /> No sign-up
+            </li>
+            <li>
+              <Check size={13} /> Runs locally
+            </li>
+          </ul>
+          <figure className="home-intro-visual">
+            <video
+              src="/media/hero-bocchi-dance.webm"
+              poster="/media/hero-bocchi-poster.jpg"
+              width="480"
+              height="476"
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="metadata"
+              role="img"
+              aria-label="Bocchi dancing — the mood when a playlist hits 100 percent"
+            />
+          </figure>
         </div>
         <div
           className="local-workspace"
@@ -134,6 +226,7 @@ export default function Home({ release }: { release: Release }) {
           </div>
         </div>
       </section>
+      <ShowcaseVideo />
       <div className="source-strip">
         <div className="container">
           <span>ONE STUDIO. YOUR SOURCES.</span>
@@ -253,6 +346,21 @@ export default function Home({ release }: { release: Release }) {
             <Link className="text-link" to="/docs/lifecycle">
               Explore the application lifecycle <ArrowRight size={17} />
             </Link>
+            <figure className="home-side-visual">
+              <video
+                src="/media/home-ascii-dance.webm"
+                poster="/media/home-ascii-poster.jpg"
+                width="480"
+                height="480"
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                role="img"
+                aria-label="ASCII-art girl dancing in a terminal window"
+              />
+            </figure>
           </div>
           <div className="lifecycle-ledger">
             {[
@@ -288,7 +396,6 @@ export default function Home({ release }: { release: Release }) {
           </div>
         </div>
       </section>
-      <ShowcaseVideo />
       <section className="container section engineered">
         <div className="section-heading">
           <div>
@@ -347,6 +454,21 @@ export default function Home({ release }: { release: Release }) {
           <Link to="/docs" className="text-link">
             Open the complete handbook <ArrowRight size={16} />
           </Link>
+          <figure className="home-side-visual">
+            <video
+              src="/media/home-chika-dance.webm"
+              poster="/media/home-chika-poster.jpg"
+              width="384"
+              height="377"
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="metadata"
+              role="img"
+              aria-label="Chika dancing with joy"
+            />
+          </figure>
         </div>
         <div className="faq-list">
           {[
@@ -392,6 +514,21 @@ export default function Home({ release }: { release: Release }) {
           <Link className="button primary" to="/download">
             Choose your platform <ArrowDown size={17} />
           </Link>
+          <figure className="home-side-visual">
+            <video
+              src="/media/home-gengar-grin.webm"
+              poster="/media/home-gengar-poster.jpg"
+              width="480"
+              height="480"
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="metadata"
+              role="img"
+              aria-label="Gengar grinning"
+            />
+          </figure>
         </div>
         <div className="cta-command">
           <Command

@@ -23,6 +23,19 @@ import { Command } from "../components/Command";
 import { Meta } from "../components/Meta";
 import { Requirements } from "../components/Requirements";
 import { External } from "../App";
+import { RouteVisual, type RouteVisualKind } from "../components/RouteVisual";
+
+const docVisuals: Record<string, RouteVisualKind> = {
+  installation: "fate",
+  cli: "ascii",
+  browser: "lonely",
+  lan: "spoiler",
+  lifecycle: "cid",
+  configuration: "cid",
+  troubleshooting: "chuunibyou",
+  uninstall: "fate",
+  instagram: "bocchi",
+};
 export default function Docs() {
   const { section } = useParams();
   const root = useRef<HTMLDivElement>(null);
@@ -163,6 +176,7 @@ export default function Docs() {
                 </Link>
               </div>
             </div>
+            <RouteVisual kind={docVisuals[section ?? ""] ?? "bocchi"} wide />
             {section === "installation" && (
               <div
                 className="segmented doc-os"
@@ -245,6 +259,7 @@ export default function Docs() {
                 These guides follow the v0.1.7 application and scripts.
               </p>
             </div>
+            <RouteVisual kind="bocchi" wide />
             <div className="handbook-start" data-page-art>
               <span className="handbook-start-icon">
                 <PackageCheck size={32} />

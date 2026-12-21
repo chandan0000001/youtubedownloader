@@ -16,6 +16,7 @@ import { MotionIllustration } from "../components/MotionIllustration";
 import { Meta } from "../components/Meta";
 import { Command } from "../components/Command";
 import { SupportProject } from "../components/SupportProject";
+import { RouteVisual, type RouteVisualKind } from "../components/RouteVisual";
 import { External } from "../App";
 import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
@@ -159,6 +160,7 @@ export default function Info({
           404<span>Route not found</span>
         </div>
         <p>Your next download doesn’t have to.</p>
+        <RouteVisual kind="chuunibyou" />
         <Link className="button primary" to="/">
           Back to ProTube <ArrowRight size={17} />
         </Link>
@@ -231,6 +233,20 @@ export default function Info({
           )}
         </div>
       </div>
+      <RouteVisual
+        kind={
+          (
+            {
+              changelog: "fate",
+              security: "cid",
+              privacy: "lonely",
+              terms: "nino",
+              contact: "chika",
+            } as Record<string, RouteVisualKind>
+          )[name] ?? "bocchi"
+        }
+        wide
+      />
       {articleSections[name] && (
         <nav className="article-index" aria-label="Article sections">
           <strong>In this guide</strong>

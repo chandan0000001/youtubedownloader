@@ -122,7 +122,7 @@ test("privacy comparison explains real boundaries without absolute security clai
   );
   await expect(comparison.locator(".privacy-route-node")).toHaveCount(6);
   await expect(
-    comparison.getByRole("img", { name: /third-party download path/ }),
+    comparison.getByRole("img", { name: /third-party server/ }),
   ).toBeVisible();
   await expect(comparison.locator(".privacy-threat-scene")).toContainText(
     "unexpected_payload.exe",

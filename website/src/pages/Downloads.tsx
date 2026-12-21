@@ -11,6 +11,7 @@ import {
   TerminalSquare,
 } from "lucide-react";
 import { Command } from "../components/Command";
+import { RouteVisual } from "../components/RouteVisual";
 import { Meta } from "../components/Meta";
 import { Requirements } from "../components/Requirements";
 import { IntegrityGuide } from "../components/IntegrityGuide";
@@ -213,6 +214,7 @@ export default function Downloads({ state }: { state: ReleaseState }) {
             Select any platform manually. ARM and macOS binaries are currently
             unavailable.
           </p>
+          <RouteVisual kind="chuunibyou" wide />
           <section className="platform-support">
             <h2>What’s supported today.</h2>
             <ResponsiveTable
@@ -506,6 +508,16 @@ export default function Downloads({ state }: { state: ReleaseState }) {
                 </section>
               </>
             )}
+            <RouteVisual
+              kind={
+                platform === "linux"
+                  ? "lonely"
+                  : platform === "windows"
+                    ? "spoiler"
+                    : "chuunibyou"
+              }
+              wide
+            />
           </article>
         </div>
       )}

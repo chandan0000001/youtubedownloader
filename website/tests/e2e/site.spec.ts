@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { routePaths } from "../../src/config";
 import { fallback } from "../../src/release";
+import { isIndiaDaytime } from "../../src/theme-schedule";
 const release = { ...fallback, tag_name: fallback.version };
 test.beforeEach(async ({ page }) => {
   await page.route("https://api.github.com/**", (r) =>
@@ -325,9 +326,21 @@ test("light theme, narrow desktop scaling and security headers", async ({
   expect(response?.headers()["content-security-policy"]).toContain(
     "script-src 'self'",
   );
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await page.getByRole("button", { name: "Switch to dark theme" }).click();
-  await page.getByRole("button", { name: "Switch to light theme" }).click();
+  const startsLight = isIndiaDaytime();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-theme",
+    startsLight ? "light" : "dark",
+  );
+  await page
+    .getByRole("button", {
+      name: startsLight ? "Switch to dark theme" : "Switch to light theme",
+    })
+    .click();
+  await page
+    .getByRole("button", {
+      name: startsLight ? "Switch to light theme" : "Switch to dark theme",
+    })
+    .click();
   await page.setViewportSize({ width: 320, height: 740 });
   await expect(page.locator("main h1")).toBeVisible();
   expect(

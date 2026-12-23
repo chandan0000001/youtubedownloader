@@ -1,6 +1,6 @@
 # ProTube Architecture, Security & Usage Guide
 
-**Published Version:** `v0.1.7` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
+**Version:** `v0.1.8` · **Repository:** <https://github.com/chandan0000001/youtubedownloader>
 
 ---
 
@@ -185,4 +185,4 @@ The updater captures the launch executable path before Unix rename, verifies a d
 
 The standalone website remains independently built; website/docs-only changes retain the skip route. Lifecycle/resources/build-script changes select Windows validation. Full validate-only keeps publishing disabled; the existing rolling/versioned release and verified tag-artifact reuse architecture is unchanged. Future Authenticode signing belongs before checksum/manifest generation and requires separate owner-managed credentials; none are added to CI.
 
-See [installation and removal](INSTALLATION.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), and [release notes](RELEASE_NOTES_v0.1.7.md). Historical release notes are preserved unchanged.
+See [installation and removal](INSTALLATION.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), [v0.1.8 release notes](RELEASE_NOTES_v0.1.8.md), and [v0.1.7 release notes](RELEASE_NOTES_v0.1.7.md). Historical release notes are preserved unchanged.

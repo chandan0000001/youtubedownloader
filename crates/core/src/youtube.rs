@@ -472,9 +472,12 @@ pub fn map_dimensions_to_tier_label(width: u32, height: u32) -> Option<&'static 
 /// Prefer chunked segmented adaptive streams (`m3u8_native` Video + Audio, merged via FFmpeg)
 /// so 720p+ and large > 50 MiB videos download fragments concurrently without 403 throttling,
 /// falling back cleanly to standard DASH/progressive streams when HLS is absent.
+/// Portrait videos (`aspect_ratio < 1`, e.g. 1080x1920 YouTube Shorts) are matched by `width<=H`
+/// before falling back to `height<=H` for landscape/square videos so selecting 1080p on a Short
+/// downloads 1080x1920 instead of downgrading to 480x854.
 fn youtube_video_selector(height: u32) -> (String, String) {
     let selector = format!(
-        "bestvideo[height<={height}][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height<={height}][protocol^=m3u8]+bestaudio/bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
+        "bestvideo[width<={height}][aspect_ratio<1][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[height<={height}][protocol^=m3u8]+bestaudio[protocol^=m3u8]/bestvideo[width<={height}][aspect_ratio<1][protocol^=m3u8]+bestaudio/bestvideo[height<={height}][protocol^=m3u8]+bestaudio/bestvideo[width<={height}][aspect_ratio<1]+bestaudio/bestvideo[height<={height}]+bestaudio/best[width<={height}][aspect_ratio<1]/best[height<={height}]/best"
     );
     let sort = format!("res:{height},ext:mp4:m4a");
     (selector, sort)
@@ -508,11 +511,16 @@ mod tests {
     #[test]
     fn test_youtube_selector_prefers_chunked_separate_video_audio_and_exact_res() {
         let (sel_720, sort_720) = youtube_video_selector(720);
+        assert!(sel_720.contains("bestvideo[width<=720][aspect_ratio<1][protocol^=m3u8]+bestaudio"));
         assert!(sel_720.contains("bestvideo[height<=720][protocol^=m3u8]+bestaudio"));
+        assert!(sel_720.contains("bestvideo[width<=720][aspect_ratio<1]+bestaudio"));
         assert!(sel_720.contains("bestvideo[height<=720]+bestaudio"));
         assert_eq!(sort_720, "res:720,ext:mp4:m4a");
 
         let (sel_2160, sort_2160) = youtube_video_selector(2160);
+        assert!(
+            sel_2160.contains("bestvideo[width<=2160][aspect_ratio<1][protocol^=m3u8]+bestaudio")
+        );
         assert!(sel_2160.contains("bestvideo[height<=2160][protocol^=m3u8]+bestaudio"));
         assert_eq!(sort_2160, "res:2160,ext:mp4:m4a");
     }

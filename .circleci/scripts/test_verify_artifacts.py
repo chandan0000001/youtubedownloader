@@ -159,6 +159,17 @@ class VerifyArtifactsChangelogTests(unittest.TestCase):
                 build_meta = (meta_dir / "BUILD_METADATA.txt").read_text(encoding="utf-8")
                 self.assertIn(f"commit_sha={commit_sha}", build_meta)
 
+    def test_publish_release_stale_guard_ignores_website_and_docs(self) -> None:
+        pub_path = Path(__file__).resolve().parent / "publish_release.py"
+        spec = importlib.util.spec_from_file_location("publish_release", pub_path)
+        pub = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(pub)
+        self.assertTrue(pub.is_non_release_path("website/src/release.ts"))
+        self.assertTrue(pub.is_non_release_path("docs/RELEASE_NOTES_v0.1.8.md"))
+        self.assertTrue(pub.is_non_release_path(".circleci/scripts/publish_release.py"))
+        self.assertFalse(pub.is_non_release_path("crates/core/src/youtube.rs"))
+
 
 if __name__ == "__main__":
     unittest.main()

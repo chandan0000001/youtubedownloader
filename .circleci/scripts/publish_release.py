@@ -53,7 +53,12 @@ def is_non_release_path(path: str) -> bool:
     if not norm:
         return False
     lower = norm.lower()
-    return is_doc_only_path(path) or lower.startswith(".circleci/") or lower.startswith(".github/")
+    return (
+        is_doc_only_path(path)
+        or lower.startswith("website/")
+        or lower.startswith(".circleci/")
+        or lower.startswith(".github/")
+    )
 
 
 def main() -> int:

@@ -1,6 +1,6 @@
 # ProTube installation, application lifecycle and removal
 
-The published stable release is [v0.1.7](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.7). Native lifecycle flags require a v0.1.7 executable; downloading a newer script does not add these flags to an older executable. Existing v0.1.6 installations can update without losing settings, history or downloaded media.
+The current release is [v0.1.8](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.8). Native lifecycle flags require a `v0.1.7+` executable; downloading a newer script does not add these flags to an older executable. Existing `v0.1.6` and `v0.1.7` installations can update without losing settings, history or downloaded media.
 
 ## Supported platforms
 
@@ -22,17 +22,17 @@ Binary users need no Rust, Cargo, Node.js, npm, CMake or compiler toolchain. The
 Linux x86_64, as your normal user:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.8/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.7
+bash install.sh --version v0.1.8
 ```
 
 Windows x86_64, in Windows Terminal or PowerShell as your normal user:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.8/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.7
+.\install.ps1 -Version v0.1.8
 ```
 
 Respect your organization's script policy. Do not disable system-wide execution policies, Defender, SmartScreen or Mark of the Web. The installer refreshes session PATH after WinGet updates persistent user/machine PATH. A new terminal may still be needed after application installation.
@@ -139,7 +139,7 @@ Build dependencies are Git, Rust/Cargo, Node.js/npm, CMake, and a native C/C++ t
 Use a version-pinned source checkout:
 
 ```bash
-git clone --branch v0.1.7 --depth 1 https://github.com/chandan0000001/youtubedownloader.git
+git clone --branch v0.1.8 --depth 1 https://github.com/chandan0000001/youtubedownloader.git
 cd youtubedownloader
 bash build.sh
 ```
@@ -211,6 +211,6 @@ The download engine is unchanged. `.protube_tmp` is private per-job staging on t
 
 Est. media, reserved processing peak, actual downloaded bytes, final output size and usable free space are separate values. Storage quotas are soft monitoring/reservations rather than kernel-enforced quotas. Linux strict namespace/Landlock support and Windows ProxyCompatibility have different isolation guarantees. Checksums from a release do not provide independent publisher authentication.
 
-See [architecture and limitations](ARCHITECTURE_AND_USAGE.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), and [v0.1.7 release notes](RELEASE_NOTES_v0.1.7.md).
+See [architecture and limitations](ARCHITECTURE_AND_USAGE.md), [Instagram authentication](INSTAGRAM_AUTHENTICATION.md), [v0.1.8 release notes](RELEASE_NOTES_v0.1.8.md), and [v0.1.7 release notes](RELEASE_NOTES_v0.1.7.md).
 
 Lifecycle ownership/coordination live in `~/.protube/lifecycle` (Windows: `%USERPROFILE%\.protube\lifecycle`), independently of application data overrides. After upgrading an unregistered v0.1.6 copy, run `protube --install` once to explicitly opt into native registration. Portable copies are never automatically registered. Manual source updates retain previous source caches for inspection instead of deleting ignored user files.

@@ -1,0 +1,6 @@
+# ProTube v0.1.8 — YouTube Shorts 1080p Selection & Large Metadata Support
+
+- **Large `yt-dlp` JSON Metadata Capture (`crates/core/src/process.rs`):** Raised `MAX_STDOUT_BYTES` from `8 MiB` to `64 MiB` so rich YouTube / Shorts `--dump-single-json` payloads (often exceeding `11 MiB`) are captured completely without `EOF while parsing a string` errors.
+- **Portrait / YouTube Shorts Quality Selection (`crates/core/src/youtube.rs`):** Updated `youtube_video_selector` to match portrait streams (`[width<=H][aspect_ratio<1]`) before landscape (`[height<=H]`) alongside `-S res:H,ext:mp4:m4a`, fixing a bug where selecting `1080p` on a `1080x1920` vertical Short downgraded to `480p` (`480x854`).
+- **Live Platform Verification:** Verified end-to-end terminal inspection and downloads for YouTube Shorts (`1080p` MP4), Instagram `/share/` carousels (13/13 images), and X status videos.
+- **Preserved Architecture:** Retains the `v0.1.7` native lifecycle manager (`--install`, `--uninstall`, Windows Installed Apps registration + embedded icon/VERSIONINFO, restart handoff), `v0.1.6` hybrid Instagram engine and dynamic port isolation, OS subprocess sandboxing, and CircleCI release/tag-promotion pipeline.

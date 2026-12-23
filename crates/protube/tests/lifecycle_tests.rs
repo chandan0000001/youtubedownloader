@@ -258,7 +258,7 @@ async fn windows_registry_registration_uses_isolated_scope_and_safe_quoting() {
     );
     assert_eq!(
         key.get_value::<String, _>("DisplayVersion").unwrap(),
-        "0.1.7"
+        env!("CARGO_PKG_VERSION")
     );
     assert_eq!(
         key.get_value::<String, _>("UninstallString").unwrap(),

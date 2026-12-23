@@ -9,7 +9,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
 const MAX_STDERR_BYTES: usize = 64 * 1024;
-const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024; // JSON metadata cap (8 MB)
+const MAX_STDOUT_BYTES: usize = 64 * 1024 * 1024; // JSON metadata cap (64 MB for rich YouTube / playlist dumps)
 const MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
 const PIPE_DRAIN_AFTER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -585,6 +585,25 @@ mod tests {
         let (out, err) = res.unwrap();
         assert!(out.contains("\"ok\":true"));
         assert!(err.len() <= MAX_STDERR_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_large_json_stdout_over_8mb_is_not_truncated() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args([
+            "-c",
+            "awk 'BEGIN { printf \"{\\\"items\\\":[0\"; for (i=1; i<=1200000; i++) printf \",\" i; printf \"]}\" }'",
+        ]);
+        let (out, _) = run_bounded_output(cmd, Duration::from_secs(10), None, None)
+            .await
+            .expect("10+ MB JSON stdout should succeed");
+        assert!(
+            out.len() > 8 * 1024 * 1024,
+            "expected > 8 MiB payload, got {} bytes",
+            out.len()
+        );
+        assert!(out.ends_with("]}"));
     }
 }
 

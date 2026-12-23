@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.8] - 2026-12-23
+
+- Raise bounded subprocess JSON metadata stdout cap (`MAX_STDOUT_BYTES`) from 8 MiB to 64 MiB (`process.rs`) so rich YouTube Shorts and multi-track `--dump-single-json` responses do not truncate and fail parsing.
+- Fix YouTube portrait / Shorts video format selection (`youtube_video_selector` in `youtube.rs`) to match `width<=H` when `aspect_ratio<1` before landscape `height<=H`, ensuring selecting 1080p on vertical `1080x1920` Shorts downloads `1080p` instead of silently downgrading to `480p`.
+- Verified live extraction and downloads for YouTube Shorts (`VFhSPletlHU` at 1080p), Instagram `/share/` multi-image carousels (`HP1NCprYC`, 13/13 items), and X status videos.
+
 ## [0.1.7] - 2026-12-13
 
 - Centralize per-user application installation, manifest-based ownership, legacy migration and safe confirmed uninstall/purge in a native Rust lifecycle module; keep shell/PowerShell compatibility entry points.

@@ -110,7 +110,7 @@ test("manual platform selection, distro tabs and macOS boundaries", async ({
     page.locator(".command pre").filter({ hasText: "protube setup" }),
   ).toHaveText("protube setup\nprotube setup --auto\nprotube setup --manual");
   await expect(page.locator(".command:visible").first()).toContainText(
-    "-Version v0.1.7",
+    "-Version v0.1.8",
   );
   await page.goto("/download/linux");
   for (const [name, manager] of [

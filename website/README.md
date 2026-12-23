@@ -1,6 +1,6 @@
 # ProTube official website
 
-Standalone React 19 / TypeScript / Vite website for the published ProTube **v0.1.7** application. This is a product, installation and documentation site. It does not run media downloads or provide user accounts. Vercel production hosting can collect cookie-free Web Analytics, and a read-only server function displays the aggregate total website views.
+Standalone React 19 / TypeScript / Vite website for the ProTube **v0.1.8** application. This is a product, installation and documentation site. It does not run media downloads or provide user accounts. Vercel production hosting can collect cookie-free Web Analytics, and a read-only server function displays the aggregate total website views.
 
 Everything here builds separately. It does not use Cargo, replace `../ui`, or participate in the application's embedded frontend or release pipeline. The private website package version is independent of ProTube's application version.
 
@@ -95,7 +95,7 @@ Use **Root Directory: `website`** in Vercel. The checked-in config selects Vite,
 | `/docs/uninstall`       | Safe removal and preservation rules                          |
 | `/docs/lifecycle`       | Native installation, registration, migration and restart     |
 | `/docs/instagram`       | Local authentication, cookie import and session limitations  |
-| `/changelog`            | v0.1.0–v0.1.7 summaries                                      |
+| `/changelog`            | v0.1.0–v0.1.8 summaries                                      |
 | `/security`             | Architecture, effective boundaries and limitations           |
 | `/privacy`              | Website/application data practices; owner-review draft       |
 | `/terms`                | Responsible use and unresolved licensing; owner-review draft |
@@ -105,22 +105,22 @@ Unknown routes, platforms and guide slugs display a recovery page and noindex me
 
 ## Verified application commands
 
-The site's commands track the **v0.1.7** scripts and CLI implementation.
+The site's commands track the **v0.1.8** scripts and CLI implementation.
 
 Linux binary installation:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.8/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.7
+bash install.sh --version v0.1.8
 ```
 
 Windows binary installation (normal-user PowerShell):
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.7/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.8/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.7
+.\install.ps1 -Version v0.1.8
 ```
 
 Use the script policy allowed by your environment; the site never recommends changing system-wide execution policy. Unix installer requires Python 3; the shown download/review commands use curl and less. Binary users do not need Rust or Node. Installation hands off dependency setup to staged ProTube.
@@ -150,7 +150,7 @@ Developer source builds use a tagged git checkout, `bash build.sh` or `.\build.p
 - Ignore rolling `latest`, drafts, prereleases and incomplete/malformed release records. Select the highest complete versioned stable release in that bounded listing.
 - Require the four known official asset names and canonical GitHub repository/tag download URLs. Remote notes use lazy-loaded React Markdown with raw HTML and images disabled. Links allow HTTPS only; no injected HTML.
 - Cache validated public metadata for one hour in optional local storage. A cache label explains freshness. Refresh bypasses the cache.
-- On offline, timeout, rate-limit or invalid response, use the explicitly labeled v0.1.7 snapshot. Asset links stay pinned to the versioned release.
+- On offline, timeout, rate-limit or invalid response, use the explicitly labeled v0.1.8 snapshot. Asset links stay pinned to the versioned release.
 - Future renamed asset formats need a website update; no compatible record in the first 20 releases intentionally uses the snapshot.
 - No GitHub token is embedded. Theme and release metadata are the only local-storage entries. Blocking storage is supported.
 

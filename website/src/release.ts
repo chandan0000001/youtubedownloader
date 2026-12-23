@@ -13,9 +13,9 @@ export type Release = {
   assets: Asset[];
 };
 export const fallback: Release = {
-  version: "v0.1.7",
-  published_at: "2026-12-13T14:35:48Z",
-  html_url: REPO + "/releases/tag/v0.1.7",
+  version: "v0.1.8",
+  published_at: "2026-12-23T18:28:30Z",
+  html_url: REPO + "/releases/tag/v0.1.8",
   body: stableReleaseNotes,
   assets: [
     ["protube-linux-x86_64", 28431856],
@@ -25,7 +25,7 @@ export const fallback: Release = {
   ].map(([name, size]) => ({
     name: String(name),
     size: Number(size),
-    browser_download_url: REPO + "/releases/download/v0.1.7/" + name,
+    browser_download_url: REPO + "/releases/download/v0.1.8/" + name,
   })),
 };
 const names = new Set(fallback.assets.map((a) => a.name));

@@ -16,7 +16,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Release availability",
         text: [
-          "v0.1.7 is the published stable release. Linux and Windows release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
+          "v0.1.8 is the current release baseline. Linux and Windows release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
         ],
       },
       {
@@ -130,7 +130,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Install on Linux",
         text: [
-          "Download from the v0.1.7 tag, inspect the script, and run it without elevating the entire installer.",
+          "Download from the v0.1.8 tag, inspect the script, and run it without elevating the entire installer.",
         ],
         code: installLinux,
         expected: "The verified binary is installed at ~/.local/bin/protube.",
@@ -175,7 +175,7 @@ export const docs: Record<string, Doc> = {
         text: [
           "From the tagged checkout, use PowerShell with Rust/MSVC, Node.js/npm, CMake, Git and Visual Studio C++ Build Tools available. This is separate from end-user binary installation.",
         ],
-        code: "git clone --branch v0.1.7 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
+        code: "git clone --branch v0.1.8 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
         shell: "PowerShell",
       },
     ],
@@ -383,7 +383,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "A release request fails",
         text: [
-          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.7 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
+          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.8 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
         ],
       },
       {
@@ -447,7 +447,7 @@ Get-Content .\\uninstall.ps1
   },
 };
 
-// Practical details derived from the v0.1.7 implementation and source guides.
+// Practical details derived from the v0.1.8 implementation and source guides.
 docs.installation.sections.push(
   {
     title: "What setup modes actually do",

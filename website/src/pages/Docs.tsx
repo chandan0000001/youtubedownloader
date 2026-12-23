@@ -151,9 +151,9 @@ export default function Docs() {
         )}
         <External
           className={browse ? "docs-source expanded" : "docs-source"}
-          href={REPO + "/tree/v0.1.7/docs"}
+          href={REPO + "/tree/v0.1.8/docs"}
         >
-          v0.1.7 source documentation ↗
+          v0.1.8 source documentation ↗
         </External>
       </aside>
       <article className="docs-content">
@@ -170,7 +170,7 @@ export default function Docs() {
               <div className="guide-meta">
                 <BookOpen size={15} />
                 <span>{doc.sections.length} topics</span>
-                <span>ProTube v0.1.7</span>
+                <span>ProTube v0.1.8</span>
                 <Link to="/contact">
                   Get help <ArrowRight size={13} />
                 </Link>
@@ -256,7 +256,7 @@ export default function Docs() {
               </h1>
               <p className="article-intro">
                 From your first installation to a host that feels like yours.
-                These guides follow the v0.1.7 application and scripts.
+                These guides follow the v0.1.8 application and scripts.
               </p>
             </div>
             <RouteVisual kind="bocchi" wide />

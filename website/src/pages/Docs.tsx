@@ -176,7 +176,7 @@ export default function Docs() {
                 </Link>
               </div>
             </div>
-            <RouteVisual kind={docVisuals[section ?? ""] ?? "bocchi"} wide />
+            <RouteVisual kind={docVisuals[section ?? ""] ?? "bocchi"} />
             {section === "installation" && (
               <div
                 className="segmented doc-os"
@@ -259,7 +259,6 @@ export default function Docs() {
                 These guides follow the v0.1.9 application and scripts.
               </p>
             </div>
-            <RouteVisual kind="bocchi" wide />
             <div className="handbook-start" data-page-art>
               <span className="handbook-start-icon">
                 <PackageCheck size={32} />

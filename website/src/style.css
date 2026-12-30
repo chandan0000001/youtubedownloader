@@ -6364,6 +6364,9 @@ h3 {
   overflow: hidden;
   background: #171214;
 }
+.docs-article .route-visual {
+  max-width: 440px;
+}
 .route-visual video {
   display: block;
   width: 100%;

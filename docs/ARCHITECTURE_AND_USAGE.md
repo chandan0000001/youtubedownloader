@@ -21,41 +21,32 @@ youtubedownloader/
 │   ├── RELEASE_NOTES_v0.1.3.md # Historical v0.1.3 sandbox & storage notes
 │   ├── RELEASE_NOTES_v0.1.4.md # Historical v0.1.4 progress UI, installer & updater notes
 │   ├── RELEASE_NOTES_v0.1.5.md # Historical v0.1.5 unified dependency manager & setup notes
-│   └── RELEASE_NOTES_v0.1.6.md # v0.1.6 hybrid Instagram engine, gallery-dl & dynamic-port release notes
+│   ├── RELEASE_NOTES_v0.1.6.md # v0.1.6 hybrid Instagram engine, gallery-dl & dynamic-port release notes
+│   ├── RELEASE_NOTES_v0.1.7.md # v0.1.7 unified application lifecycle release notes
+│   ├── RELEASE_NOTES_v0.1.8.md # v0.1.8 YouTube Shorts 1080p & 64 MiB metadata release notes
+│   └── RELEASE_NOTES_v0.1.9.md # v0.1.9 Reddit Downloader & modular architecture release notes
 ├── crates/
 │   ├── core/ (`protube-core`)
-│   │   └── src/
-│   │       ├── dependencies.rs # Unified OS/distro/PM detection, local probes, setup lock & Auto/Manual plans
-│   │       ├── detector.rs     # Strict URL parsing, exact/bounded host matching, filename sanitization
-│   │       ├── estimator.rs    # Concurrent preparation & peak simultaneous storage estimation
-│   │       ├── storage_coord.rs# Shared SQLite cross-process instance leases & atomic capacity reservations
-│   │       ├── sandbox.rs      # Linux user+netns+Landlock & AF_UNIX SSRF bridge; Windows capabilities probe
-│   │       ├── net_guard.rs    # SSRF IP/hostname checks, SsrfConnectProxy & pinned reqwest redirects
-│   │       ├── path_guard.rs   # Remote vs local output_dir isolation, symlink/reparse & Hidden staging attr
-│   │       ├── paths.rs        # ProTube data/config/cache paths + display_path friendly Windows formatter
-│   │       ├── process.rs      # Process-group (Unix) & Job Object (Windows) lifecycle + bounded stdio lines
-│   │       ├── queue.rs        # Single authoritative dynamic scheduler, watchdog & SlotGuard
-│   │       ├── cleanup.rs      # TransferGuard refcounted lifecycle cleanup, private staging & disk-full recovery
-│   │       ├── tty_prompt.rs   # Cross-platform prompt wake contract (Unix raw wakeup / Windows standard fallback)
-│   │       ├── youtube.rs      # Video (144p-4K) & Audio (MP3/M4A/WAV) + live/premiere VOD & stage callbacks
-│   │       ├── playlist.rs     # Flat playlist inspection, max-tier fallback & concurrent batch downloader
-│   │       ├── gallerydl.rs    # Sandboxed gallery-dl (--dump-json) runner, carousel parser, error & auth helpers
-│   │       ├── instagram.rs    # Canonical /share/ resolver, Polaris data-sjs/embed -> gallery-dl -> yt-dlp + retry
-│   │       ├── twitter.rs      # Validated vxtwitter/fxtwitter JSON + yt-dlp fallback
-│   │       ├── ytdlp.rs        # Sandboxed yt-dlp runner (--ignore-config, --no-remote-components, DL_PROG)
-│   │       ├── ffmpeg.rs       # Airgapped FFmpeg execution & M4A/MP3 cover-art tagging
-│   │       └── store.rs        # SQLite settings, persistent history & shared update state
+│   │   ├── src/
+│   │   │   ├── download/       # chunk/ (range, tracks, social), ffmpeg.rs, ytdlp.rs
+│   │   │   ├── engine/         # core.rs (ProTubeEngine), dependencies/, detector.rs, models.rs, queue/, store.rs
+│   │   │   ├── instagram/      # extract.rs (/share/, Polaris data-sjs, embed), gallerydl.rs
+│   │   │   ├── os/             # path_guard.rs, paths.rs, process.rs, sandbox/ (mod + linux), tty_prompt.rs
+│   │   │   ├── reddit/         # embed.rs, download.rs (images, videos, galleries, /s/ share links)
+│   │   │   ├── security/       # url_policy.rs, redirects.rs, proxy.rs (SSRF validation + SsrfConnectProxy)
+│   │   │   ├── storage/        # cleanup/ (manager + sweep), coordinator/ (process_identity + ledger), estimator.rs
+│   │   │   ├── x/              # inspect.rs (vx/fxtwitter), download.rs
+│   │   │   └── youtube/        # video.rs (144p-4K, Shorts, audio), playlist.rs
+│   │   └── tests/              # Extracted core unit/integration suites (chunk, dependencies, detector, os, platform, queue, reddit, security, storage)
 │   └── protube/ (`protube`)
-│       └── src/
-│           ├── auth.rs         # Pairing codes, port-scoped sessions, constant-time compare, Host/Origin/CSRF middleware
-│           ├── ports.rs        # CLI --<port>/--port auto validation, WHATWG restricted-port checks & atomic bind
-│           ├── tls.rs          # Local ECDSA P-256 LAN TLS generator/loader + SHA-256 fingerprint
-│           ├── range.rs        # RFC 9110 Byte Range, Suffix, If-Range, HEAD & GuardedFileStream
-│           ├── setup.rs        # Interactive `protube setup` assistant, `--doctor`, startup/upgrade gating & spinner HUD
-│           ├── web.rs          # Axum HTTP/HTTPS router (/api/*), Dependency Manager endpoints & Range file delivery
-│           ├── updater.rs      # Non-blocking background updater, SHA-256 staging/rollback & source fallback
-│           ├── cli.rs          # Interactive terminal UI, live preparation HUD, indeterminate FFmpeg stages & cassette UI
-│           └── ascii_art.rs    # RGB gradient pixel wordmark, studio cat, cassette frames & OSC 8 contact card
+│       ├── src/
+│       │   ├── cli/            # mod.rs, prompts.rs, download_flow.rs
+│       │   ├── lifecycle/      # mod.rs, windows.rs, windows_shortcut.rs
+│       │   ├── server/         # auth.rs, ports.rs, tls.rs
+│       │   ├── setup/          # mod.rs (setup assistant + --doctor), ascii_art.rs
+│       │   ├── updater/        # manifest.rs, check.rs, install.rs
+│       │   └── web/            # server.rs, handlers_system.rs, handlers_media.rs, range.rs
+│       └── tests/              # Extracted protube suites (cli, http_security, lifecycle, lifecycle_unit, restart_server, server, setup, updater)
 └── ui/                         # React + TypeScript + Vite + Tailwind browser/mobile UI
 ```
 
@@ -162,7 +153,7 @@ sequenceDiagram
 - **Single version source of truth:** Workspace version lives in root `Cargo.toml` (`protube --version` / `protube --build-info`).
 - **Non-blocking startup updater & shared cache (`updater.rs`, `tty_prompt.rs`):** Checks GitHub Releases asynchronously with `PROTUBE_UPDATE_TIMEOUT_SECS` (12 s), backoff retries, clean exit cancellation, and a 300-second shared SQLite cache (`PROTUBE_UPDATE_CACHE_TTL_SECS`). Unix uses async raw TTY wakeups without clobbering active typing; Windows uses `FallbackToStandardPrompt` at clean command boundaries. `/api/update/apply` and `/api/update/skip` reject remote LAN clients (`403 Forbidden`) and active downloads (`409 Conflict`).
 - **Clickable OSC 8 terminal contact (`ascii_art.rs`):** Emits OSC 8 hyperlinks for `https://t.me/coder_chandan` in interactive color-capable terminals and falls back cleanly to plain HTTPS URLs under `NO_COLOR`, `TERM=dumb`, or redirected output.
-- **CircleCI routing (`.circleci/`):** Feature branches run `lightweight-ci` (automatically adding `windows-compat` when installers or Windows-sensitive Rust modules change); docs-only commits run `docs-only`; `validation_only=true` runs `ci-tests`, `build-linux`, `build-windows` (with native Windows installer fixture tests), and `verify-artifacts`; `main` merges publish recoverable staged `latest` releases; `v*` tags promote verified commit artifacts cleanly.
+- **CircleCI routing (`.circleci/`):** All automated CI/CD builds and releases run on **CircleCI** (GitHub Actions workflows are retained only as manual fallbacks due to GitHub Actions billing restrictions). Feature branches run `lightweight-ci` (automatically adding `windows-compat` when installers or Windows-sensitive Rust modules change); docs-only commits run `docs-only`; `validation_only=true` runs `ci-tests`, `build-linux`, `build-windows` (with native Windows installer fixture tests), and `verify-artifacts`; `main` merges publish recoverable staged `latest` releases; `v*` tags promote verified commit artifacts cleanly.
 
 ---
 

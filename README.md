@@ -21,13 +21,13 @@ Use the arrows below the browser artwork to switch between two illustrated loops
 | **YouTube & Shorts** | `144p`–`2160p` (4K) MP4 (`Title [1080p].mp4` collision-safe non-clobbering filenames), blocks active livestreams/upcoming premieres while allowing ended VODs |
 | **Playlist Downloader** | Fast `--flat-playlist` inspection, **All / Range (`1-5,8`) / Checkbox** selection, automatic highest-available quality fallback per track, concurrent batch queue |
 | **YouTube Music** | `music.youtube.com` links, `MP3` / `M4A` / `WAV` (`128k`, `192k`, `320k`) with FFmpeg conversion stages and embedded cover art |
-| **Instagram & X (Twitter)** | Instagram posts, Reels, `/tv/`, `/share/` canonical resolution, and full multi-item carousels (`native Polaris/embed -> sandboxed gallery-dl >= 1.32.20 -> yt-dlp`), partial retry, isolated Instagram Auth & actionable auth prompts; X media preservation without forced transcoding |
+| **Instagram, X & Reddit** | Instagram posts, Reels, `/tv/`, `/share/` canonical resolution, and full multi-item carousels (`native Polaris/embed -> sandboxed gallery-dl >= 1.32.20 -> yt-dlp`), partial retry, isolated Instagram Auth; X media preservation; native **Reddit Downloader** for images, videos, multi-image galleries, and `/s/` share URLs with clean non-media rejection |
 | **Dependency Assistant (`protube setup`)** | Native OS/distro/package-manager assistant (`--auto`, `--manual`, `--doctor`, `--doctor --json`) + Browser Settings Dependency Manager checking `yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, local `yt-dlp-ejs`, and `gallery-dl` (non-blocking for YouTube/X) |
 | **Parallel Inspection & Peak Estimation** | Inspects media metadata concurrently with host disk capacity, cleanly separating **Est. media**, **Est. peak**, reserved space, available storage, and actual final size |
 | **Cross-Process Storage Coordination** | Shared SQLite lease & atomic reservation ledger (`storage_coord.rs`) prevents concurrent ProTube processes from overcommitting the same disk space |
 | **OS Subprocess Sandboxing** | Linux uses `CLONE_NEWUSER \| CLONE_NEWNET`, `Landlock`, and an `AF_UNIX` SSRF bridge proxy (`StrictOs`); Windows uses Job Objects + SSRF proxy (`ProxyCompatibility`, clearly labeled in diagnostics) |
 | **Terminal Mode (`protube`)** | RGB Fade/Aurora/Purple/Monochrome banner, async background update notifications, `[s]` Settings, `[h]` History, `[d]` Diagnostics, `[c]` Contact (`https://t.me/coder_chandan` OSC 8 hyperlink), `setup`, `[u]` Update, `[q]` Quit, and animated cassette HUD |
-| **Organized Storage (`ProDownloader`)** | Saves to `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders; Windows displays friendly `C:\...` paths and sets `Hidden` on `.protube_tmp`) |
+| **Organized Storage (`ProDownloader`)** | Saves to `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X,Reddit}` (auto-recreates deleted folders; Windows displays friendly `C:\...` paths and sets `Hidden` on `.protube_tmp`) |
 | **Secure LAN & Mobile (`--lan`)** | Mandatory 8-char cryptographic pairing codes, `HttpOnly; SameSite=Strict; Secure` session cookies, CSRF tokens, brute-force lockout, and auto-generated **LAN HTTPS** TLS certificates |
 | **Resumable Delivery (RFC 9110)** | Full `Range`, `If-Range`, `HEAD`, suffix ranges, >4 GB ZIP64 streaming, and lifecycle-aware temp cleanup protecting active transfers |
 
@@ -39,18 +39,19 @@ Use the arrows below the browser artwork to switch between two illustrated loops
 
 ```mermaid
 flowchart TD
-    Input["Supported Media URL"] --> Prep["Parallel Prepare: detector.rs + dependencies.rs + storage_coord.rs"]
-    Prep --> Guard["estimator.rs + storage_coord.rs: Atomic Peak Reservation & Free-Disk Reserve"]
-    Guard -->|YouTube / YT Music| YT["youtube.rs: Sandboxed yt-dlp + Airgapped FFmpeg"]
-    Guard -->|Playlist ?list=| PL["playlist.rs: Flat Inspect + Contained Output + Semaphore"]
-    Guard -->|Instagram| IG["instagram.rs + gallerydl.rs: Share Resolve -> Native Embed / Sandboxed gallery-dl / yt-dlp"]
-    Guard -->|X / Twitter| TW["twitter.rs: SSRF-Pinned vx/fxtwitter -> Sandboxed yt-dlp"]
+    Input["Supported Media URL"] --> Prep["Parallel Prepare: engine/detector + dependencies + storage/coordinator"]
+    Prep --> Guard["storage/estimator + storage/coordinator: Atomic Peak Reservation & Free-Disk Reserve"]
+    Guard -->|YouTube / YT Music| YT["youtube/: Sandboxed yt-dlp + Airgapped FFmpeg"]
+    Guard -->|Playlist ?list=| PL["youtube/playlist: Flat Inspect + Contained Output + Semaphore"]
+    Guard -->|Instagram| IG["instagram/: Share Resolve -> Native Embed / Sandboxed gallery-dl / yt-dlp"]
+    Guard -->|X / Twitter| TW["x/: SSRF-Pinned vx/fxtwitter -> Sandboxed yt-dlp"]
+    Guard -->|Reddit| RD["reddit/: Share Resolve -> Embed/JSON + Sandboxed yt-dlp/Chunked"]
 
-    YT & PL & IG & TW --> Stage["Private Staging (.protube_tmp, Hidden on Windows) + 400ms Storage Watchdog"]
-    Stage --> Queue["queue.rs: Dynamic Scheduler + path_guard.rs Atomic Publish"]
+    YT & PL & IG & TW & RD --> Stage["Private Staging (.protube_tmp, Hidden on Windows) + 400ms Storage Watchdog"]
+    Stage --> Queue["engine/queue/: Dynamic Scheduler + os/path_guard Atomic Publish"]
 
-    Queue -->|Terminal Mode| CLI["cli.rs: Live Telemetry + Cassette HUD -> Friendly Output Paths"]
-    Queue -->|Web / Phone Mode| Web["web.rs (Axum + Auth/TLS): SSE + RFC 9110 Range -> Laptop or Phone"]
+    Queue -->|Terminal Mode| CLI["cli/: Live Telemetry + Cassette HUD -> Friendly Output Paths"]
+    Queue -->|Web / Phone Mode| Web["web/ (Axum + server/auth & tls): SSE + RFC 9110 Range -> Laptop or Phone"]
 ```
 
 For full module maps, sequence diagrams, Linux vs. Windows sandbox matrices, and documented security boundaries, see **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**.
@@ -134,7 +135,7 @@ protube --version       # Application version
 protube --build-info    # Version, embedded 12-char commit SHA & platform asset
 ```
 - Interactive shortcuts: `[s]` Settings, `[h]` History, `[d]` Sandbox & Storage Diagnostics, `[c]` Contact Developer (`https://t.me/coder_chandan`), `setup` (Dependency Assistant), `[u]` Update, `[q]` Quit.
-- Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X}` (auto-recreates deleted folders).
+- Saves organized files under `~/Downloads/ProDownloader/{YouTube,Music,Instagram,X,Reddit}` (auto-recreates deleted folders).
 - Direct invocation:
   ```bash
   protube "https://youtu.be/sRWcJrMTtMI"
@@ -159,7 +160,7 @@ protube --check-update     # Check GitHub Releases without installing
 protube update             # Verify SHA-256 & release manifest, then stage replacement
 protube update --manual    # Explicit source rebuild from verified repo checkout
 ```
-In interactive mode, ProTube runs non-blocking asynchronous update discovery in the background (`PROTUBE_UPDATE_CACHE_TTL_SECS=300` SQLite cache) and shows `[U] Update now`, `[S] Skip for now`, or `[M] Manual update` at clean prompt boundaries. If CI runners or prebuilt releases are ever unavailable, clone directly from GitHub and run `bash build.sh` or `.\build.ps1` (or initialize with `git init && git remote add origin https://github.com/chandan0000001/youtubedownloader.git && git fetch origin main && git checkout -f -B main origin/main`).
+In interactive mode, ProTube runs non-blocking asynchronous update discovery in the background (`PROTUBE_UPDATE_CACHE_TTL_SECS=300` SQLite cache) and shows `[U] Update now`, `[S] Skip for now`, or `[M] Manual update` at clean prompt boundaries. CI/CD builds and GitHub Releases are automated via **CircleCI** (GitHub Actions runners are disabled due to billing restrictions). If CI runners or prebuilt releases are ever unavailable, clone directly from GitHub and run `bash build.sh` or `.\build.ps1` (or initialize with `git init && git remote add origin https://github.com/chandan0000001/youtubedownloader.git && git fetch origin main && git checkout -f -B main origin/main`).
 
 ---
 

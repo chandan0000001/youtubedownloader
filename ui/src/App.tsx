@@ -1059,7 +1059,13 @@ export default function App() {
                   ? "Device delivery (browser / ZIP)"
                   : `${settings?.output_dir || "Downloads/ProDownloader"}${
                       settings?.organize_by_platform
-                        ? `/${result.source === "instagram" ? "Instagram" : "X"}`
+                        ? `/${
+                            result.source === "instagram"
+                              ? "Instagram"
+                              : result.source === "reddit"
+                                ? "Reddit"
+                                : "X"
+                          }`
                         : ""
                     }`;
               return (

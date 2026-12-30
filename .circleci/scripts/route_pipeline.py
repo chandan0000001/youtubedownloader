@@ -96,7 +96,29 @@ WINDOWS_SENSITIVE_PATHS = {
 
 def is_windows_sensitive_path(path: str) -> bool:
     norm = path.strip().replace("\\", "/").lower()
-    return norm in WINDOWS_SENSITIVE_PATHS or norm.startswith(("crates/protube/src/lifecycle/", "crates/protube/resources/", "crates/protube/tests/lifecycle")) or (norm.startswith(".circleci/scripts/") and norm.endswith(".ps1"))
+    return (
+        norm in WINDOWS_SENSITIVE_PATHS
+        or norm.startswith(
+            (
+                "crates/protube/src/lifecycle/",
+                "crates/protube/src/cli/",
+                "crates/protube/src/web/",
+                "crates/protube/src/updater/",
+                "crates/protube/src/server/",
+                "crates/protube/src/setup/",
+                "crates/protube/resources/",
+                "crates/protube/tests/lifecycle",
+                "crates/core/src/os/",
+                "crates/core/src/instagram/",
+                "crates/core/src/reddit/",
+                "crates/core/src/storage/",
+                "crates/core/src/engine/",
+                "crates/core/src/download/",
+                "crates/core/src/security/",
+            )
+        )
+        or (norm.startswith(".circleci/scripts/") and norm.endswith(".ps1"))
+    )
 
 
 def parse_bool_str(raw: str) -> bool:

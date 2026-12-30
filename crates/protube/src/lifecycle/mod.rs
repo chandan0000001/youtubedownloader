@@ -15,8 +15,6 @@ use std::{
     },
 };
 
-#[cfg(test)]
-mod tests;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -25,12 +23,13 @@ mod windows_shortcut;
 static EXECUTABLE: OnceLock<PathBuf> = OnceLock::new();
 static RESTART: AtomicBool = AtomicBool::new(false);
 static RESTART_ARGS: OnceLock<Vec<String>> = OnceLock::new();
-const MAX_METADATA: u64 = 64 * 1024;
+#[doc(hidden)]
+pub const MAX_METADATA: u64 = 64 * 1024;
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 
 /// Explicit unlock also releases the lock if a concurrently spawned child briefly
 /// inherited the open file description before exec closed its descriptors.
-pub struct LifecycleLock(File);
+pub struct LifecycleLock(#[doc(hidden)] pub File);
 impl Drop for LifecycleLock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -454,7 +453,8 @@ impl Layout {
         self.remove_owned(&extra, m.as_ref())?;
         Ok(LifecycleOutcome::Removed)
     }
-    fn remove_owned(&self, extra: &[PathBuf], m: Option<&InstallManifest>) -> Result<()> {
+    #[doc(hidden)]
+    pub fn remove_owned(&self, extra: &[PathBuf], m: Option<&InstallManifest>) -> Result<()> {
         self.validate()?;
 
         #[cfg(not(windows))]
@@ -531,7 +531,8 @@ pub fn ensure_plain_path(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn private_dir(path: &Path) -> Result<()> {
+#[doc(hidden)]
+pub fn private_dir(path: &Path) -> Result<()> {
     ensure_plain_path(path)?;
     fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -575,7 +576,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     };
     Ok(serde_json::from_reader(f)?)
 }
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+#[doc(hidden)]
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     ensure_plain_path(path)?;
     let stage = path.with_extension(format!("{}.tmp", nonce()));
     let result = (|| -> Result<()> {
@@ -606,7 +608,8 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let _ = fs::remove_file(stage);
     result
 }
-fn copy_new(from: &Path, to: &Path) -> Result<()> {
+#[doc(hidden)]
+pub fn copy_new(from: &Path, to: &Path) -> Result<()> {
     let mut input = File::open(from)?;
     let mut output = OpenOptions::new().write(true).create_new(true).open(to)?;
     let result = (|| -> Result<()> {
@@ -641,7 +644,8 @@ fn remove_plain_file(p: &Path) -> Result<()> {
 fn display(p: &Path) -> String {
     protube_core::paths::display_path(&p.to_string_lossy())
 }
-fn conflicting_commands(path: &std::ffi::OsStr, source: &Path, target: &Path) -> Vec<PathBuf> {
+#[doc(hidden)]
+pub fn conflicting_commands(path: &std::ffi::OsStr, source: &Path, target: &Path) -> Vec<PathBuf> {
     #[cfg(windows)]
     let names = ["protube.exe", "protube.cmd", "protube.bat", "protube.com"];
     #[cfg(not(windows))]
@@ -710,7 +714,8 @@ fn reject_legacy_instances(layout: &Layout) -> Result<()> {
     Ok(())
 }
 #[cfg(not(windows))]
-fn write_shell_path(layout: &Layout) -> Result<()> {
+#[doc(hidden)]
+pub fn write_shell_path(layout: &Layout) -> Result<()> {
     // Never edit a user shell profile. Emit an inspectable fixed-directory activation file.
     let bin = layout
         .executable
@@ -766,7 +771,8 @@ fn read_profile(path: &Path) -> Result<String> {
     Ok(out)
 }
 #[cfg(not(windows))]
-fn remove_shell_activation(layout: &Layout) -> Result<()> {
+#[doc(hidden)]
+pub fn remove_shell_activation(layout: &Layout) -> Result<()> {
     let line = shell_profile_line(layout);
     for p in [
         layout.home.join(".profile"),
@@ -1083,11 +1089,12 @@ pub async fn run_helper(token: &str) -> Result<()> {
     windows::run_helper(token).await
 }
 
+#[doc(hidden)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DeferredArtifact {
-    path: PathBuf,
-    sha256: String,
+pub struct DeferredArtifact {
+    pub path: PathBuf,
+    pub sha256: String,
 }
 /// Only deletion failures for known application-created artifacts enter this ledger.
 /// The ledger itself is not deletion authority: location, name and content are rechecked.
@@ -1139,7 +1146,8 @@ pub fn cleanup_recorded_artifacts() -> Result<()> {
     let current = executable()?;
     cleanup_recorded_in(&layout, &current)
 }
-fn cleanup_recorded_in(layout: &Layout, current: &Path) -> Result<()> {
+#[doc(hidden)]
+pub fn cleanup_recorded_in(layout: &Layout, current: &Path) -> Result<()> {
     validate_update_target(current)?;
     if !layout.control.exists() {
         return Ok(());

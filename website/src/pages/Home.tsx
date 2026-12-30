@@ -119,7 +119,7 @@ export default function Home({ release }: { release: Release }) {
           <p>Your privacy matters.</p>
           <p>
             Free and open-source — download YouTube, Shorts &amp; Music,
-            Instagram and X media, up to 4K, straight to your machine. Terminal
+            Instagram, X and Reddit media, up to 4K, straight to your machine. Terminal
             or browser studio, no account and no uploads: your files stay yours.
           </p>
           <div className="hero-actions">
@@ -234,6 +234,7 @@ export default function Home({ release }: { release: Release }) {
           <strong>YouTube Music</strong>
           <strong>Instagram</strong>
           <strong>X / Twitter</strong>
+          <strong>Reddit</strong>
           <Link to="/docs/cli">
             Explore supported links <ArrowRight size={15} />
           </Link>
@@ -478,7 +479,7 @@ export default function Home({ release }: { release: Release }) {
             ],
             [
               "Which sources and formats are supported?",
-              "YouTube videos, Shorts, YouTube Music and playlists; Instagram posts, /share/ links, reels and carousels; and X/Twitter status media. Choose available MP4 video quality or MP3, M4A and WAV audio. Source access and available formats can change.",
+              "YouTube videos, Shorts, YouTube Music and playlists; Instagram posts, /share/ links, reels and carousels; X/Twitter status media; and Reddit images, videos, galleries and /s/ share links. Choose available MP4 video quality or MP3, M4A and WAV audio. Source access and available formats can change.",
             ],
             [
               "Do I need Rust or Node.js?",

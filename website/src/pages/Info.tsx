@@ -23,11 +23,11 @@ import type { Release } from "../release";
 const changes = [
   [
     "0.1.8",
-    "YouTube Shorts 1080p and large metadata.",
+    "Reddit Downloader, YouTube Shorts 1080p and modular codebase.",
     [
-      "Raised bounded subprocess JSON metadata stdout cap (MAX_STDOUT_BYTES) from 8 MiB to 64 MiB so rich YouTube Shorts and multi-track dumps never truncate.",
-      "Fixed portrait / Shorts video selection (width<=H when aspect_ratio<1 before landscape height<=H) so 1080p Shorts download at full 1080x1920 instead of downgrading to 480p.",
-      "Preserves the v0.1.7 native lifecycle manager, Windows Installed Apps/PE icon branding, and v0.1.6 Instagram engine + dynamic ports.",
+      "Added native Reddit Downloader supporting images, videos, multi-image galleries, and /s/ share URLs with clean non-media post rejection.",
+      "Raised bounded subprocess JSON metadata stdout cap (MAX_STDOUT_BYTES) from 8 MiB to 64 MiB and fixed portrait / Shorts video selection so 1080p Shorts download at full 1080x1920.",
+      "Reorganized crates/core and crates/protube into domain-based modules with integration tests extracted to crates/*/tests/, preserving v0.1.7 lifecycle and v0.1.6 Instagram + dynamic ports.",
     ],
   ],
   [
@@ -623,7 +623,7 @@ export default function Info({
           <section id="third-party-services">
             <h2>Third-party services</h2>
             <p>
-              ProTube is not affiliated with YouTube, Instagram, X or their
+              ProTube is not affiliated with YouTube, Instagram, X, Reddit or their
               owners. Names and trademarks identify supported services. Platform
               changes can affect extraction, availability, formats and
               compatibility.

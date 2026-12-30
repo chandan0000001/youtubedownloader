@@ -228,7 +228,7 @@ export function PrivacyFlow() {
             {
               Icon: Globe,
               title: "Media platform",
-              text: "YouTube · Instagram · X",
+              text: "YouTube · Instagram · X · Reddit",
             },
             {
               Icon: TerminalSquare,

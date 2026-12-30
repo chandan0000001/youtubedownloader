@@ -8,7 +8,7 @@ const flows: Record<
     [
       "$ protube",
       "ProTube v0.1.8  /  Download studio",
-      "YouTube · Music · Instagram · X",
+      "YouTube · Music · Instagram · X · Reddit",
       "",
       "› Paste a supported media URL  (or --port 5173 / --port auto)",
     ],

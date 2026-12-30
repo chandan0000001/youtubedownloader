@@ -2,7 +2,7 @@
 # Automatic GitHub Actions release publishing is disabled because GitHub Actions runners are not relied on (billing restrictions).
 # Guaranteed end fallback if CI/releases are unavailable:
 #   git clone https://github.com/chandan0000001/youtubedownloader.git && ./install.sh (or .\install.ps1)
-name: Release & Auto-Update Builds (Manual Fallback)
+name: Release & Auto-Update Builds (Moved to CircleCI — GitHub Billing)
 
 on:
   workflow_dispatch:

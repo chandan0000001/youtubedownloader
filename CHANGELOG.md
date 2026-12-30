@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.9] - 2026-12-30
+
+- Add native **Reddit Downloader** (`crates/core/src/reddit/`) supporting Reddit images, videos (DASH/MP4 + audio via yt-dlp/chunked), multi-image galleries, and `/s/` share URLs with SSRF-validated domain-pinned resolution (`resolve_reddit_share_url`) and clean non-media post rejection.
+- Reorganize `crates/core/src/` and `crates/protube/src/` into clean domain modules (`download/chunk/`, `engine/`, `instagram/`, `os/sandbox/`, `reddit/`, `security/`, `storage/{cleanup,coordinator}/`, `x/`, `youtube/`, `cli/`, `server/`, `setup/`, `updater/`, `web/`) and extract inline `#[cfg(test)]` suites into `crates/*/tests/`.
+- Verified live downloads across YouTube Shorts (`1080p` video + `MP3` audio), Instagram (`/share/` + `/p/` video), X status video, and Reddit (image, video, gallery, text-only).
+
 ## [0.1.8] - 2026-12-23
 
 - Raise bounded subprocess JSON metadata stdout cap (`MAX_STDOUT_BYTES`) from 8 MiB to 64 MiB (`process.rs`) so rich YouTube Shorts and multi-track `--dump-single-json` responses do not truncate and fail parsing.

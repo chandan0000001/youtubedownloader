@@ -1,13 +1,13 @@
-pub mod ascii_art;
-pub mod auth;
 pub mod cli;
 pub mod lifecycle;
-pub mod ports;
-pub mod range;
+pub mod server;
 pub mod setup;
-pub mod tls;
 pub mod updater;
 pub mod web;
+
+pub use server::{auth, ports, tls};
+pub use setup::ascii_art;
+pub use web::range;
 
 use std::path::PathBuf;
 
@@ -23,7 +23,8 @@ use web::ServerOptions;
     version,
     about = "ProTube — Secure Local & LAN YouTube, Playlist, YT Music, Instagram & X Downloader (Terminal + Browser/Mobile)"
 )]
-struct CliArgs {
+#[doc(hidden)]
+pub struct CliArgs {
     /// Install this executable into the managed per-user application location
     #[arg(long, conflicts_with_all=["uninstall", "install_info", "doctor", "update", "check_update", "setup", "port"])]
     install: bool,
@@ -49,7 +50,8 @@ struct CliArgs {
 
     /// Start the local website UI on a port or `auto` (e.g. --port 5050, --5050, --port auto)
     #[arg(short, long, value_name = "PORT|auto")]
-    port: Option<String>,
+    #[doc(hidden)]
+    pub port: Option<String>,
 
     /// Expose the website on your local Wi-Fi/LAN IP (enables mandatory pairing auth and HTTPS by default)
     #[arg(long, default_value_t = false)]
@@ -96,7 +98,8 @@ struct CliArgs {
 
     /// Only check whether an update is available without installing
     #[arg(long, default_value_t = false)]
-    check_update: bool,
+    #[doc(hidden)]
+    pub check_update: bool,
 
     /// Pull git source and rebuild instead of downloading a prebuilt GitHub Release binary
     #[arg(long, default_value_t = false)]
@@ -116,19 +119,23 @@ struct CliArgs {
 
     /// Diagnose local runtime dependencies without network access
     #[arg(long)]
-    doctor: bool,
+    #[doc(hidden)]
+    pub doctor: bool,
 
     /// Output dependency diagnostics as JSON
     #[arg(long, requires = "doctor")]
-    json: bool,
+    #[doc(hidden)]
+    pub json: bool,
 
     /// Launch interactive dependency Installation & Repair Assistant (or pass `protube setup`)
     #[arg(long, default_value_t = false)]
-    setup: bool,
+    #[doc(hidden)]
+    pub setup: bool,
 
     /// Automatically install missing runtime dependencies during `protube setup`
     #[arg(long, default_value_t = false)]
-    auto: bool,
+    #[doc(hidden)]
+    pub auto: bool,
 }
 
 pub async fn run_from_cli() -> anyhow::Result<()> {
@@ -280,59 +287,4 @@ pub async fn run_from_cli() -> anyhow::Result<()> {
         lifecycle::launch_restart().await?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ports::{preprocess_cli_args, PortSpec};
-
-    #[test]
-    fn test_cli_dynamic_port_matrix_preserves_other_commands() {
-        let base = CliArgs::try_parse_from(preprocess_cli_args(["protube"]).unwrap()).unwrap();
-        assert!(base.port.is_none());
-        assert!(!base.doctor);
-
-        for flag in ["--5050", "--5173", "--8080", "--9000"] {
-            let parsed =
-                CliArgs::try_parse_from(preprocess_cli_args(["protube", flag]).unwrap()).unwrap();
-            let exp: u16 = flag.trim_start_matches('-').parse().unwrap();
-            assert_eq!(
-                parse_port_spec(parsed.port.as_deref().unwrap()).unwrap(),
-                PortSpec::Fixed(exp)
-            );
-        }
-
-        let explicit =
-            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--port", "5173"]).unwrap())
-                .unwrap();
-        assert_eq!(
-            parse_port_spec(explicit.port.as_deref().unwrap()).unwrap(),
-            PortSpec::Fixed(5173)
-        );
-
-        let auto_p =
-            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--port", "auto"]).unwrap())
-                .unwrap();
-        assert_eq!(
-            parse_port_spec(auto_p.port.as_deref().unwrap()).unwrap(),
-            PortSpec::Auto
-        );
-
-        let doc = CliArgs::try_parse_from(
-            preprocess_cli_args(["protube", "--doctor", "--json"]).unwrap(),
-        )
-        .unwrap();
-        assert!(doc.doctor && doc.json && doc.port.is_none());
-
-        let setup_auto =
-            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--setup", "--auto"]).unwrap())
-                .unwrap();
-        assert!(setup_auto.setup && setup_auto.auto && setup_auto.port.is_none());
-
-        let upd =
-            CliArgs::try_parse_from(preprocess_cli_args(["protube", "--check-update"]).unwrap())
-                .unwrap();
-        assert!(upd.check_update && upd.port.is_none());
-    }
 }

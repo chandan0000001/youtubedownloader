@@ -16,7 +16,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Release availability",
         text: [
-          "v0.1.8 is the current release baseline. Linux and Windows release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
+          "v0.1.9 is the current release baseline. Linux and Windows release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
         ],
       },
       {
@@ -130,7 +130,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Install on Linux",
         text: [
-          "Download from the v0.1.8 tag, inspect the script, and run it without elevating the entire installer.",
+          "Download from the v0.1.9 tag, inspect the script, and run it without elevating the entire installer.",
         ],
         code: installLinux,
         expected: "The verified binary is installed at ~/.local/bin/protube.",
@@ -175,7 +175,7 @@ export const docs: Record<string, Doc> = {
         text: [
           "From the tagged checkout, use PowerShell with Rust/MSVC, Node.js/npm, CMake, Git and Visual Studio C++ Build Tools available. This is separate from end-user binary installation.",
         ],
-        code: "git clone --branch v0.1.8 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
+        code: "git clone --branch v0.1.9 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
         shell: "PowerShell",
       },
     ],
@@ -197,7 +197,7 @@ export const docs: Record<string, Doc> = {
         title: "Open media directly",
         text: [
           "Pass a supported media URL. ProTube prepares metadata and storage concurrently, then asks you to choose a type, available quality and whether to start.",
-          "YouTube videos and Shorts, YouTube Music, playlists, Instagram posts/reels/carousels (including /share/ links) and X status URLs are supported. Active livestreams and upcoming premieres are blocked until they finish.",
+          "YouTube videos and Shorts, YouTube Music, playlists, Instagram posts/reels/carousels (including /share/ links), X status URLs, and Reddit posts/galleries (including /s/ share links) are supported. Active livestreams and upcoming premieres are blocked until they finish.",
         ],
         code: 'protube "https://www.youtube.com/watch?v=jNQXAC9IVRw"\n# For an actual playlist URL containing a list parameter\nprotube --playlist "https://www.youtube.com/playlist?list=YOUR_PLAYLIST_ID"',
       },
@@ -315,7 +315,7 @@ export const docs: Record<string, Doc> = {
         title: "Settings and output folders",
         text: [
           "Open Settings from the terminal or browser to change output root, platform organization, concurrency, default format, quality, thumbnail behavior, cookies and banner theme.",
-          "The default media root is Downloads/ProDownloader with YouTube, Music, Instagram and X platform folders when organization is enabled. Canonical paths stay internal while Windows paths are presented without extended-length prefixes.",
+          "The default media root is Downloads/ProDownloader with YouTube, Music, Instagram, X and Reddit platform folders when organization is enabled. Canonical paths stay internal while Windows paths are presented without extended-length prefixes.",
         ],
         code: "protube --settings",
       },
@@ -383,7 +383,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "A release request fails",
         text: [
-          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.8 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
+          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.9 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
         ],
       },
       {
@@ -447,7 +447,7 @@ Get-Content .\\uninstall.ps1
   },
 };
 
-// Practical details derived from the v0.1.8 implementation and source guides.
+// Practical details derived from the v0.1.9 implementation and source guides.
 docs.installation.sections.push(
   {
     title: "What setup modes actually do",
@@ -468,7 +468,7 @@ docs.cli.sections.push(
   {
     title: "Recognize a supported media link",
     text: [
-      "Use an actual YouTube watch/Shorts/video or playlist URL, an Instagram post/reel URL, or an X/Twitter status URL. Platform homepages, profile pages without a media item, arbitrary search text, embedded credentials and unsupported protocols are rejected.",
+      "Use an actual YouTube watch/Shorts/video or playlist URL, an Instagram post/reel URL, an X/Twitter status URL, or a Reddit post/share URL. Platform homepages, profile pages without a media item, arbitrary search text, embedded credentials and unsupported protocols are rejected.",
       "A URL being supported does not guarantee that the source is accessible. Private, deleted, restricted or unavailable media can fail extraction. Use only content you are authorized to obtain.",
     ],
   },

@@ -22,6 +22,15 @@ import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
 const changes = [
   [
+    "0.1.9",
+    "Reddit Downloader and modular architecture.",
+    [
+      "Added native Reddit Downloader supporting images, videos, multi-image galleries, and /s/ share URLs with clean non-media post rejection.",
+      "Reorganized crates/core and crates/protube into domain-based modules with integration tests extracted to crates/*/tests/.",
+      "Verified live downloads across YouTube Shorts (1080p video + MP3 audio), Instagram (/share/ and /p/ video), X status videos, and Reddit.",
+    ],
+  ],
+  [
     "0.1.8",
     "YouTube Shorts 1080p and large metadata.",
     [
@@ -299,7 +308,9 @@ export default function Info({
                   <div>
                     <span className="version-tag">v{version}</span>
                     <p>
-                      {version.startsWith("0.1.8")
+                      {version.startsWith("0.1.9")
+                        ? "December 30, 2026"
+                        : version.startsWith("0.1.8")
                         ? "December 23, 2026"
                         : version.startsWith("0.1.7")
                           ? "December 13, 2026"
@@ -311,7 +322,7 @@ export default function Info({
                                 ? "December 12, 2026"
                                 : "December 11, 2026"}
                     </p>
-                    {version === "0.1.8" && (
+                    {version === "0.1.9" && (
                       <span className="tiny-label">CURRENT GUIDE BASELINE</span>
                     )}
                   </div>
@@ -623,7 +634,7 @@ export default function Info({
           <section id="third-party-services">
             <h2>Third-party services</h2>
             <p>
-              ProTube is not affiliated with YouTube, Instagram, X or their
+              ProTube is not affiliated with YouTube, Instagram, X, Reddit or their
               owners. Names and trademarks identify supported services. Platform
               changes can affect extraction, availability, formats and
               compatibility.
@@ -633,7 +644,7 @@ export default function Info({
             <h2>License and distribution</h2>
             <p>
               No repository-wide software license file was identified in the
-              reviewed v0.1.8 source. The maintainer must clarify the applicable
+              reviewed v0.1.9 source. The maintainer must clarify the applicable
               license before public website deployment. Source availability
               alone does not establish a right to redistribute or relicense the
               software. Third-party components retain their own licenses.

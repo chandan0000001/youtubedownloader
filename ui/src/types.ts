@@ -3,7 +3,8 @@ export type InputKind =
   | "youtube_playlist"
   | "youtube_music"
   | "instagram"
-  | "twitter";
+  | "twitter"
+  | "reddit";
 
 export type DownloadMediaType = "video" | "audio" | "original";
 export type DeliveryMode = "save_to_pc" | "send_to_device";

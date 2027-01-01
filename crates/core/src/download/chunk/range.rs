@@ -11,12 +11,12 @@ use url::Url;
 
 use crate::ytdlp::YtDlpProgress;
 
-/// Videos/files larger than 50 MiB use parallel chunked range download + sequential merge.
-pub const CHUNKED_THRESHOLD_BYTES: u64 = 50 * 1024 * 1024;
-pub(super) const DEFAULT_CHUNK_SIZE_BYTES: u64 = 8 * 1024 * 1024;
+/// Videos/files larger than 24 MiB use parallel chunked range download with zero-copy offset writes.
+pub const CHUNKED_THRESHOLD_BYTES: u64 = 24 * 1024 * 1024;
+pub(super) const DEFAULT_CHUNK_SIZE_BYTES: u64 = 4 * 1024 * 1024;
 #[doc(hidden)]
 pub const MAX_CHUNKS_PER_FILE: u64 = 96;
-pub(super) const CHUNK_WORKERS: usize = 6;
+pub(super) const CHUNK_WORKERS: usize = 8;
 pub(super) const MAX_CHUNK_RETRIES: usize = 3;
 pub(super) const MAX_REDIRECTS: usize = 5;
 pub(super) const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(45);

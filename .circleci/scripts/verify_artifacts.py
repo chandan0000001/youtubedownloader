@@ -119,6 +119,24 @@ def main() -> int:
         "size_bytes": len(sums_bytes),
     }
 
+    release_assets_dir = Path("verified/release-assets")
+    linux_arm64 = release_assets_dir / "protube-linux-aarch64"
+    if linux_arm64.is_file():
+        arm_raw = linux_arm64.read_bytes()
+        if short_sha.encode("utf-8") not in arm_raw:
+            print(f"ERROR: {linux_arm64} missing embedded commit SHA {short_sha}", file=sys.stderr)
+            return 1
+
+    for extra_path in sorted(release_assets_dir.iterdir()):
+        if not extra_path.is_file() or extra_path.name == "release-manifest.json":
+            continue
+        if extra_path.name not in assets_manifest:
+            extra_bytes = extra_path.read_bytes()
+            assets_manifest[extra_path.name] = {
+                "sha256": hashlib.sha256(extra_bytes).hexdigest(),
+                "size_bytes": len(extra_bytes),
+            }
+
     from verify_windows_resources import inspect_resources
     if tuple(map(int,version.split("."))) >= (0,1,7):
         inspect_resources(Path("verified/release-assets/protube-windows-x86_64.exe"), version)

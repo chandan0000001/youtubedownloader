@@ -42,6 +42,9 @@ commands:
       with_lint_tools:
         type: boolean
         default: false
+      with_arm64_cross:
+        type: boolean
+        default: false
     steps:
       - run:
           name: Install Linux build dependencies
@@ -50,6 +53,9 @@ commands:
             PACKAGES="build-essential cmake pkg-config libssl-dev"
             if [ "<< parameters.with_ffmpeg >>" = "true" ]; then
               PACKAGES="$PACKAGES ffmpeg"
+            fi
+            if [ "<< parameters.with_arm64_cross >>" = "true" ]; then
+              PACKAGES="$PACKAGES gcc-aarch64-linux-gnu"
             fi
             sudo apt-get install -y $PACKAGES
       - run:
@@ -64,6 +70,9 @@ commands:
             rustup default stable
             if [ "<< parameters.with_lint_tools >>" = "true" ]; then
               rustup component add rustfmt clippy
+            fi
+            if [ "<< parameters.with_arm64_cross >>" = "true" ]; then
+              rustup target add aarch64-unknown-linux-gnu
             fi
             rustc --version
             cargo --version
@@ -269,13 +278,14 @@ jobs:
       - setup-linux-toolchain:
           with_ffmpeg: false
           with_lint_tools: false
+          with_arm64_cross: true
       - build-ui-linux
       - restore_cache:
           keys:
             - linux-release-cargo-v1-{{ checksum "Cargo.lock" }}
             - linux-release-cargo-v1-
       - run:
-          name: Build Linux release binary with verified embedded commit SHA
+          name: Build Linux x86_64 and ARM64 release binaries & archives
           command: |
             set -euo pipefail
             ACTUAL_HEAD=$(git rev-parse HEAD)
@@ -283,6 +293,7 @@ jobs:
               echo "ERROR: Checkout HEAD (${ACTUAL_HEAD}) does not match CIRCLE_SHA1 (${CIRCLE_SHA1})."
               exit 1
             fi
+            APP_VERSION=$(python3 -c 'import re; print(re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read()).group(1))')
             cargo clean -p protube --release
             GITHUB_SHA="${CIRCLE_SHA1}" cargo build --release --bin protube
             mkdir -p dist
@@ -291,6 +302,23 @@ jobs:
             ./dist/protube-linux-x86_64 --version
             ./dist/protube-linux-x86_64 --help >/dev/null
             python3 .circleci/scripts/verify_linux_build.py
+
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+            GITHUB_SHA="${CIRCLE_SHA1}" cargo build --release --bin protube --target aarch64-unknown-linux-gnu
+            cp target/aarch64-unknown-linux-gnu/release/protube dist/protube-linux-aarch64
+            chmod +x dist/protube-linux-aarch64
+
+            for arch_pair in "x86_64:protube-linux-x86_64:x86_64-unknown-linux-gnu" "aarch64:protube-linux-aarch64:aarch64-unknown-linux-gnu"; do
+              bin_name=$(echo "$arch_pair" | cut -d: -f2)
+              triple=$(echo "$arch_pair" | cut -d: -f3)
+              pkg_dir="dist/pkg_${triple}"
+              mkdir -p "${pkg_dir}"
+              cp "dist/${bin_name}" "${pkg_dir}/protube"
+              cp LICENSE README.md "${pkg_dir}/"
+              tar -C "${pkg_dir}" -czf "dist/protube-v${APP_VERSION}-${triple}.tar.gz" protube LICENSE README.md
+              rm -rf "${pkg_dir}"
+            done
       - save_cache:
           key: linux-release-cargo-v1-{{ checksum "Cargo.lock" }}
           paths:
@@ -300,8 +328,7 @@ jobs:
       - persist_to_workspace:
           root: dist
           paths:
-            - protube-linux-x86_64
-            - meta-linux.json
+            - .
 
   build-windows:
     machine:
@@ -377,6 +404,16 @@ jobs:
             } | ConvertTo-Json -Depth 2
             [System.IO.File]::WriteAllText("dist\meta-windows.json", "$meta`n", [System.Text.UTF8Encoding]::new($false))
             Write-Host "Verified embedded SHA $shortSha in protube-windows-x86_64.exe ($($bytes.Length) bytes, sha256=$digest)"
+            $cargoToml = Get-Content -Raw Cargo.toml
+            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $appVersion = $matches[1].Trim()
+              $pkgDir = "dist\pkg_windows"
+              New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+              Copy-Item dist\protube-windows-x86_64.exe "$pkgDir\protube.exe"
+              Copy-Item LICENSE, README.md "$pkgDir\"
+              Compress-Archive -Path "$pkgDir\*" -DestinationPath "dist\protube-v$appVersion-x86_64-pc-windows-msvc.zip" -Force
+              Remove-Item -Recurse -Force $pkgDir
+            }
       - run:
           name: Verify Windows installer fixtures
           command: |
@@ -404,8 +441,7 @@ jobs:
       - persist_to_workspace:
           root: dist
           paths:
-            - protube-windows-x86_64.exe
-            - meta-windows.json
+            - .
 
   verify-artifacts:
     docker:
@@ -422,6 +458,15 @@ jobs:
             mkdir -p verified/release-assets verified/meta
             cp staged/protube-linux-x86_64 verified/release-assets/protube-linux-x86_64
             cp staged/protube-windows-x86_64.exe verified/release-assets/protube-windows-x86_64.exe
+            if [ -f staged/protube-linux-aarch64 ]; then
+              cp staged/protube-linux-aarch64 verified/release-assets/protube-linux-aarch64
+              chmod +x verified/release-assets/protube-linux-aarch64
+            fi
+            for archive in staged/*.tar.gz staged/*.zip; do
+              if [ -f "$archive" ]; then
+                cp "$archive" verified/release-assets/
+              fi
+            done
             chmod +x verified/release-assets/protube-linux-x86_64
 
             test -s verified/release-assets/protube-linux-x86_64
@@ -430,12 +475,21 @@ jobs:
             verified/release-assets/protube-linux-x86_64 --help >/dev/null
             if command -v file >/dev/null 2>&1; then
               file verified/release-assets/protube-linux-x86_64
+              if [ -f verified/release-assets/protube-linux-aarch64 ]; then
+                file verified/release-assets/protube-linux-aarch64
+              fi
               file verified/release-assets/protube-windows-x86_64.exe
             fi
 
             (
               cd verified/release-assets
-              sha256sum protube-linux-x86_64 protube-windows-x86_64.exe > SHA256SUMS.txt
+              shopt -s nullglob
+              TARGETS=(protube-linux-x86_64 protube-windows-x86_64.exe)
+              [ -f protube-linux-aarch64 ] && TARGETS+=(protube-linux-aarch64)
+              for f in *.tar.gz *.zip; do TARGETS+=("$f"); done
+              sha256sum "${TARGETS[@]}" > SHA256SUMS.txt
+              cp SHA256SUMS.txt checksums.txt
+              cp SHA256SUMS.txt SHA256SUMS
               sha256sum -c SHA256SUMS.txt
               cat SHA256SUMS.txt
             )

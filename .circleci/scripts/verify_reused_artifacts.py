@@ -106,6 +106,15 @@ def main() -> int:
     download_file(matched_artifacts["protube-release-assets/protube-linux-x86_64"], assets_dir / "protube-linux-x86_64")
     download_file(matched_artifacts["protube-release-assets/protube-windows-x86_64.exe"], assets_dir / "protube-windows-x86_64.exe")
 
+    manifest_preview = json.loads((assets_dir / "release-manifest.json").read_text(encoding="utf-8"))
+    for asset_name in manifest_preview.get("assets", {}):
+        dest_path = assets_dir / asset_name
+        if not dest_path.exists():
+            art_key = f"protube-release-assets/{asset_name}"
+            if art_key not in matched_artifacts:
+                fail(f"Missing reused asset '{art_key}' referenced in release-manifest.json")
+            download_file(matched_artifacts[art_key], dest_path)
+
     meta_kv = dict(line.split("=", 1) for line in (meta_dir / "BUILD_METADATA.txt").read_text().splitlines() if "=" in line)
     if meta_kv.get("commit_sha") != circle_sha or meta_kv.get("branch") != "main" or meta_kv.get("version") != version:
         fail("Provenance mismatch in downloaded BUILD_METADATA.txt")

@@ -20,12 +20,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-EXPECTED_ASSETS = [
+CORE_REQUIRED_ASSETS = (
     "protube-linux-x86_64",
     "protube-windows-x86_64.exe",
     "SHA256SUMS.txt",
     "release-manifest.json",
-]
+)
 
 
 def fail(msg: str, code: int = 1) -> None:
@@ -116,14 +116,17 @@ def main() -> int:
     if manifest.get("version") != app_version:
         fail(f"release-manifest.json version mismatch ({manifest.get('version')} != {app_version})")
 
+    manifest_assets = sorted(manifest.get("assets", {}).keys())
+    expected_assets = list(dict.fromkeys([*CORE_REQUIRED_ASSETS, *manifest_assets]))
+
     local_sizes: dict[str, int] = {}
-    for name in EXPECTED_ASSETS:
+    for name in expected_assets:
         p = assets_dir / name
         if not p.is_file() or p.stat().st_size == 0:
             fail(f"Missing or empty release asset: {p}")
         data = p.read_bytes()
         local_sizes[name] = len(data)
-        if name in ("protube-linux-x86_64", "protube-windows-x86_64.exe"):
+        if name in ("protube-linux-x86_64", "protube-linux-aarch64", "protube-windows-x86_64.exe"):
             if short_sha.encode("utf-8") not in data:
                 fail(f"Asset {name} does not contain embedded commit SHA {short_sha}")
         if name != "release-manifest.json":
@@ -274,7 +277,7 @@ def main() -> int:
             existing_target = existing_latest.get("target_commitish", "")
             if existing_target == circle_sha and not existing_latest.get("draft", False):
                 try:
-                    verify_named_assets(existing_latest["id"], {n: n for n in EXPECTED_ASSETS})
+                    verify_named_assets(existing_latest["id"], {n: n for n in expected_assets})
                     print(f"Rolling 'latest' is already published and verified for {short_sha}; skipping duplicate upload.")
                     return
                 except Exception:
@@ -304,9 +307,9 @@ def main() -> int:
             rel_id = created["id"]
             upload_tmpl = created["upload_url"]
             try:
-                for name in EXPECTED_ASSETS:
+                for name in expected_assets:
                     upload_asset(upload_tmpl, assets_dir / name, name)
-                verify_named_assets(rel_id, {n: n for n in EXPECTED_ASSETS})
+                verify_named_assets(rel_id, {n: n for n in expected_assets})
                 ensure_latest_git_ref()
                 gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {"draft": False})
             except Exception as exc:
@@ -329,7 +332,7 @@ def main() -> int:
             else:
                 live_assets.append(asset)
 
-        staged_map = {f"__staging_{short_sha}_{name}": name for name in EXPECTED_ASSETS}
+        staged_map = {f"__staging_{short_sha}_{name}": name for name in expected_assets}
         uploaded_staged_ids: list[int] = []
         try:
             for remote_staged, local_name in staged_map.items():
@@ -351,7 +354,7 @@ def main() -> int:
             aid = verified_staged[remote_staged]["id"]
             gh_api("PATCH", f"/repos/{repo}/releases/assets/{aid}", {"name": local_name})
 
-        verify_named_assets(rel_id, {n: n for n in EXPECTED_ASSETS})
+        verify_named_assets(rel_id, {n: n for n in expected_assets})
         ensure_latest_git_ref()
         gh_api(
             "PATCH",
@@ -392,9 +395,9 @@ def main() -> int:
         rel_id = created["id"]
         upload_tmpl = created["upload_url"]
         try:
-            for name in EXPECTED_ASSETS:
+            for name in expected_assets:
                 upload_asset(upload_tmpl, assets_dir / name, name)
-            verify_named_assets(rel_id, {n: n for n in EXPECTED_ASSETS})
+            verify_named_assets(rel_id, {n: n for n in expected_assets})
             gh_api("PATCH", f"/repos/{repo}/releases/{rel_id}", {"draft": False})
         except Exception as exc:
             print(f"Rollback: deleting incomplete draft release {rel_id}: {exc}", file=sys.stderr)

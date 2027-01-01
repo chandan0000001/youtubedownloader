@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.10] - 2027-01-01
+
+- **Download Speed Optimizations:** Replaced per-chunk temporary `.part` files and sequential post-merge copying with pre-allocated zero-copy positional offset writes (`write_at` on Unix / `seek_write` on Windows), tuned chunked transfer defaults (`24 MiB` threshold, `4 MiB` chunk size, `8` concurrent workers), and unified `--concurrent-fragments 8` + `--http-chunk-size 4M` across extractors.
+- **Repository Governance & Licensing:** Added `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `license = "MIT"` workspace metadata.
+- **Modularization:** Split `crates/core/src/instagram/extract.rs` (`extract.rs`, `native.rs`, `download.rs`), `crates/protube/src/lifecycle/mod.rs` (`mod.rs`, `ops.rs`, `replace.rs`), and `ui/src/App.tsx` (`PairingScreen.tsx`, `HistoryPanel.tsx`, `UpdateBanner.tsx`).
+- **Multi-Platform Release Packaging & Website CI:** Added Linux `aarch64` (`aarch64-unknown-linux-gnu`) cross-compilation, packaged `.tar.gz`/`.zip` release archives (`protube-v0.1.10-x86_64-unknown-linux-gnu.tar.gz`, `protube-v0.1.10-aarch64-unknown-linux-gnu.tar.gz`, `protube-v0.1.10-x86_64-pc-windows-msvc.zip`) alongside updater-compatible binaries, `checksums.txt` / `SHA256SUMS` / `SHA256SUMS.txt`, and website test execution in CircleCI.
+
 ## [0.1.9] - 2026-12-30
 
 - Add native **Reddit Downloader** (`crates/core/src/reddit/`) supporting Reddit images, videos (DASH/MP4 + audio via yt-dlp/chunked), multi-image galleries, and `/s/` share URLs with SSRF-validated domain-pinned resolution (`resolve_reddit_share_url`) and clean non-media post rejection.

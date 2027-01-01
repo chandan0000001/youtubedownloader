@@ -1,4 +1,5 @@
 import { useEffect, useContext } from "react";
+import { useLocation } from "react-router-dom";
 import { SeoContext } from "../seo-context";
 export function Meta({
   title,
@@ -10,6 +11,7 @@ export function Meta({
   noindex?: boolean;
 }) {
   const collect = useContext(SeoContext);
+  const { pathname } = useLocation();
   collect?.({ title, description, noindex });
   useEffect(() => {
     document.title = title + " — ProTube";
@@ -41,11 +43,11 @@ export function Meta({
         link.rel = "canonical";
         document.head.append(link);
       }
-      link.href = new URL(location.pathname, origin).href;
+      link.href = new URL(pathname, origin).href;
       document
         .querySelector('meta[property="og:url"]')
         ?.setAttribute("content", link.href);
     }
-  }, [title, description, noindex]);
+  }, [title, description, noindex, pathname]);
   return null;
 }

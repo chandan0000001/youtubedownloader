@@ -11,9 +11,9 @@ import {
   X,
 } from "lucide-react";
 import { LazyMotion, domAnimation, m } from "motion/react";
-import { fallback, fetchRelease, parseRelease } from "./release";
-import type { Release } from "./release";
 import { REPO, TELEGRAM } from "./config";
+import { useRelease } from "./hooks/useRelease";
+import type { ReleaseState } from "./hooks/useRelease";
 import Home from "./pages/Home";
 import { WebsiteAnalytics } from "./components/WebsiteAnalytics";
 import { NavigationMarker } from "./components/NavigationMarker";
@@ -27,74 +27,7 @@ const Downloads = lazy(() => import("./pages/Downloads"));
 const Docs = lazy(() => import("./pages/Docs"));
 const Info = lazy(() => import("./pages/Info"));
 const Support = lazy(() => import("./pages/Support"));
-export type ReleaseState = {
-  release: Release;
-  status: "loading" | "live" | "cached" | "fallback";
-  retry: () => void;
-};
-function useRelease(): ReleaseState {
-  const [release, setRelease] = useState(fallback);
-  const [status, setStatus] = useState<ReleaseState["status"]>("loading");
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    try {
-      const cache = JSON.parse(
-        localStorage.getItem("protube-release") || "null",
-      );
-      if (
-        cache &&
-        Date.now() - cache.saved >= 0 &&
-        Date.now() - cache.saved < 3600000 &&
-        attempt === 0
-      ) {
-        const cachedRelease = parseRelease(cache.raw);
-        if (
-          cachedRelease.version.localeCompare(fallback.version, "en", {
-            numeric: true,
-          }) >= 0
-        ) {
-          setRelease(cachedRelease);
-          setStatus("cached");
-          return;
-        }
-      }
-    } catch {
-      /* Storage is optional. */
-    }
-    setStatus("loading");
-    fetchRelease(controller.signal)
-      .then((r) => {
-        const chosen =
-          r.version.localeCompare(fallback.version, "en", {
-            numeric: true,
-          }) >= 0
-            ? r
-            : fallback;
-        setRelease(chosen);
-        setStatus("live");
-        try {
-          localStorage.setItem(
-            "protube-release",
-            JSON.stringify({
-              saved: Date.now(),
-              raw: { ...chosen, tag_name: chosen.version },
-            }),
-          );
-        } catch {
-          /* Private browsing may block storage. */
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setRelease(fallback);
-          setStatus("fallback");
-        }
-      });
-    return () => controller.abort();
-  }, [attempt]);
-  return { release, status, retry: () => setAttempt((x) => x + 1) };
-}
+export type { ReleaseState };
 function Brand() {
   return (
     <span className="brand">

@@ -22,6 +22,15 @@ import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
 const changes = [
   [
+    "0.1.10",
+    "Speedups, multi-arch packaging, and governance.",
+    [
+      "Replaced per-chunk .part files and sequential merge copies with pre-allocated zero-copy positional offset writes (write_at on Unix / seek_write on Windows) and tuned chunked/fragmented downloads (24 MiB threshold, 4 MiB chunks, 8 workers).",
+      "Added Linux aarch64 (aarch64-unknown-linux-gnu) builds, packaged .tar.gz/.zip archives, checksums.txt / SHA256SUMS, and website CI validation.",
+      "Added LICENSE (MIT), SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, and split oversized Rust and React modules.",
+    ],
+  ],
+  [
     "0.1.9",
     "Reddit Downloader and modular architecture.",
     [
@@ -308,7 +317,9 @@ export default function Info({
                   <div>
                     <span className="version-tag">v{version}</span>
                     <p>
-                      {version.startsWith("0.1.9")
+                      {version.startsWith("0.1.10")
+                        ? "January 1, 2027"
+                        : version.startsWith("0.1.9")
                         ? "December 30, 2026"
                         : version.startsWith("0.1.8")
                         ? "December 23, 2026"
@@ -322,7 +333,7 @@ export default function Info({
                                 ? "December 12, 2026"
                                 : "December 11, 2026"}
                     </p>
-                    {version === "0.1.9" && (
+                    {version === "0.1.10" && (
                       <span className="tiny-label">CURRENT GUIDE BASELINE</span>
                     )}
                   </div>
@@ -643,11 +654,9 @@ export default function Info({
           <section id="license-and-distribution">
             <h2>License and distribution</h2>
             <p>
-              No repository-wide software license file was identified in the
-              reviewed v0.1.9 source. The maintainer must clarify the applicable
-              license before public website deployment. Source availability
-              alone does not establish a right to redistribute or relicense the
-              software. Third-party components retain their own licenses.
+              ProTube is licensed under the MIT License (see{" "}
+              <code>LICENSE</code> in the repository root). Third-party
+              external tools and dependencies retain their respective licenses.
             </p>
           </section>
           <section id="availability-and-support">

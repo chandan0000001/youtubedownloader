@@ -13,19 +13,19 @@ export type Release = {
   assets: Asset[];
 };
 export const fallback: Release = {
-  version: "v0.1.9",
-  published_at: "2026-12-23T18:28:30Z",
-  html_url: REPO + "/releases/tag/v0.1.9",
+  version: "v0.1.10",
+  published_at: "2027-01-01T13:33:00Z",
+  html_url: REPO + "/releases/tag/v0.1.10",
   body: stableReleaseNotes,
   assets: [
-    ["protube-linux-x86_64", 28431856],
-    ["protube-windows-x86_64.exe", 21380608],
-    ["release-manifest.json", 1724],
-    ["SHA256SUMS.txt", 180],
+    ["protube-linux-x86_64", 28762184],
+    ["protube-windows-x86_64.exe", 21649408],
+    ["release-manifest.json", 3188],
+    ["SHA256SUMS.txt", 606],
   ].map(([name, size]) => ({
     name: String(name),
     size: Number(size),
-    browser_download_url: REPO + "/releases/download/v0.1.9/" + name,
+    browser_download_url: REPO + "/releases/download/v0.1.10/" + name,
   })),
 };
 const names = new Set(fallback.assets.map((a) => a.name));

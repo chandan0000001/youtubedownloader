@@ -1,6 +1,22 @@
 import { useEffect, useContext } from "react";
 import { useLocation } from "react-router-dom";
 import { SeoContext } from "../seo-context";
+function ogImageForPath(path: string): string {
+  if (path === "/") return "/social-card.png";
+  if (path === "/download") return "/og/download.png";
+  if (path === "/download/linux") return "/og/download-linux.png";
+  if (path === "/download/windows") return "/og/download-windows.png";
+  if (path === "/download/macos") return "/og/download-macos.png";
+  if (path === "/docs" || path.startsWith("/docs/")) return "/og/docs.png";
+  if (path === "/changelog") return "/og/changelog.png";
+  if (path === "/security") return "/og/security.png";
+  if (path === "/support") return "/og/support.png";
+  if (path === "/contact") return "/og/contact.png";
+  if (path === "/showcase") return "/og/showcase.png";
+  if (path === "/privacy" || path === "/terms") return "/og/legal.png";
+  return "/social-card.png";
+}
+
 export function Meta({
   title,
   description,
@@ -47,6 +63,13 @@ export function Meta({
       document
         .querySelector('meta[property="og:url"]')
         ?.setAttribute("content", link.href);
+      const ogImg = new URL(ogImageForPath(pathname), origin).href;
+      document
+        .querySelector('meta[property="og:image"]')
+        ?.setAttribute("content", ogImg);
+      document
+        .querySelector('meta[name="twitter:image"]')
+        ?.setAttribute("content", ogImg);
     }
   }, [title, description, noindex, pathname]);
   return null;

@@ -145,14 +145,22 @@ commands:
 jobs:
   docs-only-skip:
     docker:
-      - image: cimg/base:current
+      - image: cimg/node:lts
     resource_class: small
     steps:
+      - checkout
       - run:
-          name: Skip application work for documentation or independent website changes
+          name: Skip application work and test website if modified
           command: |
+            set -euo pipefail
             echo "Documentation/website-only change detected for commit ${CIRCLE_SHA1}."
-            echo "Skipping test suite, Linux/Windows release builds, and GitHub Release publishing."
+            echo "Skipping Rust test suite, Linux/Windows release builds, and GitHub Release publishing."
+            if git diff-tree --no-commit-id --name-only -r HEAD | grep -q '^website/'; then
+              echo "Website changes detected: running website build and unit tests..."
+              npm --prefix website ci
+              npm --prefix website run build
+              node --test website/tests/release.test.ts
+            fi
 
   duplicate-commit-skip:
     docker:

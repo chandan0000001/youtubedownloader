@@ -11,7 +11,6 @@ import {
   Laptop,
   ListChecks,
   Loader2,
-  Lock,
   LogOut,
   Music,
   Link2,
@@ -20,10 +19,6 @@ import {
   Smartphone,
   Disc3,
   ArrowUpRight,
-  Trash2,
-  Sparkles,
-  Terminal,
-  X,
 } from "lucide-react";
 import {
   applyUpdate,
@@ -52,6 +47,9 @@ import { PlaylistPanel } from "./components/PlaylistPanel";
 import { ProTubeLogo } from "./components/ProTubeLogo";
 import { QueuePanel } from "./components/QueuePanel";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { PairingScreen } from "./components/PairingScreen";
+import { HistoryPanel } from "./components/HistoryPanel";
+import { UpdateBanner } from "./components/UpdateBanner";
 import type {
   AppSettings,
   AuthStatus,
@@ -353,41 +351,13 @@ export default function App() {
 
   if (pairingLocked) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4">
-        <form
-          onSubmit={handlePair}
-          className="studio-panel w-full max-w-sm p-6 space-y-4"
-        >
-          <div className="flex items-center gap-2.5 text-lilac-400">
-            <Lock className="w-5 h-5" />
-            <h1 className="text-lg font-semibold text-white">
-              ProTube Device Pairing
-            </h1>
-          </div>
-          <p className="text-xs text-zinc-400">
-            Enter the short-lived pairing code printed in your ProTube host terminal to connect this device.
-          </p>
-          <input
-            type="text"
-            value={pairingCodeInput}
-            onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
-            aria-label="Pairing code"
-            placeholder="8-character pairing code"
-            autoFocus
-            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-white/15 font-mono tracking-widest text-white focus:outline-none focus:border-lilac-500"
-          />
-          {pairingError && (
-            <p className="text-xs text-rose-400">{pairingError}</p>
-          )}
-          <button
-            type="submit"
-            disabled={pairingBusy || !pairingCodeInput.trim()}
-            className="w-full py-2.5 rounded-xl bg-lilac-600 hover:bg-lilac-500 disabled:opacity-40 text-sm font-medium text-white transition cursor-pointer"
-          >
-            {pairingBusy ? "Pairing..." : "Pair Device"}
-          </button>
-        </form>
-      </div>
+      <PairingScreen
+        pairingCodeInput={pairingCodeInput}
+        onChangeCode={setPairingCodeInput}
+        pairingError={pairingError}
+        pairingBusy={pairingBusy}
+        onSubmit={handlePair}
+      />
     );
   }
 
@@ -548,91 +518,16 @@ export default function App() {
         )}
         {/* Update notification banner */}
         {showUpdateBanner && updateInfo && (
-          <div className="rounded-xl border border-lilac-500/35 bg-zinc-950/95 px-4 py-3.5 text-xs text-zinc-200 space-y-2.5">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="space-y-1">
-                <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
-                  <Sparkles className="w-4 h-4 text-lilac-400" />
-                  New ProTube update available
-                </p>
-                <p className="text-zinc-400">
-                  Installed:{" "}
-                  <span className="font-mono text-zinc-200">
-                    v{updateInfo.current_version}
-                  </span>{" "}
-                  · Available:{" "}
-                  <span className="font-mono text-emerald-300">
-                    v{updateInfo.available_version || "latest"}
-                  </span>
-                  {updateInfo.remote_sha ? ` (${updateInfo.remote_sha})` : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleDismissUpdate}
-                aria-label="Remind later"
-                title="Remind later"
-                className="p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {updateInfo.release_notes.length > 0 && (
-              <ul className="list-disc list-inside space-y-0.5 text-zinc-300">
-                {updateInfo.release_notes.map((note, idx) => (
-                  <li key={idx}>{note}</li>
-                ))}
-              </ul>
-            )}
-
-            {updateSuccessMsg && (
-              <p className="text-emerald-300 font-medium">{updateSuccessMsg}</p>
-            )}
-            {updateErrMsg && (
-              <p className="text-rose-400">{updateErrMsg}</p>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {updateInfo.can_self_update ? (
-                <button
-                  type="button"
-                  disabled={updateBusy}
-                  onClick={handleApplyUpdate}
-                  className="px-3 py-1.5 rounded-lg bg-lilac-600 hover:bg-lilac-500 disabled:opacity-50 text-white font-medium transition cursor-pointer"
-                >
-                  {updateBusy ? "Downloading & verifying..." : "Update now"}
-                </button>
-              ) : (
-                <span className="text-[11px] text-amber-300/90">
-                  Remote LAN client: apply updates from the host terminal.
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={handleDismissUpdate}
-                className="px-3 py-1.5 rounded-lg border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition cursor-pointer"
-              >
-                Skip / Remind later
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowManualUpdate((v) => !v)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition cursor-pointer"
-              >
-                <Terminal className="w-3.5 h-3.5" />
-                Manual update
-              </button>
-            </div>
-
-            {showManualUpdate && (
-              <div className="rounded-lg bg-black/50 border border-white/10 p-2.5 font-mono text-[11px] text-zinc-300 space-y-1">
-                {(updateInfo.manual_instructions || []).map((cmd, idx) => (
-                  <div key={idx}>{cmd}</div>
-                ))}
-              </div>
-            )}
-          </div>
+          <UpdateBanner
+            updateInfo={updateInfo}
+            updateBusy={updateBusy}
+            updateSuccessMsg={updateSuccessMsg}
+            updateErrMsg={updateErrMsg}
+            showManualUpdate={showManualUpdate}
+            onToggleManual={() => setShowManualUpdate((v) => !v)}
+            onApplyUpdate={handleApplyUpdate}
+            onDismissUpdate={handleDismissUpdate}
+          />
         )}
 
         {tab === "download" && <StudioScreen status={studioStatus} />}
@@ -1180,45 +1075,12 @@ export default function App() {
 
         {/* HISTORY TAB */}
         {tab === "history" && (
-          <div className="studio-panel p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">
-                {history.length} completed
-              </h2>
-              {history.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => clearHistory().then(() => setHistory([]))}
-                  className="inline-flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Clear History
-                </button>
-              )}
-            </div>
-
-            {history.length === 0 ? (
-              <p className="text-sm text-zinc-400 py-8 text-center">
-                No completed downloads recorded yet.
-              </p>
-            ) : (
-              <div className="divide-y divide-white/10">
-                {history.map((h) => (
-                  <div key={h.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm text-zinc-200 truncate">{h.title}</p>
-                      <p className="text-xs text-zinc-500 truncate">
-                        {sourceLabel(h.source)} · {h.format.toUpperCase()} ·{" "}
-                        {formatBytes(h.total_size_bytes) || "saved"}
-                      </p>
-                    </div>
-                    <span className="text-[11px] text-zinc-500 shrink-0">
-                      {new Date(h.created_at).toLocaleDateString()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <HistoryPanel
+            history={history}
+            sourceLabel={sourceLabel}
+            formatBytes={formatBytes}
+            onClearHistory={() => clearHistory().then(() => setHistory([]))}
+          />
         )}
 
         {/* SETTINGS TAB */}

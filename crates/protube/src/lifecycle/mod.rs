@@ -6,13 +6,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{IsTerminal, Read, Write},
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::Stdio,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        OnceLock,
-    },
+    sync::{atomic::AtomicBool, OnceLock},
 };
 
 #[cfg(windows)]
@@ -20,12 +17,12 @@ mod windows;
 #[cfg(windows)]
 mod windows_shortcut;
 
-static EXECUTABLE: OnceLock<PathBuf> = OnceLock::new();
-static RESTART: AtomicBool = AtomicBool::new(false);
-static RESTART_ARGS: OnceLock<Vec<String>> = OnceLock::new();
+pub(super) static EXECUTABLE: OnceLock<PathBuf> = OnceLock::new();
+pub(super) static RESTART: AtomicBool = AtomicBool::new(false);
+pub(super) static RESTART_ARGS: OnceLock<Vec<String>> = OnceLock::new();
 #[doc(hidden)]
 pub const MAX_METADATA: u64 = 64 * 1024;
-const MAX_BINARY: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_BINARY: u64 = 512 * 1024 * 1024;
 
 /// Explicit unlock also releases the lock if a concurrently spawned child briefly
 /// inherited the open file description before exec closed its descriptors.
@@ -544,7 +541,7 @@ pub fn private_dir(path: &Path) -> Result<()> {
     windows::restrict_directory(path)?;
     ensure_plain_path(path)
 }
-fn nonce() -> String {
+pub(super) fn nonce() -> String {
     format!(
         "{:016x}{:016x}",
         rand::random::<u64>(),
@@ -568,7 +565,7 @@ pub fn hash_file(path: &Path) -> Result<String> {
     }
     Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(super) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     ensure_plain_path(path)?;
     let f = File::open(path)?;
     if f.metadata()?.len() > MAX_METADATA {
@@ -629,7 +626,7 @@ pub fn copy_new(from: &Path, to: &Path) -> Result<()> {
     }
     result
 }
-fn remove_plain_file(p: &Path) -> Result<()> {
+pub(super) fn remove_plain_file(p: &Path) -> Result<()> {
     ensure_plain_path(p)?;
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_file() => {
@@ -641,7 +638,7 @@ fn remove_plain_file(p: &Path) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-fn display(p: &Path) -> String {
+pub(super) fn display(p: &Path) -> String {
     protube_core::paths::display_path(&p.to_string_lossy())
 }
 #[doc(hidden)]
@@ -668,7 +665,7 @@ pub fn conflicting_commands(path: &std::ffi::OsStr, source: &Path, target: &Path
     }
     found
 }
-fn is_package_path(p: &Path) -> bool {
+pub(super) fn is_package_path(p: &Path) -> bool {
     let normalized = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     if [
         "/microsoft/winget/packages/",
@@ -693,7 +690,7 @@ fn is_package_path(p: &Path) -> bool {
     .iter()
     .any(|x| p.starts_with(x))
 }
-fn reject_legacy_instances(layout: &Layout) -> Result<()> {
+pub(super) fn reject_legacy_instances(layout: &Layout) -> Result<()> {
     let instances = layout.cache.join("tmp/instances");
     ensure_plain_path(&instances)?;
     if !instances.exists() {
@@ -794,562 +791,17 @@ pub fn remove_shell_activation(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-pub fn initialize_executable() -> Result<()> {
-    let p = std::env::current_exe()?;
-    let _ = EXECUTABLE.set(p);
-    Ok(())
-}
-pub fn executable() -> Result<PathBuf> {
-    EXECUTABLE
-        .get()
-        .cloned()
-        .map(Ok)
-        .unwrap_or_else(|| std::env::current_exe().map_err(Into::into))
-}
-pub fn runtime_guard() -> Result<LifecycleLock> {
-    Layout::for_user()?.lock("runtime.lock", true)
-}
-pub fn validate_update_target(path: &Path) -> Result<()> {
-    ensure_plain_path(path)?;
-    if is_package_path(path) {
-        bail!("This executable is externally package-managed. Use its owning package manager to update ProTube")
-    }
-    Ok(())
-}
-pub fn operation_guard_for(target: &Path) -> Result<LifecycleLock> {
-    let layout = Layout::for_user()?;
-    if target == layout.executable {
-        return layout.lock("operation.lock", false);
-    }
-    let p = target
-        .parent()
-        .context("No executable directory")?
-        .join(".protube-lifecycle.lock");
-    ensure_plain_path(&p)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(p)?;
-    file.try_lock().context("Concurrent lifecycle operation")?;
-    Ok(LifecycleLock(file))
-}
-pub fn restart_state() -> Result<Option<RestartState>> {
-    let l = Layout::for_user()?;
-    let p = l.control.join("restart-required.json");
-    if !p.exists() {
-        return Ok(None);
-    }
-    let s: RestartState = read_json(&p)?;
-    if crate::updater::parse_semver(&s.installed_version).is_none() || s.sha256.len() != 64 {
-        bail!("Invalid restart state")
-    }
-    let exe = executable()?;
-    if hash_file(&exe)? != s.sha256 {
-        return Ok(None);
-    }
-    if s.installed_version == crate::updater::CURRENT_VERSION
-        && s.installed_commit == crate::updater::current_git_sha()
-    {
-        return Ok(None);
-    }
-    Ok(Some(s))
-}
-pub async fn record_updated_binary(target: &Path) -> Result<RestartState> {
-    let l = Layout::for_user()?;
-    let i = inspect_binary(target).await?;
-    let s = RestartState {
-        previous_version: crate::updater::CURRENT_VERSION.into(),
-        installed_version: i.version.clone(),
-        installed_commit: i.commit.clone(),
-        sha256: hash_file(target)?,
-    };
-    private_dir(&l.control)?;
-    if let Some(mut m) = l.read_manifest()? {
-        if m.executable == target && (m.version != i.version || m.sha256 != s.sha256) {
-            m.version = i.version;
-            m.commit = i.commit;
-            m.sha256 = s.sha256.clone();
-            #[cfg(windows)]
-            windows::register(&l, &m)?;
-            write_json(&l.manifest_path(), &m)?;
-        }
-    }
-    write_json(&l.control.join("restart-required.json"), &s)?;
-    Ok(s)
-}
-pub fn request_restart() {
-    RESTART.store(true, Ordering::SeqCst)
-}
-pub fn restart_requested() -> bool {
-    RESTART.load(Ordering::SeqCst)
-}
-pub fn set_restart_arguments(args: Vec<String>) {
-    let _ = RESTART_ARGS.set(args);
-}
-pub async fn launch_verified_process(
-    exe: &Path,
-    args: &[String],
-    state: &RestartState,
-) -> Result<std::process::Child> {
-    let identity = inspect_binary(exe).await?;
-    if identity.version != state.installed_version
-        || (!state.installed_commit.is_empty() && identity.commit != state.installed_commit)
-        || hash_file(exe)? != state.sha256
-    {
-        bail!("Restart executable identity or checksum changed")
-    }
-    if args.iter().any(|a| {
-        matches!(
-            a.as_str(),
-            "update"
-                | "--update"
-                | "--check-update"
-                | "--install"
-                | "--uninstall"
-                | "--lifecycle-helper"
-        )
-    }) {
-        bail!("Refusing lifecycle flags in restart arguments")
-    }
-    std::process::Command::new(exe)
-        .args(args)
-        .spawn()
-        .context("Restart failed; run protube manually. The verified update is preserved")
-}
-pub async fn launch_restart() -> Result<()> {
-    let exe = executable()?;
-    let state = restart_state()?.context("No verified restart is pending")?;
-    let identity = inspect_binary(&exe).await?;
-    if identity.version != state.installed_version {
-        bail!("Restart binary version changed")
-    }
-    let args = RESTART_ARGS.get().cloned().unwrap_or_default();
-    launch_verified_process(&exe, &args, &state).await?;
-    Ok(())
-}
-pub async fn run_cli(
-    install: bool,
-    info: bool,
-    purge: bool,
-    dry_run: bool,
-    method: Option<InstallMethod>,
-    setup_mode: crate::setup::SetupMode,
-    start_menu: bool,
-) -> Result<LifecycleOutcome> {
-    let l = Layout::for_user()?;
-    let exe = executable()?;
-    if info {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &serde_json::json!({"method":l.detect(&exe)?,"executable":display(&exe),"managed_executable":display(&l.executable),"manifest":l.read_manifest()?,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH})
-            )?
-        );
-        return Ok(LifecycleOutcome::DryRun);
-    }
-    if install {
-        println!(
-            "Install ProTube v{} ({}/{})\nDestination: {}",
-            crate::updater::CURRENT_VERSION,
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            display(&l.executable)
-        );
-        if let Some(path) = std::env::var_os("PATH") {
-            for conflict in conflicting_commands(&path, &exe, &l.executable) {
-                println!("Existing command preserved: {}. Check PATH order if `protube --version` selects that copy.", display(&conflict));
-            }
-        }
-        let detected = l.detect(&exe)?;
-        verify_release_integrity(&exe, detected).await?;
-        let report = protube_core::dependencies::build_report().await;
-        let mut runtime_ready = report.all_ready;
-        if !report.all_ready
-            && (std::io::stdin().is_terminal()
-                || setup_mode != crate::setup::SetupMode::Interactive)
-        {
-            let outcome = crate::setup::run_setup_cli(setup_mode, true).await?;
-            runtime_ready = outcome == crate::setup::SetupOutcome::Ready;
-            if outcome == crate::setup::SetupOutcome::Quit {
-                return Ok(LifecycleOutcome::Cancelled);
-            }
-        }
-        if !runtime_ready {
-            println!("Runtime readiness is not guaranteed. Run `protube --doctor` after installation; `protube setup` can repair missing tools.")
-        }
-        let out = l
-            .install_with_options(&exe, method.unwrap_or(detected), start_menu)
-            .await?;
-        println!("Installed. Command: {}", display(&l.executable));
-        #[cfg(not(windows))]
-        println!(
-            "If protube is not on PATH: source '{}'",
-            display(&l.control.join("path.sh"))
-        );
-        return Ok(out);
-    }
-    // A dry run must never create lifecycle files or probe dependencies.
-    let preview = l.uninstall(&exe, purge, true, false).await?;
-    if dry_run || matches!(preview, LifecycleOutcome::ManualRemoval { .. }) {
-        return Ok(preview);
-    }
-    let confirmed = if std::io::stdin().is_terminal() {
-        dialoguer::Confirm::new()
-            .with_prompt(if purge {
-                "Permanently remove ProTube and its explicitly listed managed data?"
-            } else {
-                "Uninstall ProTube (preserve settings and media)?"
-            })
-            .default(false)
-            .interact()?
-    } else {
-        bail!("Interactive confirmation is required. Run --uninstall in a terminal, or inspect --uninstall --dry-run")
-    };
-    l.uninstall(&exe, purge, dry_run, confirmed).await
-}
-async fn bounded_release_text(client: &reqwest::Client, url: &str) -> Result<String> {
-    use tokio_stream::StreamExt;
-    let response = client.get(url).send().await?.error_for_status()?;
-    let mut bytes = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        if bytes.len() + chunk.len() > MAX_METADATA as usize {
-            bail!("Release metadata exceeds size limit")
-        };
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8(bytes)?)
-}
-async fn verify_release_integrity(source: &Path, method: InstallMethod) -> Result<()> {
-    if method != InstallMethod::DirectExecutable {
-        return Ok(());
-    }
-    let parent = source.parent().context("Missing executable parent")?;
-    let local_manifest = parent.join("release-manifest.json");
-    let local_sums = parent.join("SHA256SUMS.txt");
-    let (m, sums): (crate::updater::ReleaseManifest, String) = if local_manifest.exists()
-        && local_sums.exists()
-    {
-        ensure_plain_path(&local_sums)?;
-        let mut text = String::new();
-        File::open(local_sums)?
-            .take(MAX_METADATA + 1)
-            .read_to_string(&mut text)?;
-        if text.len() > MAX_METADATA as usize {
-            bail!("Checksums exceed size limit")
-        }
-        (read_json(&local_manifest)?, text)
-    } else {
-        let base = format!(
-            "https://github.com/{}/releases/download/v{}",
-            crate::updater::REPO_SLUG,
-            crate::updater::CURRENT_VERSION
-        );
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(25))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.url().scheme() != "https" {
-                    attempt.error("Insecure release redirect")
-                } else if attempt.previous().len() > 5 {
-                    attempt.error("Too many release redirects")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()?;
-        let text = bounded_release_text(&client, &format!("{base}/release-manifest.json")).await?;
-        (
-            serde_json::from_str(&text)?,
-            bounded_release_text(&client, &format!("{base}/SHA256SUMS.txt")).await?,
-        )
-    };
-    let asset = crate::updater::release_asset_name();
-    let expected = m.assets.get(asset).context("Release asset missing")?;
-    if m.schema_version != 1
-        || m.version != crate::updater::CURRENT_VERSION
-        || !m.commit_sha.starts_with(crate::updater::current_git_sha())
-        || expected.sha256 != hash_file(source)?
-        || expected.size_bytes != fs::metadata(source)?.len()
-    {
-        bail!("Official release integrity or embedded commit mismatch")
-    }
-    if crate::updater::parse_sha256_for_asset(&sums, asset).as_deref()
-        != Some(expected.sha256.as_str())
-    {
-        bail!("Release checksums disagree with manifest")
-    }
-    Ok(())
-}
+pub mod ops;
+pub mod replace;
 
+pub use ops::{
+    executable, initialize_executable, launch_restart, launch_verified_process,
+    operation_guard_for, record_updated_binary, request_restart, restart_requested, restart_state,
+    run_cli, runtime_guard, set_restart_arguments, validate_update_target,
+};
 #[cfg(windows)]
-pub async fn run_helper(token: &str) -> Result<()> {
-    windows::run_helper(token).await
-}
-
-#[doc(hidden)]
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeferredArtifact {
-    pub path: PathBuf,
-    pub sha256: String,
-}
-/// Only deletion failures for known application-created artifacts enter this ledger.
-/// The ledger itself is not deletion authority: location, name and content are rechecked.
-pub fn record_deferred_artifact(layout: &Layout, path: &Path, digest: &str) -> Result<()> {
-    layout.validate()?;
-    ensure_plain_path(path)?;
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .context("Invalid artifact name")?;
-    if !owned_artifact_name(name) {
-        bail!("Not an application artifact")
-    }
-    private_dir(&layout.control)?;
-    let key = Sha256::digest(path.to_string_lossy().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    write_json(
-        &layout.control.join(format!("cleanup-{key}.json")),
-        &DeferredArtifact {
-            path: path.into(),
-            sha256: digest.into(),
-        },
-    )
-}
-fn owned_artifact_name(name: &str) -> bool {
-    if let Some(token) = name
-        .strip_prefix(".protube-backup-")
-        .and_then(|s| s.strip_suffix(".old"))
-    {
-        return token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit());
-    }
-    if let Some(token) = name
-        .strip_prefix("uninstall-")
-        .and_then(|s| s.strip_suffix(".exe"))
-    {
-        return token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit());
-    }
-    for prefix in ["protube.bak.", "protube.exe.old."] {
-        if let Some(pid) = name.strip_prefix(prefix) {
-            return pid.parse::<u32>().is_ok();
-        }
-    }
-    false
-}
-pub fn cleanup_recorded_artifacts() -> Result<()> {
-    let layout = Layout::for_user()?;
-    let current = executable()?;
-    cleanup_recorded_in(&layout, &current)
-}
-#[doc(hidden)]
-pub fn cleanup_recorded_in(layout: &Layout, current: &Path) -> Result<()> {
-    validate_update_target(current)?;
-    if !layout.control.exists() {
-        return Ok(());
-    }
-    let _operation = operation_guard_for(current)?;
-    for entry in fs::read_dir(&layout.control)?.take(128) {
-        let path = entry?.path();
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if !name.starts_with("cleanup-") || !name.ends_with(".json") {
-            continue;
-        }
-        let artifact: DeferredArtifact = match read_json(&path) {
-            Ok(a) => a,
-            Err(_) => continue,
-        };
-        let allowed = [
-            current.parent(),
-            layout.executable.parent(),
-            Some(layout.control.as_path()),
-        ];
-        if artifact.path == current.to_path_buf()
-            || !allowed.contains(&artifact.path.parent())
-            || !owned_artifact_name(
-                artifact
-                    .path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(""),
-            )
-        {
-            continue;
-        }
-        if !artifact.path.exists() {
-            remove_plain_file(&path)?;
-            continue;
-        }
-        if hash_file(&artifact.path).is_ok_and(|h| h == artifact.sha256)
-            && remove_plain_file(&artifact.path).is_ok()
-        {
-            remove_plain_file(&path)?;
-        }
-    }
-    Ok(())
-}
-
-/// Shared binary transaction for installation and both updater paths.
-/// The previous executable remains recoverable until metadata/integrations commit.
-pub(crate) struct BinaryReplacement {
-    target: PathBuf,
-    backup: Option<PathBuf>,
-    previous_hash: Option<String>,
-    committed: bool,
-}
-impl BinaryReplacement {
-    pub(crate) fn begin(staged: &Path, target: &Path) -> Result<Self> {
-        ensure_plain_path(staged)?;
-        ensure_plain_path(target)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(staged, fs::Permissions::from_mode(0o700))?;
-        }
-        let previous_hash = if target.exists() {
-            Some(hash_file(target)?)
-        } else {
-            None
-        };
-        let backup = if target.exists() {
-            let p = target
-                .parent()
-                .context("No target directory")?
-                .join(format!(".protube-backup-{}.old", nonce()));
-            fs::rename(target, &p)
-                .context("Close running instances before replacing a locked executable")?;
-            Some(p)
-        } else {
-            None
-        };
-        let mut transaction = Self {
-            target: target.into(),
-            backup,
-            previous_hash,
-            committed: false,
-        };
-        if let Err(e) = fs::rename(staged, target) {
-            transaction.rollback()?;
-            return Err(e.into());
-        }
-        Ok(transaction)
-    }
-    pub(crate) fn rollback(&mut self) -> Result<()> {
-        if self.committed {
-            return Ok(());
-        }
-        if let Some(backup) = &self.backup {
-            if backup.exists() {
-                remove_plain_file(&self.target)?;
-                fs::rename(backup, &self.target).with_context(|| {
-                    format!("Rollback failed. Recover {} manually", display(backup))
-                })?;
-            }
-        } else {
-            remove_plain_file(&self.target)?;
-        }
-        self.committed = true;
-        Ok(())
-    }
-    pub(crate) fn verify_version(&self) -> Result<()> {
-        let mut child = std::process::Command::new(&self.target)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if !status.success() {
-                    bail!("New executable version check failed")
-                };
-                return Ok(());
-            }
-            if std::time::Instant::now() >= limit {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("New executable version check timed out")
-            };
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-    pub(crate) fn commit(mut self, layout: Option<&Layout>) -> Result<()> {
-        self.committed = true;
-        if let Some(backup) = &self.backup {
-            if fs::remove_file(backup).is_err() {
-                if let (Some(l), Some(hash)) = (layout, self.previous_hash.as_deref()) {
-                    if let Err(e) = record_deferred_artifact(l, backup, hash) {
-                        eprintln!("Cleanup recording deferred: {e}");
-                    }
-                }
-                println!("Previous binary cleanup deferred: {}", display(backup));
-            }
-        }
-        Ok(())
-    }
-}
-impl Drop for BinaryReplacement {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = self.rollback();
-        }
-    }
-}
-
-/// Coordinate binary publication, installation metadata and restart state under the updater's lock.
-pub(crate) async fn commit_verified_update(staged: &Path, target: &Path) -> Result<()> {
-    let replacement = BinaryReplacement::begin(staged, target)?;
-    finish_update_publication(replacement, target).await
-}
-pub(crate) async fn finish_update_publication(
-    mut replacement: BinaryReplacement,
-    target: &Path,
-) -> Result<()> {
-    let layout = Layout::for_user()?;
-    let old_manifest = layout.read_manifest()?;
-    let restart_path = layout.control.join("restart-required.json");
-    let old_restart: Option<RestartState> = if restart_path.exists() {
-        Some(read_json(&restart_path)?)
-    } else {
-        None
-    };
-    #[cfg(windows)]
-    let registration = if target == layout.executable && old_manifest.is_some() {
-        Some(windows::snapshot(
-            &layout,
-            old_manifest
-                .as_ref()
-                .is_some_and(|m| m.integrations.iter().any(|i| i == "start_menu")),
-        )?)
-    } else {
-        None
-    };
-    let result: Result<()> = async {
-        inspect_binary(target).await?;
-        record_updated_binary(target).await?;
-        Ok(())
-    }
-    .await;
-    if let Err(error) = result {
-        replacement.rollback()?;
-        if let Some(m) = old_manifest {
-            write_json(&layout.manifest_path(), &m)?;
-        }
-        match old_restart {
-            Some(state) => write_json(&restart_path, &state)?,
-            None => remove_plain_file(&restart_path)?,
-        }
-        #[cfg(windows)]
-        if let Some(before) = registration {
-            windows::restore_registration(&layout, before)?;
-        }
-        return Err(error)
-            .context("Update registration failed; restored previous executable and metadata");
-    }
-    replacement.commit(Some(&layout))
-}
+pub use replace::run_helper;
+pub use replace::{
+    cleanup_recorded_artifacts, cleanup_recorded_in, commit_verified_update,
+    finish_update_publication, record_deferred_artifact, BinaryReplacement, DeferredArtifact,
+};

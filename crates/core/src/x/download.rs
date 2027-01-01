@@ -73,9 +73,9 @@ where
     let out_tmpl = stage_dir.join("%(uploader,creator|x)s_%(id)s.%(ext)s");
     let mut args = vec![
         "--concurrent-fragments".into(),
-        "6".into(),
+        "8".into(),
         "--http-chunk-size".into(),
-        "8M".into(),
+        "4M".into(),
         "-o".into(),
         out_tmpl.to_string_lossy().to_string(),
     ];

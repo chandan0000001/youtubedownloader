@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,7 +7,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, LOCATION, RANGE};
 use reqwest::{Client, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{watch, Mutex};
 use tokio::task::JoinSet;
 use url::Url;
@@ -207,13 +208,135 @@ async fn pipe_response_to_file(
     Ok(written)
 }
 
-async fn download_single_range_to_file(
+#[cfg(unix)]
+fn write_all_at_offset(
+    file: &std::fs::File,
+    mut offset: u64,
+    mut buf: &[u8],
+) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.write_at(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "write_at returned 0",
+            ));
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_all_at_offset(
+    file: &std::fs::File,
+    mut offset: u64,
+    mut buf: &[u8],
+) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "seek_write returned 0",
+            ));
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+async fn pipe_response_to_offset(
+    mut resp: reqwest::Response,
+    target: &Arc<std::fs::File>,
+    base_offset: u64,
+    expected_max: u64,
+    tracker: &SharedProgressTracker,
+    cancel_rx: &mut watch::Receiver<bool>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> Result<u64> {
+    let mut written = 0u64;
+    let mut buf = Vec::with_capacity(256 * 1024);
+
+    loop {
+        tokio::select! {
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    tracker.sub_downloaded(written);
+                    bail!("Cancelled by user");
+                }
+            }
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    tracker.sub_downloaded(written);
+                    bail!("Cancelled by shutdown");
+                }
+            }
+            next = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, resp.chunk()) => {
+                match next {
+                    Ok(Ok(Some(bytes))) => {
+                        if written.saturating_add(bytes.len() as u64) > expected_max {
+                            tracker.sub_downloaded(written);
+                            bail!(
+                                "Upstream chunk exceeded expected length ({} + {} > {expected_max})",
+                                written,
+                                bytes.len()
+                            );
+                        }
+                        if !bytes.is_empty() {
+                            buf.extend_from_slice(&bytes);
+                            if buf.len() >= 256 * 1024 {
+                                let flush_offset = base_offset + written;
+                                let chunk = std::mem::replace(&mut buf, Vec::with_capacity(256 * 1024));
+                                let f = target.clone();
+                                let n = chunk.len() as u64;
+                                tokio::task::spawn_blocking(move || write_all_at_offset(&f, flush_offset, &chunk))
+                                    .await
+                                    .context("offset write task panicked")??;
+                                written += n;
+                                tracker.add_downloaded(n);
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => break,
+                    Ok(Err(e)) => {
+                        tracker.sub_downloaded(written);
+                        return Err(e.into());
+                    }
+                    Err(_) => {
+                        tracker.sub_downloaded(written);
+                        bail!("stream inactivity timeout");
+                    }
+                }
+            }
+        }
+    }
+
+    if !buf.is_empty() {
+        let flush_offset = base_offset + written;
+        let f = target.clone();
+        let n = buf.len() as u64;
+        tokio::task::spawn_blocking(move || write_all_at_offset(&f, flush_offset, &buf))
+            .await
+            .context("offset write task panicked")??;
+        written += n;
+        tracker.add_downloaded(n);
+    }
+
+    Ok(written)
+}
+
+async fn download_single_range_to_offset(
     tx: &mut StreamTransfer<'_>,
     start: u64,
     end: u64,
     expected_total: u64,
     validator: &Mutex<RepresentationValidator>,
-    chunk_path: &Path,
+    target: &Arc<std::fs::File>,
 ) -> Result<u64> {
     let expected_len = end.saturating_sub(start).saturating_add(1);
     let range_hdr = format!("bytes={start}-{end}");
@@ -274,10 +397,11 @@ async fn download_single_range_to_file(
         val_guard.verify_and_update(resp.headers())?;
     }
 
-    let written = pipe_response_to_file(
+    let written = pipe_response_to_offset(
         resp,
-        chunk_path,
-        Some(expected_len),
+        target,
+        start,
+        expected_len,
         tx.tracker,
         tx.cancel_rx,
         tx.shutdown_rx,
@@ -366,75 +490,6 @@ pub(super) async fn download_unsplit_stream(
     Ok(written)
 }
 
-async fn merge_chunk_files(
-    ranges: &[(u64, u64)],
-    chunk_paths: &[PathBuf],
-    expected_total: u64,
-    dest_file: &Path,
-    chunk_dir: &Path,
-    cancel_rx: &watch::Receiver<bool>,
-    shutdown_rx: &watch::Receiver<bool>,
-) -> Result<u64> {
-    if ranges.len() != chunk_paths.len() || ranges.is_empty() {
-        bail!("Invalid chunk set during merge");
-    }
-    let mut cursor = 0u64;
-    for (&(start, end), path) in ranges.iter().zip(chunk_paths.iter()) {
-        if start != cursor || end < start {
-            bail!("Contiguity violation at range ({start}-{end}), expected start {cursor}");
-        }
-        let expected_len = end - start + 1;
-        let meta = tokio::fs::metadata(path)
-            .await
-            .with_context(|| format!("Missing verified chunk file {:?}", path))?;
-        if meta.len() != expected_len {
-            bail!(
-                "Chunk file size mismatch {:?}: disk={} != expected={}",
-                path,
-                meta.len(),
-                expected_len
-            );
-        }
-        cursor = end + 1;
-    }
-    if cursor != expected_total {
-        bail!("Merged byte coverage {cursor} != expected total {expected_total}");
-    }
-
-    let staged_out = chunk_dir.join("merged.stage.tmp");
-    let out = tokio::fs::File::create(&staged_out).await?;
-    let mut writer = BufWriter::with_capacity(128 * 1024, out);
-    let mut buf = vec![0u8; 128 * 1024];
-    let mut total_written = 0u64;
-
-    for chunk_path in chunk_paths {
-        check_cancelled(cancel_rx, shutdown_rx)?;
-        let mut reader = tokio::fs::File::open(chunk_path).await?;
-        loop {
-            let n = reader.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            writer.write_all(&buf[..n]).await?;
-            total_written += n as u64;
-        }
-        drop(reader);
-        tokio::fs::remove_file(chunk_path).await.ok();
-    }
-
-    writer.flush().await?;
-    drop(writer);
-
-    if total_written != expected_total {
-        let _ = tokio::fs::remove_file(&staged_out).await;
-        bail!("chunk merge size mismatch: got {total_written} bytes, expected {expected_total}");
-    }
-
-    publish_staged_file(&staged_out, dest_file).await?;
-    tokio::fs::remove_dir_all(chunk_dir).await.ok();
-    Ok(total_written)
-}
-
 pub async fn download_track_with_threshold(
     spec: &StreamTrackSpec,
     stage_dir: &Path,
@@ -486,19 +541,22 @@ pub async fn download_track_with_threshold(
     let total_bytes = total_opt.context("total_bytes missing for chunked download")?;
     let ranges = compute_chunk_ranges_with_threshold(total_bytes, chunk_threshold_bytes);
     let chunk_count = ranges.len();
-    let chunk_dir = stage_dir.join(format!(
-        "chunks_{}",
-        &Uuid::new_v4().simple().to_string()[..8]
-    ));
-    tokio::fs::create_dir_all(&chunk_dir).await?;
-
-    let chunk_paths: Vec<PathBuf> = (0..chunk_count)
-        .map(|i| chunk_dir.join(format!("chunk_{i:05}.part")))
-        .collect();
+    let staged_file = stage_dir.join(format!(".chunked_{}.tmp", Uuid::new_v4().simple()));
+    let raw_file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .read(true)
+        .open(&staged_file)
+        .with_context(|| format!("Failed creating preallocated stage file {:?}", staged_file))?;
+    if let Err(err) = raw_file.set_len(total_bytes) {
+        drop(raw_file);
+        let _ = std::fs::remove_file(&staged_file);
+        return Err(err).context("Failed preallocating chunked output file");
+    }
+    let target_arc = Arc::new(raw_file);
 
     let next_idx = Arc::new(AtomicUsize::new(0));
-    let ranges_arc = Arc::new(ranges.clone());
-    let paths_arc = Arc::new(chunk_paths.clone());
+    let ranges_arc = Arc::new(ranges);
     let validator_arc = Arc::new(Mutex::new(probe.validator.clone()));
     let worker_count = CHUNK_WORKERS.min(chunk_count);
 
@@ -509,7 +567,7 @@ pub async fn download_track_with_threshold(
         let hdrs_w = probe.final_headers.clone();
         let tracker_w = tracker.clone();
         let ranges_w = ranges_arc.clone();
-        let paths_w = paths_arc.clone();
+        let target_w = target_arc.clone();
         let validator_w = validator_arc.clone();
         let cursor = next_idx.clone();
         let mut c_rx = cancel_rx.clone();
@@ -523,7 +581,6 @@ pub async fn download_track_with_threshold(
                     break;
                 }
                 let (start, end) = ranges_w[idx];
-                let chunk_path = &paths_w[idx];
 
                 let mut last_err = None;
                 let mut succeeded = false;
@@ -537,13 +594,13 @@ pub async fn download_track_with_threshold(
                         cancel_rx: &mut c_rx,
                         shutdown_rx: &mut s_rx,
                     };
-                    match download_single_range_to_file(
+                    match download_single_range_to_offset(
                         &mut tx,
                         start,
                         end,
                         total_bytes,
                         &validator_w,
-                        chunk_path,
+                        &target_w,
                     )
                     .await
                     {
@@ -587,19 +644,25 @@ pub async fn download_track_with_threshold(
             }
             Ok(Err(e)) => {
                 workers.abort_all();
-                tokio::fs::remove_dir_all(&chunk_dir).await.ok();
+                drop(workers);
+                drop(target_arc);
+                tokio::fs::remove_file(&staged_file).await.ok();
                 return Err(e);
             }
             Err(e) => {
                 workers.abort_all();
-                tokio::fs::remove_dir_all(&chunk_dir).await.ok();
+                drop(workers);
+                drop(target_arc);
+                tokio::fs::remove_file(&staged_file).await.ok();
                 bail!("chunk worker panicked: {e}");
             }
         }
     }
 
     if fallback_unsplit {
-        tokio::fs::remove_dir_all(&chunk_dir).await.ok();
+        drop(workers);
+        drop(target_arc);
+        tokio::fs::remove_file(&staged_file).await.ok();
         let mut c_rx = cancel_rx.clone();
         let mut s_rx = shutdown_rx.clone();
         let mut tx = StreamTransfer {
@@ -618,26 +681,22 @@ pub async fn download_track_with_threshold(
         });
     }
 
-    tracker
-        .set_stage_phase(
-            "merging_chunks",
-            format!("Merging {chunk_count} Chunks ({})", spec.label),
-        )
-        .await;
+    let sync_arc = target_arc.clone();
+    drop(target_arc);
+    tokio::task::spawn_blocking(move || sync_arc.sync_all())
+        .await
+        .context("sync task panicked")??;
 
-    let merged_len = merge_chunk_files(
-        &ranges,
-        &chunk_paths,
-        total_bytes,
-        &spec.dest_file,
-        &chunk_dir,
-        &cancel_rx,
-        &shutdown_rx,
-    )
-    .await?;
+    let actual_len = tokio::fs::metadata(&staged_file).await?.len();
+    if actual_len != total_bytes {
+        tokio::fs::remove_file(&staged_file).await.ok();
+        bail!("chunked staged file size mismatch: {actual_len} != {total_bytes}");
+    }
+
+    publish_staged_file(&staged_file, &spec.dest_file).await?;
 
     Ok(TrackOutcome {
-        bytes_written: merged_len,
+        bytes_written: total_bytes,
         used_chunked: true,
         chunk_count,
     })

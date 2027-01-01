@@ -2,7 +2,7 @@
 
 > Single-binary **Rust + React** media & playlist downloader for **Terminal**, **Browser**, and **Mobile** — precompiled releases for **Linux (`x86_64`, `aarch64`)** and **Windows (`x86_64`)**, with developer source-build support on compatible Unix/macOS hosts.
 >
-> **Latest release:** `v0.1.10` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.1.10) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) · [v0.1.10 release notes](docs/RELEASE_NOTES_v0.1.10.md)
+> **Latest release:** `v0.2.0` ([GitHub Releases](https://github.com/chandan0000001/youtubedownloader/releases/tag/v0.2.0) · rolling [`latest`](https://github.com/chandan0000001/youtubedownloader/releases/tag/latest)) · [v0.2.0 release notes](docs/RELEASE_NOTES_v0.2.0.md)
 
 > **Unified application lifecycle:** install, inspect, update and safely remove ProTube with its native manager. Lifecycle flags require v0.1.7 or later; upgrade older executables first.
 
@@ -69,9 +69,9 @@ Normal users do **not** need Rust, Cargo, Node.js, CMake, or Visual Studio Build
 Download, inspect, and run the assistant as your normal user:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.10/install.sh -o install.sh
+curl -fL https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.2.0/install.sh -o install.sh
 less install.sh
-bash install.sh --version v0.1.10
+bash install.sh --version v0.2.0
 ```
 
 - Detects Linux OS/arch, distribution (`/etc/os-release`), and existing installation, then delegates interactive/auto dependency setup to staged `protube setup` (`pacman`, `apt-get`, `dnf`, `zypper`, plus `pipx` when needed for `gallery-dl`).
@@ -82,9 +82,9 @@ bash install.sh --version v0.1.10
 Download, inspect, and run as your normal user:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.1.10/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/chandan0000001/youtubedownloader/v0.2.0/install.ps1 -OutFile install.ps1
 Get-Content .\install.ps1
-.\install.ps1 -Version v0.1.10
+.\install.ps1 -Version v0.2.0
 ```
 
 - Verifies Windows `x86_64` compatibility, SHA-256, `release-manifest.json`, and `--build-info`, then launches `protube.exe setup` (`WinGet` for `yt-dlp.yt-dlp`, `Gyan.FFmpeg`, `DenoLand.Deno`, `mikf.gallery-dl`) with automatic Registry/session `PATH` refresh.
@@ -181,7 +181,7 @@ For gated Instagram posts: `protube` → **s / Settings** → **Instagram Auth**
 - **[Installation, Dependencies & Configuration Guide](docs/INSTALLATION.md)**
 - **[Architecture, Security & API Reference](docs/ARCHITECTURE_AND_USAGE.md)**
 - **[Changelog](CHANGELOG.md)**
-- **Release Notes:** [v0.1.10](docs/RELEASE_NOTES_v0.1.10.md) · [v0.1.9](docs/RELEASE_NOTES_v0.1.9.md) · [v0.1.8](docs/RELEASE_NOTES_v0.1.8.md) · [v0.1.7](docs/RELEASE_NOTES_v0.1.7.md) · [v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
+- **Release Notes:** [v0.2.0](docs/RELEASE_NOTES_v0.2.0.md) · [v0.1.9](docs/RELEASE_NOTES_v0.1.9.md) · [v0.1.8](docs/RELEASE_NOTES_v0.1.8.md) · [v0.1.7](docs/RELEASE_NOTES_v0.1.7.md) · [v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md) · [v0.1.4](docs/RELEASE_NOTES_v0.1.4.md) · [v0.1.3](docs/RELEASE_NOTES_v0.1.3.md) · [v0.1.2](docs/RELEASE_NOTES_v0.1.2.md)
 
 ---
 

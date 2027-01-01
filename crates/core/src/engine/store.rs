@@ -40,7 +40,7 @@ impl Default for AppSettings {
             default_audio_format: "mp3".to_string(),
             default_audio_bitrate: "320".to_string(),
             embed_thumbnail: true,
-            banner_theme: "rgb_fade".to_string(),
+            banner_theme: "winter_snow".to_string(),
             temp_max_gb: 4,
             min_free_reserve_mb: 256,
             unknown_size_default_mb: 256,
@@ -59,11 +59,12 @@ pub fn normalize_cookie_source(raw: &str) -> String {
 
 pub fn normalize_banner_theme(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "winter_snow" | "winter" | "snow" => "winter_snow".to_string(),
         "rgb_fade" | "rgb" | "fade" => "rgb_fade".to_string(),
         "aurora" => "aurora".to_string(),
         "classic_purple" | "classic" | "purple" => "classic_purple".to_string(),
         "monochrome" | "mono" | "plain" => "monochrome".to_string(),
-        _ => "rgb_fade".to_string(),
+        _ => "winter_snow".to_string(),
     }
 }
 

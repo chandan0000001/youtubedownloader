@@ -302,9 +302,10 @@ pub async fn run_settings_menu(engine: &ProTubeEngine, theme: &ColorfulTheme) ->
             }
             8 => {
                 let themes = [
-                    ("rgb_fade", "RGB Fade (Default)"),
+                    ("winter_snow", "Winter Snow (Default)"),
                     ("aurora", "Aurora"),
                     ("classic_purple", "Classic Purple"),
+                    ("rgb_fade", "RGB Fade"),
                     ("monochrome", "Monochrome (Plain)"),
                 ];
                 let labels: Vec<&str> = themes.iter().map(|(_, l)| *l).collect();

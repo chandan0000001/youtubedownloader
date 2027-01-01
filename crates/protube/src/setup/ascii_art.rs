@@ -20,6 +20,7 @@ pub const STUDIO_CAT: [&str; 4] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BannerTheme {
+    WinterSnow,
     RgbFade,
     Aurora,
     ClassicPurple,
@@ -29,15 +30,17 @@ pub enum BannerTheme {
 impl BannerTheme {
     pub fn from_setting(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "rgb_fade" | "rgb" | "fade" => Self::RgbFade,
             "aurora" => Self::Aurora,
             "classic_purple" | "classic" | "purple" => Self::ClassicPurple,
             "monochrome" | "mono" | "plain" => Self::Monochrome,
-            _ => Self::RgbFade,
+            _ => Self::WinterSnow,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::WinterSnow => "winter_snow",
             Self::RgbFade => "rgb_fade",
             Self::Aurora => "aurora",
             Self::ClassicPurple => "classic_purple",
@@ -47,6 +50,7 @@ impl BannerTheme {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::WinterSnow => "Winter Snow",
             Self::RgbFade => "RGB Fade",
             Self::Aurora => "Aurora",
             Self::ClassicPurple => "Classic Purple",
@@ -61,6 +65,14 @@ pub enum ColorCapability {
     Ansi256,
     Plain,
 }
+
+const WINTER_SNOW_STOPS: [(u8, u8, u8); 5] = [
+    (248, 250, 252), // Fresh snow white
+    (224, 242, 254), // Frost ice
+    (125, 211, 252), // Glacier cyan
+    (56, 189, 248),  // Winter sky
+    (147, 197, 253), // Ice blue
+];
 
 const RGB_FADE_STOPS: [(u8, u8, u8); 7] = [
     (255, 118, 138), // Coral pink
@@ -179,6 +191,7 @@ fn interpolate_stops(stops: &[(u8, u8, u8)], t: f64) -> (u8, u8, u8) {
 
 pub fn theme_rgb_at(theme: BannerTheme, t: f64) -> Option<(u8, u8, u8)> {
     match theme {
+        BannerTheme::WinterSnow => Some(interpolate_stops(&WINTER_SNOW_STOPS, t)),
         BannerTheme::RgbFade => Some(interpolate_stops(&RGB_FADE_STOPS, t)),
         BannerTheme::Aurora => Some(interpolate_stops(&AURORA_STOPS, t)),
         BannerTheme::ClassicPurple => Some((215, 175, 255)),
@@ -256,15 +269,25 @@ pub fn render_studio_cat_line(line: &str, theme: BannerTheme, cap: ColorCapabili
     }
     match cap {
         ColorCapability::TrueColor => match theme {
+            BannerTheme::WinterSnow => format!("\x1b[38;2;224;242;254m{line}\x1b[0m"),
             BannerTheme::Aurora => format!("\x1b[38;2;148;210;255m{line}\x1b[0m"),
             BannerTheme::ClassicPurple => format!("\x1b[38;5;216m{line}\x1b[0m"),
             BannerTheme::RgbFade => format!("\x1b[38;2;255;194;158m{line}\x1b[0m"),
             BannerTheme::Monochrome => line.to_string(),
         },
         ColorCapability::Ansi256 => match theme {
+            BannerTheme::WinterSnow => format!("\x1b[38;5;195m{line}\x1b[0m"),
             BannerTheme::Aurora => format!("\x1b[38;5;153m{line}\x1b[0m"),
             _ => format!("\x1b[38;5;216m{line}\x1b[0m"),
         },
+        ColorCapability::Plain => line.to_string(),
+    }
+}
+
+fn render_snow_drift(line: &str, cap: ColorCapability) -> String {
+    match cap {
+        ColorCapability::TrueColor => format!("\x1b[38;2;186;230;253m{line}\x1b[0m"),
+        ColorCapability::Ansi256 => format!("\x1b[38;5;153m{line}\x1b[0m"),
         ColorCapability::Plain => line.to_string(),
     }
 }
@@ -277,23 +300,43 @@ pub fn render_banner_block(
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out);
+    let label_color = if theme == BannerTheme::WinterSnow {
+        117
+    } else {
+        183
+    };
+    let snow_top = "  ❄    ·     *       ❅     ·       *     ❄      ·   *";
+    let snow_side = ["  ❄  ·", " ·  ❅ ", "  *  ·", " ·  ❄ "];
+
     if width >= 62 {
+        if theme == BannerTheme::WinterSnow {
+            let _ = writeln!(out, "{}", render_snow_drift(snow_top, cap));
+        }
         let max_cols = WORDMARK
             .iter()
             .map(|l| l.chars().count())
             .max()
             .unwrap_or(41);
-        for (word, cat) in WORDMARK.iter().zip(STUDIO_CAT) {
+        for (idx, (word, cat)) in WORDMARK.iter().zip(STUDIO_CAT).enumerate() {
             let styled_word = render_gradient_text(word, max_cols, theme, cap);
             let styled_cat = render_studio_cat_line(cat, theme, cap);
-            let _ = writeln!(out, "  {styled_word}    {styled_cat}");
+            if theme == BannerTheme::WinterSnow {
+                let drift = render_snow_drift(snow_side[idx % snow_side.len()], cap);
+                let _ = writeln!(out, "  {styled_word}    {styled_cat} {drift}");
+            } else {
+                let _ = writeln!(out, "  {styled_word}    {styled_cat}");
+            }
         }
         let ver = format!("ProTube v{}", env!("CARGO_PKG_VERSION"));
         if cap == ColorCapability::Plain || theme == BannerTheme::Monochrome {
             let _ = writeln!(out, "  {ver}  {mode}");
         } else {
             let styled_ver = render_gradient_text(&ver, ver.chars().count(), theme, cap);
-            let _ = writeln!(out, "  {styled_ver}  {}\n", style(mode).color256(183));
+            let _ = writeln!(
+                out,
+                "  {styled_ver}  {}\n",
+                style(mode).color256(label_color)
+            );
         }
     } else {
         let title = format!("ProTube v{}", env!("CARGO_PKG_VERSION"));
@@ -303,8 +346,13 @@ pub fn render_banner_block(
         } else {
             let styled_title = render_gradient_text(&title, title.chars().count(), theme, cap);
             let styled_cat = render_studio_cat_line("=^..^=", theme, cap);
-            let _ = writeln!(out, "  {styled_title}   {styled_cat}");
-            let _ = writeln!(out, "  {}\n", style(mode).color256(183));
+            if theme == BannerTheme::WinterSnow {
+                let flake = render_snow_drift("❄", cap);
+                let _ = writeln!(out, "  {flake} {styled_title}   {styled_cat} {flake}");
+            } else {
+                let _ = writeln!(out, "  {styled_title}   {styled_cat}");
+            }
+            let _ = writeln!(out, "  {}\n", style(mode).color256(label_color));
         }
     }
     out
@@ -313,7 +361,7 @@ pub fn render_banner_block(
 pub fn print_studio_header(mode: &str) {
     let theme_name = std::env::var("PROTUBE_BANNER_THEME").unwrap_or_default();
     let theme = if theme_name.is_empty() {
-        BannerTheme::RgbFade
+        BannerTheme::WinterSnow
     } else {
         BannerTheme::from_setting(&theme_name)
     };
@@ -332,11 +380,16 @@ pub fn print_studio_header_with_theme(mode: &str, theme: BannerTheme) {
 
 pub fn print_protube_banner(settings: &AppSettings) {
     let theme = BannerTheme::from_setting(&settings.banner_theme);
+    let label_color = if theme == BannerTheme::WinterSnow {
+        117
+    } else {
+        183
+    };
     print_studio_header_with_theme("Download studio", theme);
     println!("  YouTube & Music  /  Instagram  /  X  /  Reddit");
     println!(
         "  {}  {}",
-        style("Save to").color256(183),
+        style("Save to").color256(label_color),
         protube_core::paths::display_path(&settings.output_dir)
     );
     let layout = if settings.organize_by_platform {
@@ -346,7 +399,7 @@ pub fn print_protube_banner(settings: &AppSettings) {
     };
     println!(
         "  {}  {} MP4 · {} {}k · {} slots",
-        style("Formats").color256(183),
+        style("Formats").color256(label_color),
         settings.default_video_quality,
         settings.default_audio_format.to_uppercase(),
         settings.default_audio_bitrate,
@@ -354,21 +407,26 @@ pub fn print_protube_banner(settings: &AppSettings) {
     );
     println!(
         "  {}  {} · cookies {} · theme {}",
-        style("Storage").color256(183),
+        style("Storage").color256(label_color),
         layout,
         settings.cookie_source,
         theme.display_name()
     );
     println!(
         "  {}  protube --5050  (or --port auto)\n",
-        style("Browser").color256(183)
+        style("Browser").color256(label_color)
     );
+    let key_color = if theme == BannerTheme::WinterSnow {
+        153
+    } else {
+        216
+    };
     println!(
         "  {} Settings   {} History   {} Contact   {} Quit",
-        style("[s]").color256(216).bold(),
-        style("[h]").color256(216).bold(),
-        style("[c]").color256(216).bold(),
-        style("[q]").color256(216).bold()
+        style("[s]").color256(key_color).bold(),
+        style("[h]").color256(key_color).bold(),
+        style("[c]").color256(key_color).bold(),
+        style("[q]").color256(key_color).bold()
     );
 }
 

@@ -16,7 +16,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Release availability",
         text: [
-          "v0.1.10 is the current release baseline. Linux (x86_64, aarch64) and Windows (x86_64) release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
+          "v0.2.0 is the current release baseline. Linux (x86_64, aarch64) and Windows (x86_64) release artifacts passed full validation before publication. Use the versioned release for pinned scripts, binaries, checksums and manifests; native macOS behavior remains unverified.",
         ],
       },
       {
@@ -130,7 +130,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "Install on Linux",
         text: [
-          "Download from the v0.1.10 tag, inspect the script, and run it without elevating the entire installer.",
+          "Download from the v0.2.0 tag, inspect the script, and run it without elevating the entire installer.",
         ],
         code: installLinux,
         expected: "The verified binary is installed at ~/.local/bin/protube.",
@@ -175,7 +175,7 @@ export const docs: Record<string, Doc> = {
         text: [
           "From the tagged checkout, use PowerShell with Rust/MSVC, Node.js/npm, CMake, Git and Visual Studio C++ Build Tools available. This is separate from end-user binary installation.",
         ],
-        code: "git clone --branch v0.1.10 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
+        code: "git clone --branch v0.2.0 --depth 1 https://github.com/chandan0000001/youtubedownloader.git\ncd youtubedownloader\n.\\build.ps1",
         shell: "PowerShell",
       },
     ],

@@ -316,7 +316,7 @@ fn default_organize_by_platform() -> bool {
 }
 
 fn default_banner_theme() -> String {
-    "rgb_fade".to_string()
+    "winter_snow".to_string()
 }
 
 fn default_temp_max_gb() -> u32 {

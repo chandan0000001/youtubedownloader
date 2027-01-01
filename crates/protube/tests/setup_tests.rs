@@ -128,6 +128,7 @@ fn strip_ansi(s: &str) -> String {
 fn test_rgb_gradient_preserves_wordmark_characters_and_alignment() {
     let max_cols = WORDMARK.iter().map(|l| l.chars().count()).max().unwrap();
     for theme in [
+        BannerTheme::WinterSnow,
         BannerTheme::RgbFade,
         BannerTheme::Aurora,
         BannerTheme::ClassicPurple,

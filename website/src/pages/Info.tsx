@@ -22,7 +22,7 @@ import { REPO, TELEGRAM } from "../config";
 import type { Release } from "../release";
 const changes = [
   [
-    "0.1.10",
+    "0.2.0",
     "Speedups, multi-arch packaging, and governance.",
     [
       "Replaced per-chunk .part files and sequential merge copies with pre-allocated zero-copy positional offset writes (write_at on Unix / seek_write on Windows) and tuned chunked/fragmented downloads (24 MiB threshold, 4 MiB chunks, 8 workers).",
@@ -317,7 +317,7 @@ export default function Info({
                   <div>
                     <span className="version-tag">v{version}</span>
                     <p>
-                      {version.startsWith("0.1.10")
+                      {version.startsWith("0.2.0")
                         ? "January 1, 2027"
                         : version.startsWith("0.1.9")
                         ? "December 30, 2026"
@@ -333,7 +333,7 @@ export default function Info({
                                 ? "December 12, 2026"
                                 : "December 11, 2026"}
                     </p>
-                    {version === "0.1.10" && (
+                    {version === "0.2.0" && (
                       <span className="tiny-label">CURRENT GUIDE BASELINE</span>
                     )}
                   </div>

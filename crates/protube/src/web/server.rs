@@ -264,7 +264,7 @@ pub async fn serve_bound_until(
     let banner_theme = engine
         .get_settings()
         .map(|s| crate::ascii_art::BannerTheme::from_setting(&s.banner_theme))
-        .unwrap_or(crate::ascii_art::BannerTheme::RgbFade);
+        .unwrap_or(crate::ascii_art::BannerTheme::WinterSnow);
     crate::ascii_art::print_studio_header_with_theme("Browser studio", banner_theme);
     println!("Status:         {status_label}");
     println!("Requested port: {requested_label}");

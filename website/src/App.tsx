@@ -1,6 +1,6 @@
 import { Component, Suspense, lazy, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
   AudioLines,
@@ -21,10 +21,12 @@ import {
   isIndiaDaytime,
   millisecondsUntilIndiaThemeChange,
 } from "./theme-schedule";
+import { resolveCanonicalRoute } from "./middleware";
 const Walkthrough = lazy(() => import("./pages/Walkthrough"));
 const Downloads = lazy(() => import("./pages/Downloads"));
 const Docs = lazy(() => import("./pages/Docs"));
 const Info = lazy(() => import("./pages/Info"));
+const Support = lazy(() => import("./pages/Support"));
 export type ReleaseState = {
   release: Release;
   status: "loading" | "live" | "cached" | "fallback";
@@ -140,10 +142,17 @@ export class ErrorBoundary extends Component<
 }
 function Layout() {
   const location = useLocation();
+  const navigate = useNavigate();
   const firstRoute = useRef(true);
   const state = useRelease();
   const [menu, setMenu] = useState(false);
   const [light, setLight] = useState(() => isIndiaDaytime());
+  useEffect(() => {
+    const canonical = resolveCanonicalRoute(location.pathname, location.hash);
+    if (canonical) {
+      navigate(canonical, { replace: true });
+    }
+  }, [location.pathname, location.hash, navigate]);
   useEffect(() => {
     document.documentElement.dataset.theme = light ? "light" : "dark";
     document
@@ -241,6 +250,7 @@ function Layout() {
               />
               <Route path="/docs" element={<Docs />} />
               <Route path="/docs/:section" element={<Docs />} />
+              <Route path="/support" element={<Support />} />
               {["changelog", "security", "privacy", "terms", "contact"].map(
                 (path) => (
                   <Route
@@ -320,7 +330,7 @@ function Layout() {
             <Link to="/privacy">Privacy</Link>
             <Link to="/terms">Terms</Link>
             <Link to="/contact">Contact</Link>
-            <Link to="/contact">Support ProTube</Link>
+            <Link to="/support">Support ProTube</Link>
             <External href={TELEGRAM}>
               Telegram <ArrowUpRight size={12} />
             </External>

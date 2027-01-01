@@ -24,6 +24,7 @@ export const paths = [
   "/privacy",
   "/terms",
   "/contact",
+  "/support",
 ];
 export function generateMetadata(configured, output = "dist") {
   if (!configured) {

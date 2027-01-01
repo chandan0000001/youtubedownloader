@@ -41,4 +41,5 @@ export const routePaths = [
   "/privacy",
   "/terms",
   "/contact",
+  "/support",
 ];

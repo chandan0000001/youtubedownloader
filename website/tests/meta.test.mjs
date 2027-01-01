@@ -40,11 +40,12 @@ test("unconfigured previews remain noindex and do not invent a deployment domain
     );
     assert.equal(existsSync(join(dir, "dist/sitemap.xml")), false);
   }));
-test("approved-origin builds produce 21 sitemap entries and absolute social image", () =>
+test("approved-origin builds produce 22 sitemap entries and absolute social image", () =>
   fixture((dir) => {
     generate(dir, "https://protube.example");
     const sitemap = readFileSync(join(dir, "dist/sitemap.xml"), "utf8");
-    assert.equal((sitemap.match(/<url>/g) || []).length, 21);
+    assert.equal((sitemap.match(/<url>/g) || []).length, 22);
+    assert.match(sitemap, /https:\/\/protube.example\/support/);
     assert.match(sitemap, /https:\/\/protube.example\/docs\/lifecycle/);
     assert.match(sitemap, /https:\/\/protube.example\/docs\/instagram/);
     assert.match(sitemap, /https:\/\/protube.example\/download\/windows/);

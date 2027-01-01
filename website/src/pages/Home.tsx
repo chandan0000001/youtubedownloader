@@ -22,7 +22,6 @@ import { TotalViews } from "../components/TotalViews";
 import { Terminal } from "../components/Terminal";
 import { Command } from "../components/Command";
 import { Meta } from "../components/Meta";
-import { SupportProject } from "../components/SupportProject";
 import { External } from "../App";
 import { REPO, installLinux, installWindows, sourceBuild } from "../config";
 import { suggestedOS } from "../release";
@@ -546,7 +545,6 @@ export default function Home({ release }: { release: Release }) {
           </p>
         </div>
       </section>
-      <SupportProject />
     </div>
   );
 }

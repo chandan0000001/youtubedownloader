@@ -3422,17 +3422,22 @@ h1 {
   }
 }
 
+.support-page {
+  padding-top: 24px;
+  padding-bottom: 64px;
+}
+.support-hero {
+  max-width: 68ch;
+  margin-bottom: 32px;
+}
 .support-section {
-  margin: 52px 0;
-  padding: 32px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--surface);
+  margin: 28px 0 40px;
 }
 .support-heading {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  margin-bottom: 18px;
 }
 .support-heading > svg {
   color: var(--accent);
@@ -3440,61 +3445,88 @@ h1 {
 }
 .support-heading h2 {
   margin: 0;
+  font-size: 22px;
 }
-.support-intro {
-  max-width: 64ch;
-  margin: 14px 0 28px;
-  color: var(--muted);
-  line-height: 1.8;
-}
-.support-layout {
+.support-cards {
   display: grid;
-  grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
-  align-items: center;
-  gap: 32px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.support-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  min-width: 0;
+}
+.support-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.support-card-head > svg {
+  color: var(--accent);
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.support-card-head h3 {
+  margin: 0 0 4px;
+  font-size: 19px;
+}
+.support-card-head p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
 }
 .support-qr {
-  margin: 0;
+  margin: 0 auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--raised);
+  width: min(210px, 100%);
 }
 .support-qr img {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 14px;
+  border-radius: 10px;
 }
-.support-qr figcaption {
-  margin-top: 12px;
-  color: var(--muted);
+.support-network-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
   font-size: 13px;
-  text-align: center;
 }
-.support-methods {
-  display: grid;
-  gap: 28px;
-  min-width: 0;
-}
-.support-methods h3 {
-  margin: 0 0 6px;
-  font-size: 20px;
-}
-.support-methods p {
-  margin: 0 0 12px;
+.support-network-note span {
   color: var(--muted);
-  font-size: 14px;
 }
 .support-address {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
 }
 .support-address code {
   display: block;
   flex: 1;
   min-width: 0;
-  padding: 10px 0;
+  background: transparent;
+  padding: 0;
   overflow-wrap: anywhere;
   user-select: all;
-  line-height: 1.7;
+  line-height: 1.5;
   font-size: 13px;
 }
 .support-address button {
@@ -3502,35 +3534,56 @@ h1 {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  gap: 8px;
-  min-height: 42px;
-  padding: 10px 12px;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  background: var(--surface);
   font-size: 13px;
   cursor: pointer;
 }
 .support-address button:hover {
-  background: var(--raised);
+  background: var(--line);
 }
-@media (max-width: 640px) {
-  .support-section {
-    padding: 22px 18px;
-  }
-  .support-layout {
+.support-pillars {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 28px;
+}
+.support-pillar {
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.support-pillar > svg {
+  color: var(--accent);
+  margin-bottom: 10px;
+}
+.support-pillar h2 {
+  margin: 0 0 6px;
+  font-size: 17px;
+}
+.support-pillar p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.support-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+@media (max-width: 720px) {
+  .support-cards,
+  .support-pillars {
     grid-template-columns: minmax(0, 1fr);
-    gap: 26px;
   }
-  .support-qr {
-    width: min(220px, 100%);
-    margin-inline: auto;
-  }
-  .support-address {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .support-address code {
-    flex-basis: 100%;
+  .support-card {
+    padding: 20px 18px;
   }
 }
 

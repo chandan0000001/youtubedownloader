@@ -9,9 +9,9 @@ export type DocSection = {
 export type Doc = { title: string; intro: string; sections: DocSection[] };
 export const docs: Record<string, Doc> = {
   lifecycle: {
-    title: "Application lifecycle · v0.1.7",
+    title: "Install, update & remove",
     intro:
-      "One native manager for installation, ownership, update registration and safe removal. These flags require v0.1.7; older v0.1.6 executables do not support them until upgraded.",
+      "Native manager for installation, ownership, update registration, and safe removal in ProTube v0.2.0 (lifecycle flags require v0.1.7 or later).",
     sections: [
       {
         title: "Release availability",

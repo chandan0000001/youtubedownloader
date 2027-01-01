@@ -250,6 +250,7 @@ export default function Docs() {
         ) : (
           <>
             <div className="handbook-heading" data-page-title>
+              <span className="eyebrow">Documentation · v0.2.0</span>
               <h1 tabIndex={-1}>
                 A little guidance.
                 <br />A lot of control.
@@ -275,7 +276,10 @@ export default function Docs() {
               </div>
             </div>
             <div className="docs-card-list">
-              {Object.entries(docs).map(([slug, d]) => (
+              {docLinks.map(([slug]) => {
+                const d = docs[slug];
+                if (!d) return null;
+                return (
                 <Link key={slug} to={"/docs/" + slug}>
                   <span className={"guide-icon guide-icon-" + slug}>
                     {(() => {
@@ -302,7 +306,8 @@ export default function Docs() {
                   </span>
                   <ArrowRight size={22} />
                 </Link>
-              ))}
+                );
+              })}
             </div>
           </>
         )}

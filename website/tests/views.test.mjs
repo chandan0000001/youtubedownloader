@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTotalViewsService } from "../server/total-views.mjs";
+import { withApiMiddleware } from "../server/api-middleware.mjs";
 import handler from "../api/views.js";
 const env = {
   PROTUBE_ANALYTICS_TOKEN: "test-secret-never-public",
@@ -158,4 +159,43 @@ test("Vercel system project ID is reused when no explicit project override is se
     },
   });
   assert.equal((await get()).total, 20);
+});
+
+test("middleware applies CORS headers first, handles OPTIONS preflight, and catches errors last", async () => {
+  const mw = withApiMiddleware(async () => {
+    throw new Error("boom");
+  });
+
+  const makeRes = () => {
+    const headers = {};
+    let body;
+    return {
+      headers,
+      statusCode: 0,
+      setHeader: (k, v) => {
+        headers[k] = v;
+      },
+      end: (chunk) => {
+        body = chunk;
+      },
+      getBody: () => body,
+    };
+  };
+
+  const optRes = makeRes();
+  await mw(
+    { method: "OPTIONS", url: "/api/views", headers: { origin: "https://protubex.vercel.app" } },
+    optRes,
+  );
+  assert.equal(optRes.statusCode, 204);
+  assert.equal(optRes.headers["Access-Control-Allow-Origin"], "https://protubex.vercel.app");
+
+  const errRes = makeRes();
+  await mw(
+    { method: "GET", url: "/api/views", headers: { origin: "https://evil.example" } },
+    errRes,
+  );
+  assert.equal(errRes.statusCode, 500);
+  assert.equal(errRes.headers["Access-Control-Allow-Origin"], undefined);
+  assert.equal(errRes.getBody(), JSON.stringify({ error: "Internal server error" }));
 });

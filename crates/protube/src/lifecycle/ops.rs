@@ -109,11 +109,7 @@ pub fn restart_requested() -> bool {
 pub fn set_restart_arguments(args: Vec<String>) {
     let _ = RESTART_ARGS.set(args);
 }
-pub async fn launch_verified_process(
-    exe: &Path,
-    args: &[String],
-    state: &RestartState,
-) -> Result<std::process::Child> {
+async fn verify_restart_target(exe: &Path, args: &[String], state: &RestartState) -> Result<()> {
     let identity = inspect_binary(exe).await?;
     if identity.version != state.installed_version
         || (!state.installed_commit.is_empty() && identity.commit != state.installed_commit)
@@ -134,11 +130,21 @@ pub async fn launch_verified_process(
     }) {
         bail!("Refusing lifecycle flags in restart arguments")
     }
+    Ok(())
+}
+
+pub async fn launch_verified_process(
+    exe: &Path,
+    args: &[String],
+    state: &RestartState,
+) -> Result<std::process::Child> {
+    verify_restart_target(exe, args, state).await?;
     std::process::Command::new(exe)
         .args(args)
         .spawn()
         .context("Restart failed; run protube manually. The verified update is preserved")
 }
+
 pub async fn launch_restart() -> Result<()> {
     let exe = executable()?;
     let state = restart_state()?.context("No verified restart is pending")?;
@@ -147,8 +153,18 @@ pub async fn launch_restart() -> Result<()> {
         bail!("Restart binary version changed")
     }
     let args = RESTART_ARGS.get().cloned().unwrap_or_default();
-    launch_verified_process(&exe, &args, &state).await?;
-    Ok(())
+    verify_restart_target(&exe, &args, &state).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let err = std::process::Command::new(&exe).args(&args).exec();
+        Err(err).context("Restart failed; run protube manually. The verified update is preserved")
+    }
+    #[cfg(not(unix))]
+    {
+        launch_verified_process(&exe, &args, &state).await?;
+        Ok(())
+    }
 }
 pub async fn run_cli(
     install: bool,

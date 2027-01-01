@@ -383,7 +383,7 @@ export const docs: Record<string, Doc> = {
       {
         title: "A release request fails",
         text: [
-          "GitHub may be unavailable or rate limited. This website falls back to a v0.1.9 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
+          "GitHub may be unavailable or rate limited. This website falls back to a v0.2.0 snapshot with pinned release links. The application updater also handles unavailable endpoints without treating a failed check as an available update.",
         ],
       },
       {
@@ -447,7 +447,7 @@ Get-Content .\\uninstall.ps1
   },
 };
 
-// Practical details derived from the v0.1.9 implementation and source guides.
+// Practical details derived from the v0.2.0 implementation and source guides.
 docs.installation.sections.push(
   {
     title: "What setup modes actually do",

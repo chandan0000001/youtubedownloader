@@ -48,9 +48,16 @@ function useRelease(): ReleaseState {
         Date.now() - cache.saved < 3600000 &&
         attempt === 0
       ) {
-        setRelease(parseRelease(cache.raw));
-        setStatus("cached");
-        return;
+        const cachedRelease = parseRelease(cache.raw);
+        if (
+          cachedRelease.version.localeCompare(fallback.version, "en", {
+            numeric: true,
+          }) >= 0
+        ) {
+          setRelease(cachedRelease);
+          setStatus("cached");
+          return;
+        }
       }
     } catch {
       /* Storage is optional. */
@@ -58,14 +65,20 @@ function useRelease(): ReleaseState {
     setStatus("loading");
     fetchRelease(controller.signal)
       .then((r) => {
-        setRelease(r);
+        const chosen =
+          r.version.localeCompare(fallback.version, "en", {
+            numeric: true,
+          }) >= 0
+            ? r
+            : fallback;
+        setRelease(chosen);
         setStatus("live");
         try {
           localStorage.setItem(
             "protube-release",
             JSON.stringify({
               saved: Date.now(),
-              raw: { ...r, tag_name: r.version },
+              raw: { ...chosen, tag_name: chosen.version },
             }),
           );
         } catch {
